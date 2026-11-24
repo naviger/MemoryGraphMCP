@@ -203,6 +203,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         if graph_repository else None,
         changes=ProjectChangesService(settings, request_graph) if graph_repository else None,
         context_packages=context_packages,
+        workspace=workspace,
         usage=TokenUsageService(request_graph) if graph_repository and hasattr(graph_repository, "record_usage") else None,
     ))
     if graph_repository is not None and hasattr(graph_repository, "effectiveness_graph"):

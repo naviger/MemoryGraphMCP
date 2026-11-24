@@ -2195,7 +2195,6 @@ class ArangoArchitectureRepository:
                         "started_at", "ended_at", "position"
                     ]), {
                         key, decision_links, parent_key, created_at: task_created_at,
-                        description: node.entity_type == "Task" ? node.description : null,
                         reason: key IN direct ? "Linked to project"
                             : key IN defined ? "Defined in a linked repository"
                             : CONCAT("Indexed in ", node.repository)

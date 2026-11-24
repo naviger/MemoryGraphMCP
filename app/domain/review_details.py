@@ -70,6 +70,7 @@ class RecordEmbeddingDiagnostics(SearchEmbeddingDiagnostics):
 
 
 class ReviewEntityDetail(BaseModel):
+    task_edit_project_key: MemoryKey | None = None
     record: ReviewRecord | None = None
     entity: ArchitectureEntity | None = None
     code_location: CodeLocation | None = None
@@ -93,7 +94,6 @@ class ProjectDecisionLink(BaseModel):
 class ProjectEntity(BaseModel):
     key: str
     name: str
-    description: str | None = None
     entity_type: EntityType
     source_path: str | None = None
     memory_key: str | None = None

@@ -1,4 +1,5 @@
 import { ContextHelp } from './ContextHelp.jsx';
+import { MarkdownEditor } from './MarkdownEditor.jsx';
 import { SimilarRecords } from './SimilarRecords.jsx';
 import { CircleAlert, FileCode2, FileText, FlaskConical, Link2, Waypoints } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -165,6 +166,47 @@ function TaskCompletionEvidence({ evidence, navigate }) {
   </section>;
 }
 
+function OpenTaskFields({ task, save }) {
+  const [name, setName] = useState(task.name);
+  const [description, setDescription] = useState(task.description ?? '');
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState(null);
+  const changed = name !== task.name || description !== (task.description ?? '');
+
+  async function submit(event) {
+    event.preventDefault();
+    if (!changed || saving) return;
+    setSaving(true);
+    setStatus(null);
+    try {
+      const updated = await save({ name, description });
+      setName(updated.name);
+      setDescription(updated.description);
+      setStatus({ text: 'Task saved.' });
+    } catch (error) {
+      setStatus({ text: error.message, error: true });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <form className="workspace-form" onSubmit={submit}>
+    <label>Title<input value={name} onChange={(event) => { setStatus(null); setName(event.target.value); }}
+      maxLength={500} required disabled={saving} /></label>
+    <MarkdownEditor label="Description" value={description} onChange={(value) => {
+      setStatus(null);
+      setDescription(value);
+    }} maxLength={8000} disabled={saving} />
+    <div className="workspace-actions">
+      <button type="submit" className="button primary" disabled={saving || !changed || !name.trim()}>
+        {saving ? 'Saving…' : 'Save task'}
+      </button>
+    </div>
+    {status && <p className={status.error ? 'status error' : undefined}
+      role={status.error ? 'alert' : 'status'}>{status.text}</p>}
+  </form>;
+}
+
 export function EntityDetailPage({ route, token, navigate, onUnauthorized, returnTo }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
@@ -181,7 +223,20 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
     return () => controller.abort();
   }, [route.destination, route.key, token, attempt, onUnauthorized]);
 
-  const { record, entity } = detail ?? {};
+  const { record, entity, task_edit_project_key: editProject } = detail ?? {};
+  async function saveTask(body) {
+    try {
+      const updated = await reviewRequest(
+        `/projects/${encodeURIComponent(editProject)}/workspace/tasks/${encodeURIComponent(entity.key)}/edit`,
+        { token, body },
+      );
+      setDetail((current) => ({ ...current, entity: updated }));
+      return updated;
+    } catch (error) {
+      if (error.status === 401) onUnauthorized();
+      throw error;
+    }
+  }
   return (
     <>
       <nav className="record-navigation" aria-label="Record navigation">
@@ -204,7 +259,8 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
               <p className="item-key">{record?.key ?? entity.key}</p>
               <div className="heading-with-help"><h1>{record?.title ?? entity.name}</h1><ContextHelp topic="records" /></div>
               <p>{record?.kind === 'adr' ? 'ADR' : record?.kind ?? ENTITY_NAMES[entity?.entity_type] ?? entity?.entity_type}
-                {record?.status ? ` · ${record.status}` : ''}{entity?.index_state === 'stale' ? ' · Stale index' : ''}</p>
+                {record?.status ? ` · ${record.status}` : entity?.entity_type === 'Task' ?
+                  ` · ${{ open: 'Open', in_progress: 'In progress', done: 'Completed', cancelled: 'Cancelled' }[entity.status]}` : ''}{entity?.index_state === 'stale' ? ' · Stale index' : ''}</p>
             </div>
           </header>
           <div className="record-layout">
@@ -217,13 +273,14 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
                     <div><dt>Indexed revision</dt><dd><CodeEvidenceLink location={detail.code_location} /></dd></div>
                   </dl>}
                   {entity.index_state && !detail.code_location && <p className="muted">Indexed revision unavailable.</p>}
-                  {entity.description && <p className="record-content">{entity.description}</p>}
+                  {editProject ? <OpenTaskFields task={entity} save={saveTask} /> :
+                    entity.description && <p className="record-content">{entity.description}</p>}
                   {detail.task_completion && <TaskCompletionEvidence evidence={detail.task_completion} navigate={navigate} />}
                   {entity.evidence?.length > 0 && <section>
                     <h3>Evidence</h3>
                     <ul>{entity.evidence.map((citation, index) => <li key={index}>{citation}</li>)}</ul>
                   </section>}
-                  {!entity.source_path && !entity.description && !detail.code_location && <p className="muted">No additional details recorded.</p>}
+                  {!editProject && !entity.source_path && !entity.description && !detail.code_location && <p className="muted">No additional details recorded.</p>}
                 </>
               )}
             </article>

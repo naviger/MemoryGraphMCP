@@ -148,6 +148,7 @@ def build_review_router(
     changes: ProjectChangesService | None = None,
     context_packages: ContextPackageService | None = None,
     usage: TokenUsageService | None = None,
+    workspace=None,
 ) -> APIRouter:
     async def authorize_project_route(request: Request):
         access = current_project_access.get()
@@ -876,10 +877,17 @@ def build_review_router(
         return result
 
     @router.get("/entities/{key}")
-    async def get_entity(key: MemoryKey, response: Response, direct_links: bool = False) -> ReviewEntityDetail:
+    async def get_entity(key: MemoryKey, response: Response, request: Request, direct_links: bool = False) -> ReviewEntityDetail:
         result = await details.get_entity(key, direct_links=True) if direct_links else await details.get_entity(key)
         if result is None:
             raise HTTPException(status_code=404, detail="Architecture entity not found")
+        entity = result.entity
+        if (workspace and entity and entity.entity_type == "Task" and entity.status == "open"
+                and writer_subject(getattr(request.state, "auth_claims", {}))):
+            project = await anyio.to_thread.run_sync(workspace.task_edit_project, key)
+            access = current_project_access.get()
+            if project and (access is None or access.unrestricted or access.grants.get(project) == "write"):
+                result.task_edit_project_key = project
         response.headers["Cache-Control"] = "no-store"
         return result
 

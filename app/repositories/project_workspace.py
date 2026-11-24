@@ -136,10 +136,23 @@ class ProjectWorkspaceRepository:
             raise ArchitectureGraphError("Task must belong exclusively to this project")
         return Task.model_validate(row)
 
+    def task_edit_project(self, key):
+        database = self.graph._database()
+        nodes = database.collection(self.graph._entities)
+        row = nodes.get(key)
+        if (not row or row.get("entity_type") != "Task" or row.get("status", "open") != "open"
+                or (row.get("metadata") or {}).get("active_execution")):
+            return None
+        owners = self.graph._direct_projects(nodes, database.collection(self.graph._edges), key)
+        return next(iter(owners)) if len(owners) == 1 else None
+
     def edit_task(self, project, key, edit: TaskEdit):
-        task = self.task(project, key)
         with self.graph._transaction() as tx:
-            task = self._task_in_transaction(tx, project, task)
+            nodes = tx.collection(self.graph._entities)
+            row = self.graph._require_entity_type(nodes, key, "Task")
+            if self.graph._direct_projects(nodes, tx.collection(self.graph._edges), key) != {project}:
+                raise ArchitectureGraphError("Task is outside this project")
+            task = Task.model_validate(row)
             if task.status != "open" or task.metadata.get("active_execution"):
                 raise ArchitectureGraphError("Only open tasks without an active execution can be edited")
             updated = task.model_copy(update={**edit.model_dump(), "updated_at": datetime.now(UTC)})

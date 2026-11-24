@@ -127,7 +127,7 @@ class TaskUpdate(BaseModel):
 class TaskEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: EntityName
-    description: WorkText
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)]
 
 
 class TaskMove(BaseModel):

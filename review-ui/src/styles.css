@@ -562,6 +562,8 @@ select {
 .workspace-form { display: grid; gap: .7rem; margin-block: .75rem; }
 .workspace-form > label, .workspace-actions > label { display: grid; gap: .25rem; }
 .workspace-form textarea { width: 100%; }
+.markdown-editor { display: grid; gap: .4rem; min-width: 0; }
+.markdown-editor textarea { font-family: ui-monospace, monospace; }
 .workspace-filter { position: relative; }
 .workspace-filter fieldset { position: absolute; z-index: 2; min-width: 10rem; background: var(--surface, white); border: 1px solid var(--line); padding: .6rem; }
 .workspace-filter fieldset label { display: block; white-space: nowrap; }

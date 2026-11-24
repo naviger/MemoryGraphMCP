@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
+import { DetailLink } from './Details.jsx';
+import { MarkdownEditor } from './MarkdownEditor.jsx';
 import { PreviewLink } from './RecordInspector.jsx';
 import { elapsedRuntime, executionSteps, patchProgress, reviewBlocked } from './executionSteps.js';
 
@@ -10,8 +12,8 @@ const ACTIVE = ['READY', 'RUNNING', 'BLOCKED', 'CANCEL_REQUESTED'];
 const EMPTY = { name: '', description: '', scope: '', authority: '' };
 const stamp = (date) => date ? new Date(date).toLocaleString() : '—';
 
-function WorkEditor({ kind, send, close, draftAvailable, refresh, task }) {
-  const [fields, setFields] = useState(() => ({ ...EMPTY, name: task?.name ?? '', description: task?.description ?? '' }));
+function WorkEditor({ kind, send, close, draftAvailable, refresh }) {
+  const [fields, setFields] = useState(EMPTY);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const update = (name) => (event) => setFields({ ...fields, [name]: event.target.value });
@@ -23,13 +25,7 @@ function WorkEditor({ kind, send, close, draftAvailable, refresh, task }) {
         const result = await send('/workspace/draft', { kind, brief: [fields.name, fields.description].filter(Boolean).join('\n') });
         setFields({ ...EMPTY, ...result, scope: result.scope || '', authority: result.authority || '' });
       } else {
-        if (task) {
-          await send(`/workspace/tasks/${encodeURIComponent(task.key)}/edit`, {
-            name: fields.name, description: fields.description,
-          });
-        } else {
-          await send('/workspace', { kind, ...fields, scope: fields.scope || null, authority: fields.authority || null });
-        }
+        await send('/workspace', { kind, ...fields, scope: fields.scope || null, authority: fields.authority || null });
         refresh();
         close();
       }
@@ -37,11 +33,13 @@ function WorkEditor({ kind, send, close, draftAvailable, refresh, task }) {
     finally { setBusy(''); }
   }
   return <form className="detail workspace-form" onSubmit={(event) => { event.preventDefault(); action(false); }}>
-    <h3>{task ? 'Edit task' : `New ${kind.toLowerCase()}`}</h3>
+    <h3>New {kind.toLowerCase()}</h3>
     <label>Name<input maxLength={500} value={fields.name} onChange={update('name')} required /></label>
-    <label>{kind === 'Constraint' ? 'Rule' : 'Description'}
+    {kind === 'Task' ? <MarkdownEditor label="Description" value={fields.description}
+      onChange={(description) => setFields({ ...fields, description })} maxLength={8000} required rows={4} /> :
+      <label>{kind === 'Constraint' ? 'Rule' : 'Description'}
       <textarea value={fields.description} onChange={update('description')} rows={4} maxLength={kind === 'Constraint' ? 4000 : 8000} required />
-    </label>
+    </label>}
     {kind === 'Constraint' && <>
       <label>Scope<input maxLength={500} value={fields.scope} onChange={update('scope')} required /></label>
       <label>Authority<input maxLength={500} value={fields.authority} onChange={update('authority')} required /></label>
@@ -373,8 +371,6 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       {data?.can_write && <button className="button primary" type="button" onClick={() => setEditor({ type: 'create' })}>Add {kind.toLowerCase()}</button>}
     </div>
     {editor?.type === 'create' && <WorkEditor kind={kind} send={send} refresh={refresh} draftAvailable={data.draft_available} close={() => setEditor(null)} />}
-    {editor?.type === 'edit' && <WorkEditor key={editor.task.key} task={editor.task} kind="Task"
-      send={send} refresh={refresh} close={() => setEditor(null)} />}
     {editor?.type === 'state' && <CompleteTask key={editor.task.key} task={editor.task} saveState={saveState} close={() => setEditor(null)} />}
     {editor?.type === 'execution' && <TaskExecutionHistory key={editor.task.key} task={editor.task} send={send}
       navigate={navigate} close={() => setEditor(null)} />}
@@ -424,7 +420,9 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             onDragEnd={() => { setDragged(null); setDrop(null); }}>⠿</button>}
           <span>{index + 1}</span>
         </div></td>}
-        <td><PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink>
+        <td>{kind === 'Task' ?
+          <DetailLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</DetailLink> :
+          <PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink>}
           {kind === 'Task' && item.status === 'done' && <div className="muted">Completion evidence in task details</div>}
         </td>
         <td>{kind === 'Task' && data.can_write && item.status !== 'done' ?
@@ -434,13 +432,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
           </select> : STATES[item.status] || item.status || '—'}</td>
         {kind === 'Task' && <>
           <td>{stamp(item.created_at)}</td><td>{stamp(item.ended_at)}</td>
-          <td><div className="workspace-actions">
-            {data.can_write && item.status === 'open' &&
-              <button type="button" className="button outlined" aria-label={`Edit ${item.name}`}
-                onClick={() => setEditor({ type: 'edit', task: item })}>Edit</button>}
-            <button type="button" className="button outlined"
-              onClick={() => setEditor({ type: 'execution', task: item })}>History</button>
-          </div></td>
+          <td><button type="button" className="button outlined"
+            onClick={() => setEditor({ type: 'execution', task: item })}>History</button></td>
         </>}
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}

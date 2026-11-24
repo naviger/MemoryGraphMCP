@@ -656,10 +656,11 @@ def test_arango_recovery_and_workspace():
     assert (edited.name, edited.description) == (edit.name, edit.description)
     assert edited.created_at == first.created_at and edited.position == positions[first.key]
     assert edited.status == "open" and edited.updated_at is not None
-    assert next(node for node in workspace.entities("alpha") if node.key == first.key).description == edit.description
+    assert workspace.task_edit_project(first.key) == "alpha"
     with pytest.raises(ArchitectureGraphError, match="outside this project"):
         workspace.edit_task("alpha", foreign.key, edit)
     started = workspace.task_update("alpha", first.key, TaskUpdate(status="in_progress"), "writer")
+    assert workspace.task_edit_project(first.key) is None
     with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
         workspace.edit_task("alpha", first.key, edit)
     finished = workspace.task_update(
