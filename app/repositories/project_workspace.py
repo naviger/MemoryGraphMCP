@@ -28,6 +28,7 @@ from app.domain.project_workspace import (
     TaskCIEvidence,
     TaskCommitEvidence,
     TaskCompletionEvidence,
+    TaskEdit,
     TaskMove,
     TaskUpdate,
     WorkDraft,
@@ -134,6 +135,16 @@ class ProjectWorkspaceRepository:
         }:
             raise ArchitectureGraphError("Task must belong exclusively to this project")
         return Task.model_validate(row)
+
+    def edit_task(self, project, key, edit: TaskEdit):
+        task = self.task(project, key)
+        with self.graph._transaction() as tx:
+            task = self._task_in_transaction(tx, project, task)
+            if task.status != "open" or task.metadata.get("active_execution"):
+                raise ArchitectureGraphError("Only open tasks without an active execution can be edited")
+            updated = task.model_copy(update={**edit.model_dump(), "updated_at": datetime.now(UTC)})
+            self.put(tx, updated)
+        return updated
 
     def task_update(self, project, key, update: TaskUpdate, actor: str):
         task = self.task(project, key)

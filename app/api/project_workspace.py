@@ -21,6 +21,7 @@ from app.domain.project_workspace import (
     AssistDraft,
     RecommendAgent,
     StartExecution,
+    TaskEdit,
     TaskMove,
     TaskUpdate,
     WorkDraft,
@@ -92,6 +93,11 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def update(project: MemoryKey, task: MemoryKey, data: TaskUpdate, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.task_update, project, task, data, actor)
+
+    @router.post("/{project}/workspace/tasks/{task}/edit")
+    async def edit(project: MemoryKey, task: MemoryKey, data: TaskEdit, request: Request):
+        authorize(project, request, write=True)
+        return await invoke(workspace.edit_task, project, task, data)
 
     @router.post("/{project}/workspace/tasks/{task}/recommend-agent")
     async def recommend(

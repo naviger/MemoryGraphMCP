@@ -124,6 +124,12 @@ class TaskUpdate(BaseModel):
         return self
 
 
+class TaskEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: EntityName
+    description: WorkText
+
+
 class TaskMove(BaseModel):
     task_key: MemoryKey
     anchor_key: MemoryKey

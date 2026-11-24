@@ -93,6 +93,7 @@ class ProjectDecisionLink(BaseModel):
 class ProjectEntity(BaseModel):
     key: str
     name: str
+    description: str | None = None
     entity_type: EntityType
     source_path: str | None = None
     memory_key: str | None = None

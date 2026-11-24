@@ -137,6 +137,7 @@ def test_arango_recovery_and_workspace():
         AgentArtifact,
         AgentResult,
         StartExecution,
+        TaskEdit,
         TaskMove,
         TaskUpdate,
         WorkDraft,
@@ -650,7 +651,17 @@ def test_arango_recovery_and_workspace():
     assert graph.read_entity(foreign.key).position is None
     assert first.created_at is not None
     assert first.started_at is None and first.ended_at is None
+    edit = TaskEdit(name="Revised title", description="Revised details")
+    edited = workspace.edit_task("alpha", first.key, edit)
+    assert (edited.name, edited.description) == (edit.name, edit.description)
+    assert edited.created_at == first.created_at and edited.position == positions[first.key]
+    assert edited.status == "open" and edited.updated_at is not None
+    assert next(node for node in workspace.entities("alpha") if node.key == first.key).description == edit.description
+    with pytest.raises(ArchitectureGraphError, match="outside this project"):
+        workspace.edit_task("alpha", foreign.key, edit)
     started = workspace.task_update("alpha", first.key, TaskUpdate(status="in_progress"), "writer")
+    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
+        workspace.edit_task("alpha", first.key, edit)
     finished = workspace.task_update(
         "alpha", first.key, TaskUpdate(status="done", outcome="Verified"), "writer",
     )
@@ -659,6 +670,8 @@ def test_arango_recovery_and_workspace():
     assert finished.position == positions[first.key]
     with pytest.raises(ArchitectureGraphError, match="read-only"):
         workspace.task_update("alpha", first.key, TaskUpdate(status="open"), "writer")
+    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
+        workspace.edit_task("alpha", first.key, edit)
     assert graph.read_entity(first.key) == finished
     summary = next(node for node in workspace.entities("alpha") if node.key == first.key)
     assert datetime.fromisoformat(summary.created_at) == first.created_at
