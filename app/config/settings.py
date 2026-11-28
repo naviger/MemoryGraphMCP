@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     auth_required: bool = True
     api_key_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    api_key_role: Literal["reader", "writer"] = "reader"
     api_key_projects: list[MemoryKey] = Field(default_factory=list, max_length=100)
     project_authorization_required: bool = False
     project_grants_claim: str = Field(default="mgmcp_projects", min_length=1)

@@ -154,6 +154,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             browser=browser_oidc,
             project_claim=settings.project_grants_claim if scoped else None,
             api_key_sha256=settings.api_key_sha256,
+            api_key_role=settings.api_key_role,
             api_key_projects=tuple(settings.api_key_projects),
         )
     provider = embedding_service.primary_provider

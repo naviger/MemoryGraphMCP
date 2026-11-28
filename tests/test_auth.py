@@ -22,7 +22,14 @@ def test_verify_hs256_token() -> None:
 
 
 @pytest.mark.anyio
-async def test_api_key_uses_reader_grants_and_keeps_jwt_authentication() -> None:
+@pytest.mark.parametrize(
+    ("role", "permission", "expected_writer"),
+    [("reader", "read", None), ("writer", "write", "memorygraphmcp:api-key")],
+)
+@pytest.mark.parametrize("project_claim", ["mgmcp_projects", "roles", "realm_access"])
+async def test_api_key_uses_configured_role_and_keeps_jwt_authentication(
+    role, permission, expected_writer, project_claim
+) -> None:
     from hashlib import sha256
 
     import httpx
@@ -45,12 +52,15 @@ async def test_api_key_uses_reader_grants_and_keeps_jwt_authentication() -> None
     app = BearerTokenMiddleware(
         endpoint,
         verifier,
-        project_claim="mgmcp_projects",
+        project_claim=project_claim,
+        api_key_role=role,
         api_key_sha256=sha256(key.encode()).hexdigest(),
         api_key_projects=("sextant",),
     )
+    jwt_claims = {"sub": "writer-1", "roles": ["writer"], "realm_access": {"roles": ["writer"]}}
+    jwt_claims[project_claim] = {"sextant": "write"}
     jwt_token = jwt.encode(
-        {"sub": "writer-1", "roles": ["writer"], "mgmcp_projects": {"sextant": "write"}},
+        jwt_claims,
         secret,
         algorithm="HS256",
     )
@@ -58,7 +68,7 @@ async def test_api_key_uses_reader_grants_and_keeps_jwt_authentication() -> None
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.get("/mcp", headers={"Authorization": f"Bearer {key}"})
-        assert response.json() == {"writer": None, "grants": {"sextant": "read"}}
+        assert response.json() == {"writer": expected_writer, "grants": {"sextant": permission}}
 
         response = await client.get("/mcp", headers={"Authorization": f"Bearer {jwt_token}"})
         assert response.json() == {"writer": "writer-1", "grants": {"sextant": "write"}}

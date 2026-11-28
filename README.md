@@ -369,7 +369,7 @@ For a shared deployment, run the base Compose file with authentication enabled a
 
 Register `<UI origin>/api/auth/callback` and `<UI origin>/` as the exact login and logout redirect URIs. The provider must issue RS256-signed JWTs. Keycloak's realm roles are also supported. If the provider advertises an end-session endpoint, sign-out ends both the local session and the provider session. Without persistent session storage, run one API worker for browser sign-in. Sessions expire according to the configured idle and absolute limits and the provider token lifetime.
 
-### Direct API access with a read-only key
+### Direct API access with a key
 
 An optional deployment-managed key authenticates direct MCP and review API requests alongside
 Keycloak. Generate an independent random key and its SHA-256 digest from a private terminal.
@@ -379,11 +379,28 @@ python3 -c 'import hashlib, secrets; key = "mgmcp_" + secrets.token_urlsafe(32);
 ```
 
 Store the key in the client's secret store and set `MGMCP_API_KEY_SHA256` in the API deployment
-environment. When project authorization is enabled, also set `MGMCP_API_KEY_PROJECTS` to a JSON
-array of project keys the client may read. With project authorization disabled, the key has
-the same corpus-wide read access as an ordinary reader.
+environment. Set `MGMCP_API_KEY_ROLE=writer` to allow operations available to a Keycloak
+writer. The default role is `reader`. When project authorization is enabled, set
+`MGMCP_API_KEY_PROJECTS` to a JSON array of project keys. For example, to grant write
+access to Sextant, use its project key from its Project Overview URL.
 
-Recreate the API container with the Compose files and profiles used to start the stack.
+```dotenv
+MGMCP_API_KEY_SHA256=<generated digest>
+MGMCP_API_KEY_ROLE=writer
+MGMCP_API_KEY_PROJECTS=["<sextant-project-key>"]
+```
+
+With project authorization disabled, the key has corpus-wide access at its configured role.
+
+Rebuild and recreate only the API container with the Compose files and project name used to
+start the stack. For the standard local Keycloak profile, run this from the updated deployment
+checkout with its existing `.env`.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local-auth.yml \
+  --profile local-auth up -d --build --no-deps memorygraphmcp
+```
+
 Send the original key as `Authorization: Bearer <key>`. For Codex, supply the key as
 `MGMCP_ACCESS_TOKEN` in the environment of the Codex process and start a fresh session.
 

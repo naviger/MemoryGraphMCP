@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 from secrets import compare_digest
+from typing import Literal
 
 import anyio
 from fastapi.responses import JSONResponse
@@ -26,6 +27,7 @@ class BearerTokenMiddleware:
         browser_prefix: str = "/api/review",
         project_claim: str | None = None,
         api_key_sha256: str | None = None,
+        api_key_role: Literal["reader", "writer"] = "reader",
         api_key_projects: tuple[str, ...] = (),
     ) -> None:
         self.app = app
@@ -46,6 +48,7 @@ class BearerTokenMiddleware:
         self.browser_prefix = browser_prefix
         self.project_claim = project_claim
         self.api_key_sha256 = api_key_sha256
+        self.api_key_role = api_key_role
         self.api_key_projects = api_key_projects
 
     async def __call__(self, scope, receive, send) -> None:
@@ -124,11 +127,16 @@ class BearerTokenMiddleware:
             sha256(token.encode()).hexdigest(), self.api_key_sha256
         ):
             raise AuthenticationError("Invalid bearer token")
-        projects = {project: "read" for project in self.api_key_projects}
-        return JWTClaims(
-            sub="memorygraphmcp:api-key",
-            raw={self.project_claim: projects} if self.project_claim else {},
+        # A deployment can use a custom project claim, including "roles".
+        raw = (
+            {"realm_access": {"roles": [self.api_key_role]}}
+            if self.project_claim == "roles"
+            else {"roles": [self.api_key_role]}
         )
+        if self.project_claim:
+            permission = "write" if self.api_key_role == "writer" else "read"
+            raw[self.project_claim] = {project: permission for project in self.api_key_projects}
+        return JWTClaims(sub="memorygraphmcp:api-key", raw=raw)
 
     async def _authenticated(self, scope, receive, send):
         if self.project_claim:
