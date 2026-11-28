@@ -369,6 +369,34 @@ For a shared deployment, run the base Compose file with authentication enabled a
 
 Register `<UI origin>/api/auth/callback` and `<UI origin>/` as the exact login and logout redirect URIs. The provider must issue RS256-signed JWTs. Keycloak's realm roles are also supported. If the provider advertises an end-session endpoint, sign-out ends both the local session and the provider session. Without persistent session storage, run one API worker for browser sign-in. Sessions expire according to the configured idle and absolute limits and the provider token lifetime.
 
+### Direct API access with a read-only key
+
+An optional deployment-managed key authenticates direct MCP and review API requests alongside
+Keycloak. Generate an independent random key and its SHA-256 digest from a private terminal.
+
+```sh
+python3 -c 'import hashlib, secrets; key = "mgmcp_" + secrets.token_urlsafe(32); print(key); print("MGMCP_API_KEY_SHA256=" + hashlib.sha256(key.encode()).hexdigest())'
+```
+
+Store the key in the client's secret store and set `MGMCP_API_KEY_SHA256` in the API deployment
+environment. When project authorization is enabled, also set `MGMCP_API_KEY_PROJECTS` to a JSON
+array of project keys the client may read. With project authorization disabled, the key has
+the same corpus-wide read access as an ordinary reader.
+
+Recreate the API container with the Compose files and profiles used to start the stack.
+Send the original key as `Authorization: Bearer <key>`. For Codex, supply the key as
+`MGMCP_ACCESS_TOKEN` in the environment of the Codex process and start a fresh session.
+
+```toml
+[mcp_servers.memorygraphmcp]
+url = "http://127.0.0.1:3100/mcp"
+bearer_token_env_var = "MGMCP_ACCESS_TOKEN"
+```
+
+The key remains valid until you replace or clear its digest and recreate the API container.
+Use HTTPS for non-loopback connections. Keycloak continues to handle browser sessions and
+OIDC bearer tokens.
+
 ### CI test runs
 
 The project **Testing** tab opens the latest imported GitHub Actions attempt by default. Use **Run history** to open an earlier attempt and see its commit, completion time, totals, and failures. **Load older runs** pages through imported history. **Last passing run** shows when the most recent successful attempt finished and links to that attempt, including when the latest run failed. **Recurring failures** groups by test name and source file across the most recent 20 imported attempts. Open a group to inspect the attempts that reported it. Failed tests use their repository-relative JUnit file path to find the indexed test suite and its current ADR and constraint validation links. CI publishes test names, paths, and exception types when available. Open the linked GitHub Actions attempt for full logs.

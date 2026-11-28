@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+from hashlib import sha256
+from secrets import compare_digest
+
 import anyio
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 from app.auth.browser_oidc import SESSION_COOKIE, BrowserOIDC
-from app.auth.jwt import JWTVerifier
+from app.auth.jwt import JWTClaims, JWTVerifier
 from app.auth.project_access import serve_with_project_access
 from app.domain.exceptions import AuthenticationError
 
@@ -22,6 +25,8 @@ class BearerTokenMiddleware:
         browser: BrowserOIDC | None = None,
         browser_prefix: str = "/api/review",
         project_claim: str | None = None,
+        api_key_sha256: str | None = None,
+        api_key_projects: tuple[str, ...] = (),
     ) -> None:
         self.app = app
         self.verifier = verifier
@@ -40,6 +45,8 @@ class BearerTokenMiddleware:
         self.browser = browser
         self.browser_prefix = browser_prefix
         self.project_claim = project_claim
+        self.api_key_sha256 = api_key_sha256
+        self.api_key_projects = api_key_projects
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -100,7 +107,10 @@ class BearerTokenMiddleware:
 
         token = authorization.split(" ", 1)[1].strip()
         try:
-            claims = await anyio.to_thread.run_sync(self.verifier.verify, token)
+            if token.startswith("mgmcp_"):
+                claims = self._verify_api_key(token)
+            else:
+                claims = await anyio.to_thread.run_sync(self.verifier.verify, token)
         except AuthenticationError as exc:
             await JSONResponse({"detail": str(exc)}, status_code=401)(scope, receive, send)
             return
@@ -108,6 +118,17 @@ class BearerTokenMiddleware:
         state = scope.setdefault("state", {})
         state["auth_claims"] = claims.model_dump(mode="json")
         await self._authenticated(scope, receive, send)
+
+    def _verify_api_key(self, token: str) -> JWTClaims:
+        if not self.api_key_sha256 or not compare_digest(
+            sha256(token.encode()).hexdigest(), self.api_key_sha256
+        ):
+            raise AuthenticationError("Invalid bearer token")
+        projects = {project: "read" for project in self.api_key_projects}
+        return JWTClaims(
+            sub="memorygraphmcp:api-key",
+            raw={self.project_claim: projects} if self.project_claim else {},
+        )
 
     async def _authenticated(self, scope, receive, send):
         if self.project_claim:

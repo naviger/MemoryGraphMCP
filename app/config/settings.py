@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     mcp_mount_path: str = Field(default="/mcp")
 
     auth_required: bool = True
+    api_key_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    api_key_projects: list[MemoryKey] = Field(default_factory=list, max_length=100)
     project_authorization_required: bool = False
     project_grants_claim: str = Field(default="mgmcp_projects", min_length=1)
     arango_provision_storage: bool = True
@@ -175,8 +177,17 @@ class Settings(BaseSettings):
             f"{issuer.rstrip('/')}/protocol/openid-connect/certs" if issuer else None
         )
 
+    @field_validator("api_key_sha256", mode="before")
+    @classmethod
+    def empty_api_key_digest(cls, value: object) -> object:
+        return None if value == "" else value
+
     @model_validator(mode="after")
     def validate_auth_configuration(self) -> "Settings":
+        if self.api_key_sha256 and not self.auth_required:
+            raise ValueError("API key authentication requires authentication to be enabled")
+        if self.project_authorization_required and self.api_key_sha256 and not self.api_key_projects:
+            raise ValueError("A scoped API key requires at least one project grant")
         if self.project_authorization_required and not self.auth_required:
             raise ValueError("Project authorization requires authentication")
         if self.project_authorization_required and self.arango_username == "root":
