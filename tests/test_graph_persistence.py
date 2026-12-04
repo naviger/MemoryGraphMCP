@@ -575,6 +575,7 @@ async def test_post_commit_capture_links_entities_and_preserves_inferences_for_r
     ), capture)
     worker.read_spool()
     assert not envelope.exists()
+    assert len(linked_commits) == 1
     observation = capture.commit("project", "repo", commit)
     assert observation.metadata["change_details"]["revision"] == commit.sha
     assert observation.metadata["change_details"]["branch"] == commit.branch

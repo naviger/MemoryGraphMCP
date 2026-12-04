@@ -244,6 +244,7 @@ class KnowledgeCaptureService:
             evidence=[*(evidence or []), *[f"Changed file: {path[:1100]}" for path in sorted(changed)[:20]]],
             suggestions=list(suggestions.values()),
         ), key=observation_key, actor=actor)
+        self._link_task_commit(project, repository_key, revision, observation.key)
         return observation
 
     def _link_task_commit(self, project, repository, revision, observation):
