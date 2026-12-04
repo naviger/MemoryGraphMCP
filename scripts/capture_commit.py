@@ -29,6 +29,8 @@ def envelope(revision: str = "HEAD", index_branch: str | None = None) -> dict:
     }}
     branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
                             capture_output=True, text=True, check=False, timeout=10).stdout.strip()
+    if branch:
+        item["commit"]["branch"] = branch[:500]
     if index_branch and branch == index_branch:
         paths = git("ls-tree", "-rz", "--name-only", sha).decode("utf-8", errors="replace").split("\0")
         snapshots = {}

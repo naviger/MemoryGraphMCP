@@ -97,8 +97,12 @@ class ProjectWorkspaceRepository:
                 self.link(tx, node.key, project, "constrains", now)
         return node
 
-    def observation(self, tx, project, task, summary, evidence, actor, related, now, identity):
+    def observation(self, tx, project, task, summary, evidence, actor, related, now, identity,
+                    completion=None):
         key = architecture_key("workspace-outcome", project, task.key, identity)
+        metadata = {"capture_project": project, "workspace_project": project}
+        if completion:
+            metadata["task_completion"] = completion
         observation = Observation(
             key=key,
             name=f"Task outcome: {task.name}"[:500],
@@ -109,7 +113,7 @@ class ProjectWorkspaceRepository:
             recorded_by=actor,
             evidence=[item[:1200] for item in evidence[:50]],
             related_entity_keys=list(dict.fromkeys([task.key, *related])),
-            metadata={"capture_project": project, "workspace_project": project},
+            metadata=metadata,
         )
         self.put(tx, observation)
         self.link(tx, project, key, "defines", now)
@@ -131,12 +135,33 @@ class ProjectWorkspaceRepository:
         task = self.task(project, key)
         if update.status == "done" and not update.outcome:
             raise ArchitectureGraphError("Record an outcome before completing a task")
+        source_keys = {
+            repo.key for repo in self.graph.project_source_repositories(project)
+        } if update.commits else set()
+        if any(commit.repository_key not in source_keys for commit in update.commits):
+            raise ArchitectureGraphError("Implementation commits must use a linked source repository")
+        ci_runs = []
+        for repository in source_keys:
+            shas = [commit.sha for commit in update.commits if commit.repository_key == repository]
+            for run in self.graph.change_test_runs(project, repository, shas).values():
+                ci_runs.append(run.model_dump(mode="json", include={
+                    "source", "run_id", "repository_key", "commit", "status", "finished_at",
+                    "passed", "failed", "skipped", "build_status",
+                }))
+        completion = {
+            "commits": [commit.model_dump(mode="json") for commit in update.commits],
+            "checks": [check.model_dump(mode="json") for check in update.checks],
+            "ci_runs": ci_runs,
+        } if update.commits or update.checks else None
         now = datetime.now(UTC)
         with self.graph._transaction() as tx:
             task = self._task_in_transaction(tx, project, task)
             if task.metadata.get("active_execution"):
                 raise ArchitectureGraphError("An execution is already active for this task")
             if task.status == update.status:
+                previous = task.metadata.get("task_completion", {})
+                if completion and any(previous.get(field) != completion[field] for field in ("commits", "checks")):
+                    raise ArchitectureGraphError("Task was already completed with different evidence")
                 return task
             if task.status == "done":
                 raise ArchitectureGraphError("Completed tasks are read-only")
@@ -148,18 +173,28 @@ class ProjectWorkspaceRepository:
                     if row and row.get("project_key") == project and row.get("task_key") == key
                     else []
                 )
-                self.observation(
-                    tx,
-                    project,
-                    task,
-                    update.outcome,
-                    [f"Outcome recorded by {actor}"],
-                    actor,
-                    related,
-                    now,
-                    uuid4().hex,
+                nodes = tx.collection(self.graph._entities)
+                evidence = [f"Outcome recorded by {actor}"]
+                evidence.extend(f"GitHub Actions attempt {run['run_id']}" for run in ci_runs)
+                for commit in update.commits:
+                    capture_key = architecture_key(
+                        "capture", project, "commit", f"{commit.repository_key}:{commit.sha}",
+                    )
+                    captured = nodes.get(capture_key)
+                    if (captured and captured["entity_type"] == "Observation"
+                            and captured.get("metadata", {}).get("capture_project") == project):
+                        related.append(capture_key)
+                    evidence.append(f"Implementation commit {commit.sha} in repository {commit.repository_key}")
+                outcome_key = self.observation(
+                    tx, project, task, update.outcome, evidence, actor, related, now, uuid4().hex,
+                    completion=completion,
                 )
-            task = task.model_copy(update=task.status_changes(update.status, now))
+            changes = task.status_changes(update.status, now)
+            if completion:
+                changes["metadata"] = {
+                    **task.metadata, "completion_observation": outcome_key, "task_completion": completion,
+                }
+            task = task.model_copy(update=changes)
             self.put(tx, task)
         return task
 

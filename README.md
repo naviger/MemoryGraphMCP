@@ -643,6 +643,23 @@ authorization and a writer API key to grant that key access to projects created
 by automatic enrollment. This is an opt-in for trusted local queue owners.
 Existing bound projects still need their explicit grants.
 
+### Task completion evidence
+
+Use the MCP tool `complete_project_task` or the project workspace task-update API
+to record an outcome with optional `commits` and `checks`. Each implementation
+commit specifies its linked source `repository_key`, full `sha`, optional `branch`,
+and reported delivery status. A merged or deployed status requires an evidence
+URL. Each check records the command and result, with optional tested commit,
+details, and a CI or other evidence URL. Local checks are reported by the caller.
+If MemoryGraphMCP has already imported a CI run for the exact project,
+repository, and implementation SHA, its recorded result and run ID are attached
+separately at completion.
+
+Evidence is saved with the task and its outcome. The outcome links to the
+captured commit by repository and SHA, including when the capture worker
+processes the commit after the task is closed. Existing task updates can still
+supply an outcome alone.
+
 ### Graph context packages and token usage
 
 For assisted answers, call `prepare_context_excerpts` with the project-scoped context

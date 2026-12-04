@@ -1465,6 +1465,26 @@ class ArangoArchitectureRepository:
                 "updated_by": actor, "updated_at": datetime.now(UTC).isoformat(),
             }, overwrite_mode="replace")
 
+    def link_task_commit_evidence(self, project, repository, sha, capture_key):
+        outcomes = list(self._database().aql.execute(
+            """
+            FOR outcome IN @@nodes
+                FILTER outcome.entity_type == "Observation" AND outcome.source == "project-workspace"
+                FILTER outcome.metadata.workspace_project == @project
+                LET commits = NOT_NULL(outcome.metadata.task_completion.commits, [])
+                LET matches = (FOR commit IN commits
+                    FILTER commit.repository_key == @repository AND commit.sha == @sha RETURN 1)
+                FILTER LENGTH(matches) > 0
+                RETURN outcome._key
+            """,
+            bind_vars={"@nodes": self._entities, "project": project, "repository": repository, "sha": sha},
+        ))
+        for outcome in outcomes:
+            self.put_link(ArchitectureLink(
+                source_key=outcome, target_key=capture_key, relationship_type="references",
+                source="project-workspace",
+            ))
+
     def register_automatic_project(self, project_key: str, text: str) -> None:
         """Grant enrollment access and seed published guidance together."""
         registration = architecture_key("codex-enrollment", project_key)

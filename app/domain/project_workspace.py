@@ -2,9 +2,9 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
-from app.domain.architecture import EntityName, TaskStatus
+from app.domain.architecture import EntityName, GitCommit, TaskStatus
 from app.domain.execution_usage import ExecutionUsage
 from app.domain.models import MemoryKey
 from app.domain.repair_contract import RegressionProof, RepairContract, RepairVerification
@@ -53,9 +53,45 @@ class StartExecution(BaseModel):
     additional_review_tokens: int | None = Field(default=None, ge=1, le=20_000_000)
 
 
+class TaskCommit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repository_key: MemoryKey
+    sha: GitCommit
+    branch: EntityName | None = None
+    delivery: Literal["local", "merged", "deployed"] = "local"
+    delivery_url: HttpUrl | None = None
+
+    @model_validator(mode="after")
+    def require_delivery_source(self):
+        if self.delivery != "local" and self.delivery_url is None:
+            raise ValueError("Merged or deployed status requires an evidence URL")
+        return self
+
+
+class VerificationCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: EntityName
+    result: Literal["passed", "failed", "skipped", "blocked"]
+    tested_commit: GitCommit | None = None
+    details: WorkText | None = None
+    evidence_url: HttpUrl | None = None
+
+
 class TaskUpdate(BaseModel):
     status: TaskStatus
     outcome: WorkText | None = None
+    commits: list[TaskCommit] = Field(default_factory=list, max_length=20)
+    checks: list[VerificationCheck] = Field(default_factory=list, max_length=30)
+
+    @model_validator(mode="after")
+    def validate_completion(self):
+        if self.status != "done" and (self.commits or self.checks):
+            raise ValueError("Commit and check evidence belongs to task completion")
+        if len({(commit.repository_key, commit.sha) for commit in self.commits}) != len(self.commits):
+            raise ValueError("List each implementation commit only once per repository")
+        return self
 
 
 class TaskMove(BaseModel):

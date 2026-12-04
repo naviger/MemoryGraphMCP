@@ -114,7 +114,8 @@ def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = No
         status = check_access(project, helper) if helper else "Project access was not checked."
         print(f"MemoryGraphMCP project key: {project}. {status} Call get_project_guidance and "
               "check existing tasks before editing. Use this project to track work, record material "
-              "decisions and link verification results and commits. Close tasks after verification.")
+              "decisions. Close tasks with complete_project_task after verification and include "
+              "implementation commits and the checks actually run or skipped.")
 
 
 def queue_commits(

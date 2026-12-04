@@ -19,7 +19,7 @@ STARTER_GUIDANCE = """# Working on this project
 - At startup, read project guidance and check for an existing task before changing code.
 - Record material decisions with rationale, consequences, and source evidence.
 - Keep tasks current and record unfinished work before ending a session.
-- Link implementation commits and test evidence. Record which checks actually ran and their results.
+- Use complete_project_task with implementation commits and the checks actually run or skipped.
 - Distinguish local implementation, merge, and deployment. Close tasks after verifying the requested outcome.
 
 Add project-specific conventions and constraints as they are established.

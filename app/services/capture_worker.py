@@ -389,7 +389,12 @@ class CaptureWorker:
         )
 
     async def read_github_change(self, github: httpx.AsyncClient, row: dict, *, pull: bool) -> None:
+        revision = None
+        branch = self.settings.ci_github_branch
+        merged_commit = None
         if pull:
+            branch = row["head"].get("ref")
+            merged_commit = row.get("merge_commit_sha") if row.get("merged_at") else None
             number = int(row["number"])
             event_id = f"{self.repository}:{number}:{row['head']['sha']}:{row['state']}:{row['updated_at']}"
             path, source = f"pulls/{number}/files", "pull_request"
@@ -397,6 +402,7 @@ class CaptureWorker:
             why = f"{row['title']} ({'merged' if row.get('merged_at') else row['state']})"
         else:
             sha = row["sha"]
+            revision = sha
             if len(sha) != 40 or any(letter not in "0123456789abcdef" for letter in sha):
                 raise ValueError("Invalid GitHub commit identity")
             event_id = f"{self.repository}:{sha}"
@@ -416,6 +422,7 @@ class CaptureWorker:
             self.capture.change, self.project, source, event_id, timestamp, diff[:250_000],
             explicit=[self.repository], paths=paths, repository_key=self.repository, why=why,
             evidence=[row["html_url"]], partial=len(diff) > 250_000 or len(files) >= 100,
+            revision=revision, branch=branch, merged_commit=merged_commit,
         ))
 
 

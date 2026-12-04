@@ -68,17 +68,18 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     knowledge_base = StaticKnowledgeBase()
     ci_head = GitHubBranchHead()
     architecture_service = ArchitectureService(request_graph, request_memory) if request_graph else None
+    workspace = ProjectWorkspaceRepository(graph_repository) if hasattr(graph_repository, "_transaction") else None
     mcp = build_mcp_server(
         settings=settings,
         service=service,
         knowledge_base=knowledge_base,
         ingestion_service=ingestion_service,
         architecture_service=architecture_service,
+        workspace=workspace,
     )
     # A project-scoped tool call must use the bearer token for that HTTP request.
     mcp_app = mcp.http_app(path="/", stateless_http=True) if scoped else mcp.http_app(path="/")
 
-    workspace = ProjectWorkspaceRepository(graph_repository) if hasattr(graph_repository, "_transaction") else None
     agent_registry = AgentRegistry(settings, graph_repository) if workspace else None
     executor = TaskExecutor(settings, workspace, repository, agent_registry) if workspace else None
     capture = (CaptureWorker(settings, KnowledgeCaptureService(graph_repository, repository))

@@ -16,6 +16,8 @@ from app.mcp.tools.effectiveness import register_effectiveness_tools
 from app.mcp.tools.revalidation import register_revalidation_tool
 from app.mcp.tools.review_queue import register_review_queue_tool
 from app.mcp.tools.search import register_search_tools
+from app.mcp.tools.task_completion import register_task_completion
+from app.repositories.project_workspace import ProjectWorkspaceRepository
 from app.services.architecture_service import ArchitectureService
 from app.services.context_package import ContextPackageService
 from app.services.effectiveness import EffectivenessService
@@ -42,6 +44,7 @@ def build_mcp_server(
     knowledge_base: StaticKnowledgeBase,
     architecture_service: ArchitectureService | None = None,
     ingestion_service: MemoryIngestionService | None = None,
+    workspace: ProjectWorkspaceRepository | None = None,
 ) -> FastMCP:
     server = FastMCP(
         settings.app_name,
@@ -100,5 +103,7 @@ def build_mcp_server(
         register_adr_tools(server, ingestion_service, auth_required=settings.auth_required)
         register_revalidation_tool(server, ingestion_service.repository)
         register_review_queue_tool(server, ReviewQueueService(ingestion_service.repository))
+    if workspace is not None:
+        register_task_completion(server, workspace)
     register_prompts(server)
     return server
