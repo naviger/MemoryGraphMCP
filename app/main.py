@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import anyio
 import structlog
@@ -29,6 +30,7 @@ from app.repositories.scoped import ScopedRepositories
 from app.services.agent_settings import AgentRegistry
 from app.services.architecture_service import ArchitectureService
 from app.services.ask_graph import AskGraphService
+from app.services.automatic_capture import AutomaticCapture
 from app.services.capture_worker import CaptureWorker
 from app.services.context_package import ContextPackageService
 from app.services.effectiveness import EffectivenessService
@@ -82,6 +84,11 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     capture = (CaptureWorker(settings, KnowledgeCaptureService(graph_repository, repository))
                if graph_repository and settings.capture_project_key else None)
 
+    automatic_capture = (
+        AutomaticCapture(Path(settings.capture_spool) / "codex", KnowledgeCaptureService(graph_repository, repository))
+        if graph_repository and settings.capture_spool else None
+    )
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.settings = settings
@@ -114,6 +121,8 @@ def create_application(settings: Settings | None = None) -> FastAPI:
                 settings.ci_repository_key,
             )):
                 background.start_soon(poll_test_runs, settings, graph_repository, ci_head)
+            if automatic_capture:
+                background.start_soon(automatic_capture.run, settings.capture_interval)
             if capture:
                 background.start_soon(capture.run)
             if executor:
