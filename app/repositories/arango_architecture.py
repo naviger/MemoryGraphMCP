@@ -1465,6 +1465,33 @@ class ArangoArchitectureRepository:
                 "updated_by": actor, "updated_at": datetime.now(UTC).isoformat(),
             }, overwrite_mode="replace")
 
+    def register_automatic_project(self, project_key: str, text: str) -> None:
+        """Grant enrollment access and seed published guidance together."""
+        registration = architecture_key("codex-enrollment", project_key)
+        with self._transaction(with_events=True) as transaction:
+            self._require_entity_type(transaction.collection(self._entities), project_key, "Project")
+            journal = transaction.collection(self._events)
+            if journal.get(registration):
+                return
+            state = GuidanceState.model_validate(journal.get(_guidance_key(project_key)) or {})
+            if state.revision == 0 and not state.draft and not state.published:
+                now = datetime.now(UTC)
+                state.revision = 1
+                state.published = PublishedGuidance(
+                    text=text, edited_by="codex-enrollment", edited_at=now,
+                    approved_by="codex-enrollment", published_at=now, version=1,
+                )
+                self.insert_guidance_version(journal, project_key, state.published)
+                self.write_guidance_state(journal, project_key, state)
+            journal.insert({"_key": registration, "event_type": "codex.project.enrolled",
+                            "project_key": project_key})
+
+    def automatic_project_keys(self) -> list[str]:
+        return list(self._database().aql.execute(
+            "FOR e IN @@events FILTER e.event_type == 'codex.project.enrolled' RETURN e.project_key",
+            bind_vars={"@events": self._events},
+        ))
+
     def read_guidance_state(self, project_key: str | None) -> GuidanceState:
         key = _guidance_key(project_key)
         return GuidanceState.model_validate(

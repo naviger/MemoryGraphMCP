@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from hashlib import sha256
 from secrets import compare_digest
 from typing import Literal
@@ -29,6 +30,7 @@ class BearerTokenMiddleware:
         api_key_sha256: str | None = None,
         api_key_role: Literal["reader", "writer"] = "reader",
         api_key_projects: tuple[str, ...] = (),
+        api_key_enrolled_projects: Callable[[], list[str]] | None = None,
     ) -> None:
         self.app = app
         self.verifier = verifier
@@ -50,6 +52,7 @@ class BearerTokenMiddleware:
         self.api_key_sha256 = api_key_sha256
         self.api_key_role = api_key_role
         self.api_key_projects = api_key_projects
+        self.api_key_enrolled_projects = api_key_enrolled_projects
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] != "http":
@@ -109,9 +112,14 @@ class BearerTokenMiddleware:
             return
 
         token = authorization.split(" ", 1)[1].strip()
+        enrolled_projects: tuple[str, ...] = ()
         try:
             if token.startswith("mgmcp_"):
                 claims = self._verify_api_key(token)
+                if self.api_key_role == "writer" and self.api_key_enrolled_projects:
+                    enrolled_projects = tuple(
+                        await anyio.to_thread.run_sync(self.api_key_enrolled_projects)
+                    )
             else:
                 claims = await anyio.to_thread.run_sync(self.verifier.verify, token)
         except AuthenticationError as exc:
@@ -120,7 +128,7 @@ class BearerTokenMiddleware:
 
         state = scope.setdefault("state", {})
         state["auth_claims"] = claims.model_dump(mode="json")
-        await self._authenticated(scope, receive, send)
+        await self._authenticated(scope, receive, send, enrolled_projects)
 
     def _verify_api_key(self, token: str) -> JWTClaims:
         if not self.api_key_sha256 or not compare_digest(
@@ -138,8 +146,10 @@ class BearerTokenMiddleware:
             raw[self.project_claim] = {project: permission for project in self.api_key_projects}
         return JWTClaims(sub="memorygraphmcp:api-key", raw=raw)
 
-    async def _authenticated(self, scope, receive, send):
+    async def _authenticated(self, scope, receive, send, enrolled_projects=()):
         if self.project_claim:
-            await serve_with_project_access(self.app, scope, receive, send, self.project_claim)
+            await serve_with_project_access(
+                self.app, scope, receive, send, self.project_claim, enrolled_projects,
+            )
         else:
             await self.app(scope, receive, send)

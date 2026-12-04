@@ -49,6 +49,7 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
         def __init__(self):
             self.nodes = {}
             self.links = []
+            self.guidance = {}
 
         def read_entity(self, key):
             return self.nodes.get(key)
@@ -58,6 +59,9 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
 
         def project_source_repositories(self, project):
             return [self.nodes[link.target_key] for link in self.links if link.source_key == project]
+
+        def register_automatic_project(self, project, guidance):
+            self.guidance.setdefault(project, guidance)
 
         def put_link(self, link):
             self.links.append(link)
@@ -76,5 +80,8 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
     worker.poll()
     assert len(capture.graph.nodes) == 2
     assert len(capture.graph.links) == 1
+    assert "At startup, read project guidance" in capture.graph.guidance[
+        architecture_key("codex-project", identity)
+    ]
     assert capture.commits == [git("rev-parse", "HEAD")]
     assert not list(spool.glob("*.enrollment"))

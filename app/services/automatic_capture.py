@@ -14,6 +14,17 @@ from app.services.knowledge_capture import KnowledgeCaptureService
 
 logger = structlog.get_logger(__name__)
 
+STARTER_GUIDANCE = """# Working on this project
+
+- At startup, read project guidance and check for an existing task before changing code.
+- Record material decisions with rationale, consequences, and source evidence.
+- Keep tasks current and record unfinished work before ending a session.
+- Link implementation commits and test evidence. Record which checks actually ran and their results.
+- Distinguish local implementation, merge, and deployment. Close tasks after verifying the requested outcome.
+
+Add project-specific conventions and constraints as they are established.
+"""
+
 
 class Binding(BaseModel):
     project: MemoryKey
@@ -52,6 +63,7 @@ class AutomaticCapture:
                     source_key=project, target_key=repository,
                     relationship_type="defines", source="codex-enrollment",
                 ))
+            graph.register_automatic_project(project, STARTER_GUIDANCE)
         else:
             project, repository = binding.project, binding.repository
             if not any(repo.key == repository for repo in graph.project_source_repositories(project)):

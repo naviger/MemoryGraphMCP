@@ -56,6 +56,7 @@ async def test_api_key_uses_configured_role_and_keeps_jwt_authentication(
         api_key_role=role,
         api_key_sha256=sha256(key.encode()).hexdigest(),
         api_key_projects=("sextant",),
+        api_key_enrolled_projects=lambda: ["new-project"],
     )
     jwt_claims = {"sub": "writer-1", "roles": ["writer"], "realm_access": {"roles": ["writer"]}}
     jwt_claims[project_claim] = {"sextant": "write"}
@@ -68,7 +69,10 @@ async def test_api_key_uses_configured_role_and_keeps_jwt_authentication(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         response = await client.get("/mcp", headers={"Authorization": f"Bearer {key}"})
-        assert response.json() == {"writer": expected_writer, "grants": {"sextant": permission}}
+        grants = {"sextant": permission}
+        if role == "writer":
+            grants["new-project"] = "write"
+        assert response.json() == {"writer": expected_writer, "grants": grants}
 
         response = await client.get("/mcp", headers={"Authorization": f"Bearer {jwt_token}"})
         assert response.json() == {"writer": "writer-1", "grants": {"sextant": "write"}}

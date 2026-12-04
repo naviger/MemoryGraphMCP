@@ -122,7 +122,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             )):
                 background.start_soon(poll_test_runs, settings, graph_repository, ci_head)
             if automatic_capture:
-                background.start_soon(automatic_capture.run, settings.capture_interval)
+                background.start_soon(automatic_capture.run, min(settings.capture_interval, 2))
             if capture:
                 background.start_soon(capture.run)
             if executor:
@@ -156,6 +156,10 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             api_key_sha256=settings.api_key_sha256,
             api_key_role=settings.api_key_role,
             api_key_projects=tuple(settings.api_key_projects),
+            api_key_enrolled_projects=(
+                graph_repository.automatic_project_keys
+                if graph_repository and settings.api_key_allow_automatic_projects else None
+            ),
         )
     provider = embedding_service.primary_provider
     review_details = ReviewDetailService(

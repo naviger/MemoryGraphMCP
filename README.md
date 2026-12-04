@@ -632,8 +632,16 @@ Codex lifecycle events. Existing projects can be bound by adding a
 repository identity and set each entry's `project` and `repository` to the existing
 graph keys. The repository must be linked as a source repository.
 
-Codex receives the project key on session start. Recording decisions and test
-outcomes through MCP uses the account's existing project write grants.
+Codex receives the project key on session start, plus an instruction to read
+guidance and record task progress and evidence. Automatically created projects
+get starter guidance once. Existing bindings retain their current guidance.
+On the local desktop, pass `--credential-helper /path/to/helper` to the startup
+hook to check guidance access against the local API.
+
+Set `MGMCP_API_KEY_ALLOW_AUTOMATIC_PROJECTS=true` on a deployment with project
+authorization and a writer API key to grant that key access to projects created
+by automatic enrollment. This is an opt-in for trusted local queue owners.
+Existing bound projects still need their explicit grants.
 
 ### Graph context packages and token usage
 

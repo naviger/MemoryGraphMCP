@@ -11,6 +11,9 @@ import re
 import shlex
 import subprocess
 import sys
+from time import sleep
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlsplit
 
 from capture_commit import envelope, git, write_envelope
@@ -57,7 +60,36 @@ def install_commit_hook(spool: Path) -> None:
     hook.chmod(0o755)
 
 
-def run(spool: Path, event: dict, *, post_commit: bool) -> None:
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def check_access(project: str, helper: Path) -> str:
+    """Confirm the local desktop credential has project access without exposing it."""
+    try:
+        headers = json.loads(subprocess.check_output([helper], timeout=2))
+        if not re.fullmatch(r"[A-Za-z0-9_:-]+", project):
+            return "Invalid project key from local binding."
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        request = Request(f"http://127.0.0.1:3100/api/review/projects/{project}/guidance",
+                          headers=headers)
+        for attempt in range(6):
+            try:
+                with opener.open(request, timeout=2) as response:
+                    editor = json.load(response)
+                return "Writer access verified." if editor["can_edit"] else "Read access only."
+            except HTTPError as exc:
+                if exc.code not in {403, 404}:
+                    return f"Guidance check returned HTTP {exc.code}."
+                if attempt < 5:
+                    sleep(1)
+        return "Project access is pending or denied. Retry guidance before relying on write access."
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, URLError):
+        return "Guidance check was unavailable."
+
+
+def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = None) -> None:
     if not post_commit:
         os.chdir(event["cwd"])
     probe = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True,
@@ -66,29 +98,33 @@ def run(spool: Path, event: dict, *, post_commit: bool) -> None:
         return
     os.chdir(probe.stdout.strip())
     repo = repository_identity()
+    starting = event.get("hook_event_name") == "SessionStart"
     name = (Path(repo).name if not repo.startswith("/") else Path(repo).parent.name)[:120]
     identity = sha256(repo.encode()).hexdigest()
     item = {"identity": identity, "name": name}
     state = Path(git("rev-parse", "--git-path", "mgmcp-capture-head").decode().strip())
     with state.with_suffix(".lock").open("a") as lock:
         flock(lock, LOCK_EX)
-        queue_commits(spool, item, state, post_commit=post_commit)
-    if event.get("hook_event_name") == "SessionStart":
+        queue_commits(spool, item, state, post_commit=post_commit, starting=starting)
+    if starting:
         install_commit_hook(spool)
         bindings_path = spool / "bindings.json"
         bindings = json.loads(bindings_path.read_text()) if bindings_path.exists() else {}
         project = bindings.get(identity, {}).get("project", key("codex-project", identity))
-        print("MemoryGraphMCP project key: " + project + ". Record material decisions, test results, "
-              "and unfinished work under this project when your MCP credential has write access. "
-              "New Git commits are captured automatically.")
+        status = check_access(project, helper) if helper else "Project access was not checked."
+        print(f"MemoryGraphMCP project key: {project}. {status} Call get_project_guidance and "
+              "check existing tasks before editing. Use this project to track work, record material "
+              "decisions and link verification results and commits. Close tasks after verification.")
 
 
-def queue_commits(spool: Path, item: dict, state: Path, *, post_commit: bool) -> None:
+def queue_commits(
+    spool: Path, item: dict, state: Path, *, post_commit: bool, starting: bool
+) -> None:
     identity = item["identity"]
     head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True,
                           text=True, timeout=10, check=False).stdout.strip()
     previous = json.loads(state.read_text())["head"] if state.exists() else None
-    if previous is None:
+    if previous is None or starting:
         write_envelope(spool, f"{identity}.enrollment", item)
     if head and (post_commit or previous is not None and previous != head):
         if previous:
@@ -113,9 +149,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("spool", type=Path)
     parser.add_argument("--commit", action="store_true")
+    parser.add_argument("--credential-helper", type=Path)
     args = parser.parse_args()
     try:
-        run(args.spool.resolve(), {} if args.commit else json.load(sys.stdin), post_commit=args.commit)
+        run(
+            args.spool.resolve(), {} if args.commit else json.load(sys.stdin),
+            post_commit=args.commit, helper=args.credential_helper,
+        )
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         print("MemoryGraphMCP capture could not queue evidence; it will retry on the next Codex event.",
               file=sys.stderr)
