@@ -92,6 +92,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
                 "capture_project_key": target.project_key,
                 "capture_repository_key": target.repository_key,
                 "capture_github_repository": target.github_repository,
+                "ci_github_read_token": target.github_read_token or settings.ci_github_read_token,
                 "ci_github_branch": target.branch,
                 "capture_index_github": target.index_github,
                 "capture_spool": "",

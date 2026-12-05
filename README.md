@@ -619,7 +619,8 @@ Add an entry to the deployment variable `MGMCP_FORWARD_CAPTURE_TARGETS` as a JSO
 array. Supply the linked `project_key` and `repository_key`, the
 `github_repository` in owner/name form, the `branch` (default `main`), a UTC
 `start_at` timestamp, and the branch's `baseline_commit` SHA at that time.
-The first poll uses the baseline SHA as a cursor. GitHub capture and Python
+Optionally supply a repository-scoped `github_read_token` through private deployment
+configuration. The first poll uses the baseline SHA as a cursor. GitHub capture and Python
 indexing begin when the branch advances. Set `index_github` to false to disable
 indexing. Project activity starts at the cutoff and tracks changes to graph
 snapshots after the first poll. Earlier journal events remain available in the

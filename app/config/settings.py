@@ -13,6 +13,7 @@ class ForwardCaptureTarget(BaseModel):
     project_key: MemoryKey
     repository_key: MemoryKey
     github_repository: GitHubRepository
+    github_read_token: SecretStr | None = None
     branch: str = Field(default="main", min_length=1, max_length=255)
     start_at: AwareDatetime
     baseline_commit: GitCommit
