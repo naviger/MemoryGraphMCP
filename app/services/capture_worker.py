@@ -39,12 +39,17 @@ _UNREACHABLE_HEAD = "Previous branch head is no longer reachable. Request a back
 
 
 class CaptureWorker:
-    def __init__(self, settings: Settings, capture: KnowledgeCaptureService):
+    def __init__(
+        self, settings: Settings, capture: KnowledgeCaptureService, *,
+        since: datetime | None = None, baseline_commit: str | None = None,
+    ):
         self.settings = settings
         self.capture = capture
         self.graph = capture.graph
         self.project = settings.capture_project_key
         self.repository = settings.capture_repository_key
+        self.since = since
+        self.baseline_commit = baseline_commit
 
     def streams(self) -> list[CaptureStream]:
         streams: list[CaptureStream] = ["graph"]
@@ -78,6 +83,10 @@ class CaptureWorker:
             checkpoint = self.checkpoint(stream)
             if stream == "graph":
                 count, oldest = self.graph.capture_journal_lag(self.project)
+                if self.since:
+                    pending, oldest = self.graph.capture_journal_lag(self.project, self.since)
+                    checkpoint.excluded_count = max(0, count - pending)
+                    count = pending
                 checkpoint.pending_count = count
                 checkpoint.oldest_pending = oldest
             if stream == "spool":
@@ -136,7 +145,9 @@ class CaptureWorker:
         while True:
             for stream in self.streams():
                 if stream == "graph":
-                    await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(self.read_graph))
+                    await self.poll_stream(
+                        stream, lambda checkpoint: anyio.to_thread.run_sync(self.read_graph, checkpoint),
+                    )
                 elif stream == "spool":
                     await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(self.read_spool))
                 else:
@@ -193,8 +204,12 @@ class CaptureWorker:
             summary=f"Indexed {len(index.entities)} architecture entities in {root.name}.",
         ), key=index_key)
 
-    def read_graph(self) -> None:
-        for row in self.graph.capture_journal(self.project, 100):
+    def read_graph(self, checkpoint: CaptureCheckpoint | None = None) -> dict | None:
+        rows = (
+            self.graph.capture_journal(self.project, 100, self.since)
+            if self.since else self.graph.capture_journal(self.project, 100)
+        )
+        for row in rows:
             if row["event_type"] == "test.run.finished":
                 run = TestRun.model_validate(row["payload"])
                 source = "ci"
@@ -229,6 +244,8 @@ class CaptureWorker:
         scope = self.graph.project_scope(self.project).entities
         scoped_keys = {node.key for node in scope}
         for conversation in self.graph.capture_conversations(sorted(scoped_keys)):
+            if self.since and conversation.timestamp < self.since:
+                continue
             self.capture.store(CaptureEvent(
                 source="conversation", event_id=conversation.key, project_key=self.project,
                 timestamp=conversation.timestamp, summary=conversation.summary,
@@ -236,6 +253,8 @@ class CaptureWorker:
                 evidence=[f"Conversation summary {conversation.key}"],
             ))
 
+        previous = checkpoint.snapshot_fingerprints if checkpoint else None
+        fingerprints = {}
         for node in scope:
             if node.entity_type not in {"ADR", "Task", "Constraint", "ConversationSummary", "Repository"}:
                 continue
@@ -270,11 +289,20 @@ class CaptureWorker:
                 fields = {"index": version}
             else:
                 continue
+            fingerprint = _fingerprint(fields)
+            if self.since:
+                fingerprints[node.key] = fingerprint
+                if source == "conversation":
+                    if entity.timestamp < self.since:
+                        continue
+                elif previous is None or previous.get(node.key) == fingerprint:
+                    continue
             self.capture.store(CaptureEvent(
-                source=source, event_id=node.key if source == "conversation" else f"{node.key}:{_fingerprint(fields)}",
+                source=source, event_id=node.key if source == "conversation" else f"{node.key}:{fingerprint}",
                 project_key=self.project, timestamp=now, summary=summary[:4000],
                 related_keys=related, evidence=[f"Graph entity {node.key}"],
             ))
+        return {"snapshot_fingerprints": fingerprints} if self.since else None
 
     async def read_github(self, checkpoint: CaptureCheckpoint) -> dict:
         headers = {"Accept": "application/vnd.github+json"}
@@ -313,19 +341,24 @@ class CaptureWorker:
         checkpoint.observed_head = identity
         checkpoint.observed_timestamp = stamp
         progress = {"cursor": identity, "source_timestamp": stamp}
+        cursor = checkpoint.cursor or self.baseline_commit
         if stream == "index":
-            await self.index_github_head(github, head)
+            if not self.baseline_commit or identity != cursor:
+                await self.index_github_head(github, head)
             return progress
-        if not pull and checkpoint.cursor and not checkpoint.history:
-            if identity != checkpoint.cursor:
-                await self.compare_commits(github, checkpoint.cursor, identity)
+        if not pull and cursor and not checkpoint.history:
+            if identity != cursor:
+                await self.compare_commits(github, cursor, identity)
             return progress
 
         baseline = not checkpoint.cursor and not checkpoint.history
-        per_page = 25 if baseline else 100
+        per_page = 25 if baseline and not self.since else 100
         floor = checkpoint.history_since
-        if pull and not floor and checkpoint.source_timestamp:
-            floor = checkpoint.source_timestamp - timedelta(minutes=5)
+        if pull and not floor:
+            floor = self.since
+            if checkpoint.source_timestamp:
+                rewind = checkpoint.source_timestamp - timedelta(minutes=5)
+                floor = max(floor, rewind) if floor else rewind
         if not pull:
             params["sha"] = identity
         pending = []
@@ -333,7 +366,7 @@ class CaptureWorker:
             rows = await page_rows(page, per_page)
             eligible = [row for row in rows if not floor or _github_time(row, pull) >= floor]
             pending.extend(eligible)
-            if len(rows) < per_page or (pull and len(eligible) < len(rows)) or baseline:
+            if len(rows) < per_page or (pull and len(eligible) < len(rows)) or (baseline and not self.since):
                 break
         else:
             raise CaptureHistoryError("History scan exceeded 10,000 items. Request a narrower backfill.")

@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Protocol
 
 from app.domain.architecture import (
@@ -64,7 +65,7 @@ class ArchitectureRepository(Protocol):
 
     def capture_conversations(self, entity_keys: list[str]) -> list[ConversationSummary]: ...
 
-    def capture_journal(self, project_key: str, limit: int) -> list[dict]: ...
+    def capture_journal(self, project_key: str, limit: int, since: datetime | None = None) -> list[dict]: ...
 
     def capture_review(
         self, project_key: str | None, limit: int, as_of: str | None,

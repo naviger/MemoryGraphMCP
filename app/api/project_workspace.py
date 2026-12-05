@@ -24,7 +24,7 @@ from app.domain.project_workspace import (
 )
 
 
-def build_workspace_router(prefix, workspace, executor, capture, automatic_capture=None):
+def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None):
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -190,7 +190,8 @@ def build_workspace_router(prefix, workspace, executor, capture, automatic_captu
     @router.get("/{project}/capture")
     async def capture_status(project: MemoryKey, request: Request) -> CaptureStatus:
         authorize(project, request)
-        if capture and project == capture.project:
+        capture = (capture_workers or {}).get(project)
+        if capture:
             status = await invoke(capture.status)
         else:
             status = CaptureStatus(configured=False, interval_seconds=0)
@@ -210,7 +211,8 @@ def build_workspace_router(prefix, workspace, executor, capture, automatic_captu
     @router.post("/{project}/capture")
     async def schedule(project: MemoryKey, data: CaptureHistoryInput, request: Request):
         actor = authorize(project, request, write=True)
-        if not capture or project != capture.project or data.stream not in capture.streams():
+        capture = (capture_workers or {}).get(project)
+        if not capture or data.stream not in capture.streams():
             raise HTTPException(404, "Capture stream is not configured for this project")
         if data.since >= datetime.now(UTC):
             raise HTTPException(422, "Choose a date in the past")

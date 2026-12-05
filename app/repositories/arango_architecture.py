@@ -325,31 +325,37 @@ class ArangoArchitectureRepository:
             updated = checkpoint.model_copy(update={"revision": revision + 1})
             events.insert({
                 "_key": key, "event_type": "capture.checkpoint", "project_key": project,
-                "payload": updated.model_dump(mode="json"),
+                "payload": {
+                    **updated.model_dump(mode="json"),
+                    "snapshot_fingerprints": updated.snapshot_fingerprints,
+                },
             }, overwrite_mode="replace")
         return updated
 
-    def capture_journal_lag(self, project_key: str) -> tuple[int, datetime | None]:
+    def capture_journal_lag(self, project_key: str, since: datetime | None = None) -> tuple[int, datetime | None]:
         rows = self._database().aql.execute(
             """
             FOR event IN @@events
                 FILTER event.project_key == @project
                 FILTER event.event_type == "test.run.finished" OR event.outcome == "applied"
+                FILTER @since == null OR DATE_TIMESTAMP(event.recorded_at) >= DATE_TIMESTAMP(@since)
                 FILTER DOCUMENT(@entities, CONCAT("capture-", event._key)) == null
                 COLLECT AGGREGATE count = LENGTH(1), oldest = MIN(event.recorded_at)
                 RETURN {count, oldest}
             """,
-            bind_vars={"@events": self._events, "entities": self._entities, "project": project_key},
+            bind_vars={"@events": self._events, "entities": self._entities, "project": project_key,
+                       "since": since.isoformat() if since else None},
         )
         row = next(iter(rows), {"count": 0, "oldest": None})
         return row["count"], datetime.fromisoformat(row["oldest"]) if row["oldest"] else None
 
-    def capture_journal(self, project_key: str, limit: int) -> list[dict]:
+    def capture_journal(self, project_key: str, limit: int, since: datetime | None = None) -> list[dict]:
         return list(self._database().aql.execute(
             """
             FOR event IN @@events
                 FILTER event.project_key == @project
                 FILTER event.event_type == "test.run.finished" OR event.outcome == "applied"
+                FILTER @since == null OR DATE_TIMESTAMP(event.recorded_at) >= DATE_TIMESTAMP(@since)
                 FILTER DOCUMENT(@entities, CONCAT("capture-", event._key)) == null
                 SORT event.recorded_at, event._key
                 LIMIT @limit
@@ -358,6 +364,7 @@ class ArangoArchitectureRepository:
             bind_vars={
                 "@events": self._events, "entities": self._entities,
                 "project": project_key, "limit": limit,
+                "since": since.isoformat() if since else None,
             },
         ))
 

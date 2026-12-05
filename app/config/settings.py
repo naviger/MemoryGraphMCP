@@ -2,10 +2,21 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, AwareDatetime, BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.domain.architecture import GitCommit, GitHubRepository
 from app.domain.models import MemoryKey
+
+
+class ForwardCaptureTarget(BaseModel):
+    project_key: MemoryKey
+    repository_key: MemoryKey
+    github_repository: GitHubRepository
+    branch: str = Field(default="main", min_length=1, max_length=255)
+    start_at: AwareDatetime
+    baseline_commit: GitCommit
+    index_github: bool = True
 
 
 class Settings(BaseSettings):
@@ -85,6 +96,7 @@ class Settings(BaseSettings):
     capture_project_key: MemoryKey | None = None
     capture_repository_key: MemoryKey | None = None
     capture_spool: str = ""
+    forward_capture_targets: list[ForwardCaptureTarget] = Field(default_factory=list, max_length=50)
     capture_interval: int = Field(default=60, ge=5, le=3600)
     capture_index_github: bool = False
     capture_github_repository: str = Field(default="", pattern=r"^(?:[\w.-]+/[\w.-]+)?$")
@@ -186,6 +198,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_auth_configuration(self) -> "Settings":
+        targets = [target.project_key for target in self.forward_capture_targets]
+        if len(set(targets)) != len(targets) or self.capture_project_key in targets:
+            raise ValueError("A project can have only one capture worker")
         if self.api_key_allow_automatic_projects and not (
             self.project_authorization_required and self.api_key_sha256 and self.api_key_role == "writer"
         ):

@@ -82,8 +82,23 @@ def create_application(settings: Settings | None = None) -> FastAPI:
 
     agent_registry = AgentRegistry(settings, graph_repository) if workspace else None
     executor = TaskExecutor(settings, workspace, repository, agent_registry) if workspace else None
-    capture = (CaptureWorker(settings, KnowledgeCaptureService(graph_repository, repository))
-               if graph_repository and settings.capture_project_key else None)
+    capture_workers = {}
+    if graph_repository:
+        capture_service = KnowledgeCaptureService(graph_repository, repository)
+        if settings.capture_project_key:
+            capture_workers[settings.capture_project_key] = CaptureWorker(settings, capture_service)
+        for target in settings.forward_capture_targets:
+            worker_settings = settings.model_copy(update={
+                "capture_project_key": target.project_key,
+                "capture_repository_key": target.repository_key,
+                "capture_github_repository": target.github_repository,
+                "ci_github_branch": target.branch,
+                "capture_index_github": target.index_github,
+                "capture_spool": "",
+            })
+            capture_workers[target.project_key] = CaptureWorker(
+                worker_settings, capture_service, since=target.start_at, baseline_commit=target.baseline_commit,
+            )
 
     automatic_capture = (
         AutomaticCapture(Path(settings.capture_spool) / "codex", KnowledgeCaptureService(graph_repository, repository))
@@ -124,8 +139,8 @@ def create_application(settings: Settings | None = None) -> FastAPI:
                 background.start_soon(poll_test_runs, settings, graph_repository, ci_head)
             if automatic_capture:
                 background.start_soon(automatic_capture.run, min(settings.capture_interval, 2))
-            if capture:
-                background.start_soon(capture.run)
+            for worker in capture_workers.values():
+                background.start_soon(worker.run)
             if executor:
                 background.start_soon(executor.run)
             try:
@@ -195,7 +210,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     if workspace:
         app.include_router(build_agent_settings_router(REVIEW_API_PREFIX, agent_registry))
         app.include_router(build_workspace_router(
-            REVIEW_API_PREFIX, workspace, executor, capture, automatic_capture,
+            REVIEW_API_PREFIX, workspace, executor, capture_workers, automatic_capture,
         ))
     app.include_router(build_test_run_router(settings, graph_repository))
     app.mount(settings.mcp_mount_path, mcp_app)

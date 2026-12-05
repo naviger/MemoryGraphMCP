@@ -504,7 +504,9 @@ export function CaptureStatus({ projectKey, token }) {
           <td>{item.last_success ? stamp(item.last_success) : '—'}</td>
           <td>{item.pending_count ?? (
             item.observed_head && item.observed_head !== item.cursor ? 'Behind latest source cursor' : '—'
-          )}{item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}</td>
+          )}{item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}
+            {item.excluded_count > 0 && <div>{item.excluded_count} before capture started</div>}
+          </td>
           <td>{item.failed_count ?? (item.consecutive_failures || '—')}</td>
           <td>{item.failure || (item.active === false ? 'Source not configured'
             : item.failed_count > 0 ? 'Needs attention'

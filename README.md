@@ -613,6 +613,18 @@ results, optional rationale, and linked entities. The tool records what changed,
 rationale, and related ADRs, goals, and constraints. It uses stored evidence
 and static heuristics, so missing rationale stays unknown.
 
+#### Start capture for another project without backfill
+
+Add an entry to the deployment variable `MGMCP_FORWARD_CAPTURE_TARGETS` as a JSON
+array. Supply the linked `project_key` and `repository_key`, the
+`github_repository` in owner/name form, the `branch` (default `main`), a UTC
+`start_at` timestamp, and the branch's `baseline_commit` SHA at that time.
+The first poll uses the baseline SHA as a cursor. GitHub capture and Python
+indexing begin when the branch advances. Set `index_github` to false to disable
+indexing. Project activity starts at the cutoff and tracks changes to graph
+snapshots after the first poll. Earlier journal events remain available in the
+journal and appear as excluded in Capture status.
+
 #### Automatic enrollment from Codex desktop
 
 Use the API's private capture spool and a one-time user-level Codex hook. Install

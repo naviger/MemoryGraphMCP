@@ -891,3 +891,83 @@ def test_resolution_requires_replacement_only_for_replace():
             "source_key": "other", "target_key": "adr", "relationship_type": "validates",
         })
     assert SuggestionDecision(**base, action="accept").replacement is None
+
+
+@pytest.mark.anyio
+async def test_forward_capture_skips_baseline_and_reads_new_head(monkeypatch):
+    from app.domain.capture_checkpoint import CaptureCheckpoint
+
+    previous, new = record(1), record(2)
+    current = previous
+    comparisons = []
+    indexed = []
+
+    class Capture:
+        graph = object()
+
+    worker = CaptureWorker(Settings(
+        _env_file=None, auth_required=False, capture_project_key="sextant",
+        capture_repository_key="repo", capture_github_repository="naviger/Sextant",
+    ), Capture(), since=STAMP, baseline_commit=previous["sha"])
+
+    async def compare(_github, base, head):
+        comparisons.append((base, head))
+
+    async def index(_github, head):
+        indexed.append(head["sha"])
+
+    monkeypatch.setattr(worker, "compare_commits", compare)
+    monkeypatch.setattr(worker, "index_github_head", index)
+    async with httpx.AsyncClient(
+        base_url="https://example.test/",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[current])),
+    ) as github:
+        for stream in ("commits", "index"):
+            response = await worker.scan_github(github, CaptureCheckpoint(stream=stream))
+            assert response["cursor"] == previous["sha"]
+        assert not comparisons and not indexed
+        current = new
+        for stream in ("commits", "index"):
+            await worker.scan_github(github, CaptureCheckpoint(stream=stream, cursor=previous["sha"]))
+    assert comparisons == [(previous["sha"], new["sha"])]
+    assert indexed == [new["sha"]]
+
+
+def test_forward_project_activity_baselines_existing_snapshots():
+    from types import SimpleNamespace
+
+    from app.domain.architecture import Task
+    from app.domain.capture_checkpoint import CaptureCheckpoint
+
+    before = Task(key="task", name="Example", description="Before")
+    current = before
+    observations = []
+
+    class Graph:
+        def capture_journal(self, project, limit, since):
+            assert (project, limit, since) == ("sextant", 100, STAMP)
+            return []
+
+        def project_scope(self, project):
+            return SimpleNamespace(entities=[current])
+
+        def capture_conversations(self, keys):
+            return []
+
+        def read_entity(self, key):
+            return current
+
+    class Capture:
+        graph = Graph()
+
+        def store(self, event, **kwargs):
+            observations.append(event)
+
+    worker = CaptureWorker(Settings(_env_file=None, auth_required=False,
+                                    capture_project_key="sextant"), Capture(), since=STAMP)
+    baseline = worker.read_graph(CaptureCheckpoint(stream="graph"))
+    assert not observations
+    assert baseline["snapshot_fingerprints"]["task"]
+    current = before.model_copy(update={"status": "done"})
+    worker.read_graph(CaptureCheckpoint(stream="graph", **baseline))
+    assert len(observations) == 1 and "recorded as done" in observations[0].summary

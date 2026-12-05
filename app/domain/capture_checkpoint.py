@@ -20,6 +20,8 @@ class CaptureCheckpoint(BaseModel):
     last_history_completed: AwareDatetime | None = None
     active: bool = True
     failed_count: int | None = None
+    excluded_count: int | None = None
+    snapshot_fingerprints: dict[str, str] | None = Field(default=None, exclude=True)
     pending_count: int | None = None
     oldest_pending: AwareDatetime | None = None
     source_timestamp: AwareDatetime | None = None
