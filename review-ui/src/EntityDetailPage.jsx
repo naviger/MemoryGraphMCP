@@ -119,6 +119,52 @@ function RelatedEntities({ links, navigate }) {
   );
 }
 
+const CAPTURE_STATE = {
+  linked: 'Linked to captured commit',
+  awaiting_capture: 'Awaiting capture',
+  unlinked: 'Captured commit is not linked',
+};
+
+function TaskCompletionEvidence({ evidence, navigate }) {
+  return <section className="detail task-completion-evidence" aria-label="Completion evidence">
+    <h2>Completion evidence</h2>
+    {evidence.outcome && <p className="record-content">{evidence.outcome}</p>}
+    {evidence.missing.length > 0 && <>
+      <h3>Missing evidence</h3>
+      <ul>{evidence.missing.map((item) => <li key={item}>{item}</li>)}</ul>
+    </>}
+    {evidence.evidence_gap && <p><strong>Reason recorded:</strong> {evidence.evidence_gap}</p>}
+    <h3>Implementation commits</h3>
+    {evidence.commits.length ? <ul>{evidence.commits.map((commit) => {
+      const link = `/entities/${encodeURIComponent(commit.capture_key)}`;
+      return <li key={`${commit.repository_key}:${commit.sha}`}>
+        <strong>{commit.repository_name}</strong>{commit.branch && ` · ${commit.branch}`}
+        {' · '}{commit.delivery_url
+          ? <a href={commit.delivery_url} target="_blank" rel="noreferrer">{commit.delivery}</a>
+          : commit.delivery}
+        <div>{commit.capture_key
+          ? <a href={link} onClick={(event) => navigate(event, link)}><code>{commit.sha}</code></a>
+          : <code>{commit.sha}</code>}</div>
+        <div>{CAPTURE_STATE[commit.capture_status]}</div>
+      </li>;
+    })}</ul> : <p>None recorded.</p>}
+    <h3>Reported checks</h3>
+    {evidence.checks.length ? <ul>{evidence.checks.map((check, index) => <li key={index}>
+      <code>{check.command}</code> · <strong>{check.result}</strong>
+      {check.tested_commit && <div>Tested commit <code>{check.tested_commit}</code></div>}
+      {check.details && <div>{check.details}</div>}
+      {check.evidence_url && <a href={check.evidence_url} target="_blank" rel="noreferrer">Check evidence</a>}
+    </li>)}</ul> : <p>None reported.</p>}
+    <h3>Imported CI</h3>
+    {evidence.ci_runs.length ? <ul>{evidence.ci_runs.map((run) => <li key={`${run.repository_key}:${run.run_id}`}>
+      <strong>{run.source === 'github-actions' ? 'GitHub Actions' : run.source}</strong>
+      {' · '}{run.run_id} · {run.status}
+      <div>{run.passed} passed, {run.failed} failed, {run.skipped} skipped</div>
+      <div>Tested commit <code>{run.commit}</code></div>
+    </li>)}</ul> : <p>No matching CI run imported.</p>}
+  </section>;
+}
+
 export function EntityDetailPage({ route, token, navigate, onUnauthorized, returnTo }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
@@ -172,6 +218,7 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
                   </dl>}
                   {entity.index_state && !detail.code_location && <p className="muted">Indexed revision unavailable.</p>}
                   {entity.description && <p className="record-content">{entity.description}</p>}
+                  {detail.task_completion && <TaskCompletionEvidence evidence={detail.task_completion} navigate={navigate} />}
                   {entity.evidence?.length > 0 && <section>
                     <h3>Evidence</h3>
                     <ul>{entity.evidence.map((citation, index) => <li key={index}>{citation}</li>)}</ul>

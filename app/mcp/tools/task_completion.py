@@ -23,14 +23,20 @@ def register_task_completion(mcp: FastMCP, workspace: ProjectWorkspaceRepository
         outcome: WorkText,
         commits: Annotated[list[TaskCommit] | None, Field(max_length=20)] = None,
         checks: Annotated[list[VerificationCheck] | None, Field(max_length=30)] = None,
+        evidence_gap: Annotated[str | None, Field(max_length=500)] = None,
     ) -> Task:
-        """Complete a project task and attach its implementation commits and reported checks."""
+        """Default task closure tool. Supply exact implementation SHAs and checks actually run.
+        If a commit or verification is unavailable or inapplicable, explain why in evidence_gap.
+        """
         actor = require_writer()
         access = current_project_access.get()
         if access is not None:
             access.require(project_key, write=True)
         try:
-            update = TaskUpdate(status="done", outcome=outcome, commits=commits or [], checks=checks or [])
+            update = TaskUpdate(
+                status="done", outcome=outcome, commits=commits or [], checks=checks or [],
+                evidence_gap=evidence_gap,
+            )
             return await anyio.to_thread.run_sync(
                 partial(workspace.task_update, project_key, task_key, update, actor)
             )

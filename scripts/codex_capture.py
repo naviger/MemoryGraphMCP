@@ -129,7 +129,8 @@ def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = No
         print(f"MemoryGraphMCP project key: {project}. {status} Call get_project_guidance and "
               "check existing tasks before editing. Use this project to track work, record material "
               "decisions. Close tasks with complete_project_task after verification and include "
-              "implementation commits and the checks actually run or skipped.")
+              "implementation commits and the checks actually run or skipped. Explain unavailable "
+              "or inapplicable evidence in evidence_gap.")
 
 
 def queue_commits(

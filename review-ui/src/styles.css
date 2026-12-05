@@ -646,3 +646,8 @@ select {
 .workspace-table tr[data-task-drop="after"] > td { box-shadow: inset 0 -2px currentColor; }
 .workspace-table th[aria-sort="ascending"] .task-sort-header::after { content: " ↑"; }
 .workspace-table th[aria-sort="descending"] .task-sort-header::after { content: " ↓"; }
+
+
+.task-completion-evidence { margin-block: 1rem; }
+.task-completion-evidence li + li { margin-top: .55rem; }
+.task-completion-evidence code { overflow-wrap: anywhere; }

@@ -79,15 +79,43 @@ class VerificationCheck(BaseModel):
     evidence_url: HttpUrl | None = None
 
 
+class TaskCommitEvidence(TaskCommit):
+    repository_name: str
+    capture_status: Literal["linked", "awaiting_capture", "unlinked"]
+    capture_key: MemoryKey | None = None
+
+
+class TaskCIEvidence(BaseModel):
+    repository_key: MemoryKey
+    commit: GitCommit
+    run_id: str
+    source: str
+    status: str
+    passed: int
+    failed: int
+    skipped: int
+
+
+class TaskCompletionEvidence(BaseModel):
+    outcome_key: MemoryKey | None = None
+    outcome: str | None = None
+    evidence_gap: str | None = None
+    commits: list[TaskCommitEvidence] = Field(default_factory=list)
+    checks: list[VerificationCheck] = Field(default_factory=list)
+    ci_runs: list[TaskCIEvidence] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+
+
 class TaskUpdate(BaseModel):
     status: TaskStatus
     outcome: WorkText | None = None
     commits: list[TaskCommit] = Field(default_factory=list, max_length=20)
     checks: list[VerificationCheck] = Field(default_factory=list, max_length=30)
+    evidence_gap: EntityName | None = None
 
     @model_validator(mode="after")
     def validate_completion(self):
-        if self.status != "done" and (self.commits or self.checks):
+        if self.status != "done" and (self.commits or self.checks or self.evidence_gap):
             raise ValueError("Commit and check evidence belongs to task completion")
         if len({(commit.repository_key, commit.sha) for commit in self.commits}) != len(self.commits):
             raise ValueError("List each implementation commit only once per repository")

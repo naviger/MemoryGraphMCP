@@ -12,6 +12,7 @@ from app.domain.architecture import (
     ArchitectureTrace,
     DomainConcept,
     EntityType,
+    Task,
     Project,
 )
 from app.domain.architecture_events import TrackerOverview
@@ -39,6 +40,7 @@ from app.domain.test_runs import (
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
+from app.repositories.project_workspace import ProjectWorkspaceRepository
 
 _LINK_TYPES: list[EntityType] = ["ADR", "Service", "SourceFile", "TestSuite"]
 
@@ -49,10 +51,12 @@ class ReviewDetailService:
         memory: MemoryRepository,
         architecture: ArchitectureRepository | None,
         embedding_profile: SearchEmbeddingDiagnostics | None = None,
+        workspace: ProjectWorkspaceRepository | None = None,
     ) -> None:
         self.memory = memory
         self.architecture = architecture
         self.embedding_profile = embedding_profile
+        self.workspace = workspace
 
     def _embedding_diagnostics(self, document: MemoryDocument) -> RecordEmbeddingDiagnostics:
         stored = SearchEmbeddingDiagnostics(
@@ -371,7 +375,10 @@ class ReviewDetailService:
             if isinstance(entity, (ArchitectureADR, DomainConcept)) and entity.memory_key
             else None
         )
-        return self._detail(document, [entity])
+        detail = self._detail(document, [entity])
+        if isinstance(entity, Task) and self.workspace:
+            detail.task_completion = self.workspace.task_completion_evidence(entity)
+        return detail
 
     def _detail(
         self,

@@ -416,7 +416,9 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             onDragEnd={() => { setDragged(null); setDrop(null); }}>⠿</button>}
           <span>{index + 1}</span>
         </div></td>}
-        <td><PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink></td>
+        <td><PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink>
+          {kind === 'Task' && item.status === 'done' && <div className="muted">Completion evidence in task details</div>}
+        </td>
         <td>{kind === 'Task' && data.can_write && item.status !== 'done' ?
           <select aria-label={`State for ${item.name}`} value={item.status} disabled={saving}
             onChange={(event) => changeState(item, event.target.value)}>

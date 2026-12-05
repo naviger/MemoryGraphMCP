@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
+from app.auth.project_access import current_project_access
 from app.domain.architecture import (
     Agent,
     ArchitectureLink,
@@ -24,6 +25,9 @@ from app.domain.project_workspace import (
     AgentArtifact,
     AgentResult,
     StartExecution,
+    TaskCIEvidence,
+    TaskCommitEvidence,
+    TaskCompletionEvidence,
     TaskMove,
     TaskUpdate,
     WorkDraft,
@@ -152,7 +156,8 @@ class ProjectWorkspaceRepository:
             "commits": [commit.model_dump(mode="json") for commit in update.commits],
             "checks": [check.model_dump(mode="json") for check in update.checks],
             "ci_runs": ci_runs,
-        } if update.commits or update.checks else None
+            "evidence_gap": update.evidence_gap,
+        } if update.commits or update.checks or update.evidence_gap else None
         now = datetime.now(UTC)
         with self.graph._transaction() as tx:
             task = self._task_in_transaction(tx, project, task)
@@ -160,7 +165,10 @@ class ProjectWorkspaceRepository:
                 raise ArchitectureGraphError("An execution is already active for this task")
             if task.status == update.status:
                 previous = task.metadata.get("task_completion", {})
-                if completion and any(previous.get(field) != completion[field] for field in ("commits", "checks")):
+                if completion and any(
+                    previous.get(field) != completion[field]
+                    for field in ("commits", "checks", "evidence_gap")
+                ):
                     raise ArchitectureGraphError("Task was already completed with different evidence")
                 return task
             if task.status == "done":
@@ -197,6 +205,73 @@ class ProjectWorkspaceRepository:
             task = task.model_copy(update=changes)
             self.put(tx, task)
         return task
+
+    def task_completion_evidence(self, task: Task) -> TaskCompletionEvidence | None:
+        if task.status != "done":
+            return None
+        db = self.graph._database()
+        nodes = db.collection(self.graph._entities)
+        edges = db.collection(self.graph._edges)
+        projects = self.graph._direct_projects(nodes, edges, task.key)
+        access = current_project_access.get()
+        if access and not access.unrestricted:
+            projects.intersection_update(access.grants)
+        if len(projects) != 1:
+            return None
+        project, = projects
+        outcomes = []
+        for edge in edges.find({"source_key": task.key, "relationship_type": "produced"}):
+            node = self.graph.read_entity(edge["target_key"])
+            if (isinstance(node, Observation) and node.source == "project-workspace"
+                    and node.metadata.get("workspace_project") == project):
+                outcomes.append(node)
+        outcome = max(outcomes, key=lambda item: (item.timestamp, item.key), default=None)
+        evidence = outcome.metadata.get("task_completion", {}) if outcome else {}
+        repositories = {repo.key: repo.name for repo in self.graph.project_source_repositories(project)}
+        result = TaskCompletionEvidence(
+            outcome_key=outcome.key if outcome else None,
+            outcome=outcome.summary if outcome else None,
+            checks=evidence.get("checks", []),
+            evidence_gap=evidence.get("evidence_gap"),
+        )
+        for commit in evidence.get("commits", []):
+            repository, sha = commit["repository_key"], commit["sha"]
+            if repository not in repositories:
+                continue
+            capture_key = architecture_key("capture", project, "commit", f"{repository}:{sha}")
+            captured = self.graph.read_entity(capture_key)
+            observed = (isinstance(captured, Observation) and captured.source == "commit"
+                        and captured.metadata.get("capture_project") == project)
+            linked = observed and any(edges.find({
+                "source_key": outcome.key, "target_key": capture_key, "relationship_type": "references",
+            }, limit=1))
+            result.commits.append(TaskCommitEvidence(
+                **commit, repository_name=repositories[repository],
+                capture_status="linked" if linked else "unlinked" if observed else "awaiting_capture",
+                capture_key=capture_key if observed else None,
+            ))
+        for repository in dict.fromkeys(commit.repository_key for commit in result.commits):
+            shas = [commit.sha for commit in result.commits if commit.repository_key == repository]
+            for run in self.graph.change_test_runs(project, repository, shas).values():
+                result.ci_runs.append(TaskCIEvidence.model_validate(run.model_dump()))
+        if outcome is None:
+            result.missing.append("No completion outcome recorded.")
+        if not result.commits:
+            result.missing.append("No implementation commit recorded.")
+        elif any(commit.capture_status != "linked" for commit in result.commits):
+            result.missing.append("One or more implementation commits have no linked capture record.")
+        ran = [check for check in result.checks if check.result in {"passed", "failed"}]
+        if not result.checks and not result.ci_runs:
+            result.missing.append("No reported checks or matching CI results recorded.")
+        elif not ran and not result.ci_runs:
+            result.missing.append("All reported checks were skipped or blocked, and no matching CI run was imported.")
+        if any(not check.tested_commit for check in ran):
+            result.missing.append("One or more reported checks have no tested commit.")
+        verified_shas = {check.tested_commit for check in ran}
+        verified_shas.update(run.commit for run in result.ci_runs)
+        if (ran or result.ci_runs) and any(commit.sha not in verified_shas for commit in result.commits):
+            result.missing.append("One or more implementation commits have no matching check or CI result.")
+        return result
 
     def move_task(self, project, move: TaskMove):
         if move.task_key == move.anchor_key:

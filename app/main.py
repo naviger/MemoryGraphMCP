@@ -188,6 +188,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             dimension=provider.dimension,
             version=getattr(provider, "version", None),
         ),
+        workspace=workspace,
     )
     context_packages = ContextPackageService(request_graph, request_memory) if request_graph else None
     app.include_router(build_review_router(

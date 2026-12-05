@@ -55,8 +55,14 @@ def build_mcp_server(
                 "Resolve the project key with search_architecture_entities, then call "
                 "get_project_guidance for its current ADRs and constraints. "
                 "Use build_context_package for compact, question-specific graph evidence. "
-                "Follow the repository's own instructions."
+                "Follow the repository's own instructions. "
                 if architecture_service is not None else ""
+            )
+            + (
+                "Close verified project tasks with complete_project_task, supplying the implementation "
+                "commits and actual checks. Record an evidence gap when any evidence is unavailable "
+                "or does not apply. "
+                if workspace is not None else ""
             )
             + (
                 "For graph-assisted answers, use prepare_context_excerpts and select supporting "
