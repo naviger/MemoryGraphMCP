@@ -69,7 +69,9 @@ class TimelineEntry(BaseModel):
 
 class CodeLifecycleEvent(BaseModel):
     timestamp: AwareDatetime
-    action: Literal["created", "changed", "deleted", "indexed", "linked"]
+    action: Literal["created", "changed", "deleted"]
+    source: Literal["github", "local", "unknown"] = "unknown"
+    source_url: str | None = None
     key: MemoryKey
     revision: str | None = None
     branch: str | None = None

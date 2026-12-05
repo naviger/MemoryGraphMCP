@@ -25,7 +25,7 @@ function advanceUnit(timestamp, scale, count) {
   return date.getTime();
 }
 
-export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = [], testDates = []) {
+export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = [], testDates = [], groupByKind = {}) {
   const { days, visible, bucket } = SCALES[scale];
   const edge = testDates.length ? 80 : EDGE;
   const pixelsPerMs = Math.max(90, (viewport - edge * 2) / visible) / (days * DAY);
@@ -54,13 +54,16 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, 
     group.time = Math.min(group.time, time);
     group.entries.push(entry);
   });
-  const lanes = [];
+  const lanesByGroup = new Map();
   const markers = [...groups.values()].sort((a, b) => a.time - b.time).map((marker) => {
     const left = x(marker.time);
+    const group = groupByKind[marker.kind] ?? '';
+    if (!lanesByGroup.has(group)) lanesByGroup.set(group, []);
+    const lanes = lanesByGroup.get(group);
     const available = lanes.findIndex((far) => left - far >= 50);
     const lane = available < 0 ? lanes.length : available;
     lanes[lane] = left;
-    return { ...marker, left, lane };
+    return { ...marker, left, lane, group };
   });
   const ticks = [];
   const tickStart = unitStart(start, scale);
@@ -68,7 +71,8 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, 
   for (let time = tickStart; time <= end; time = advanceUnit(time, scale, tickStride)) {
     if (x(time) >= 0 && x(time) <= width - edge) ticks.push({ time, left: x(time) });
   }
-  return { markers, ticks, lanes: lanes.length, width, start, inset, pixelsPerMs, viewport, position: x };
+  const groupLanes = Object.fromEntries([...lanesByGroup].map(([group, lanes]) => [group, lanes.length]));
+  return { markers, ticks, lanes: groupLanes[''] ?? 0, groupLanes, width, start, inset, pixelsPerMs, viewport, position: x };
 }
 
 export function timelineCenter(layout, scrollLeft) {

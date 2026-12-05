@@ -971,3 +971,28 @@ def test_forward_project_activity_baselines_existing_snapshots():
     current = before.model_copy(update={"status": "done"})
     worker.read_graph(CaptureCheckpoint(stream="graph", **baseline))
     assert len(observations) == 1 and "recorded as done" in observations[0].summary
+
+
+@pytest.mark.anyio
+async def test_github_confirms_existing_local_commit_without_recapturing():
+    from unittest.mock import Mock
+
+    from app.domain.architecture import Observation, architecture_key
+
+    project, repository = "project", "repo"
+    row = record(1)
+    row["html_url"] = f"https://github.com/example/sextant/commit/{row['sha']}"
+    key = architecture_key("capture", project, "commit", f"{repository}:{row['sha']}")
+    existing = Observation(key=key, name="Local commit", source="commit", timestamp=STAMP,
+                           summary="Local commit", confidence=1, related_entity_keys=[project],
+                           evidence=[f"git commit {row['sha']}"])
+    graph = Mock()
+    graph.read_entity.return_value = existing
+    capture = Mock(graph=graph)
+    worker = CaptureWorker(Settings(_env_file=None, auth_required=False,
+                                    capture_project_key=project, capture_repository_key=repository), capture)
+
+    await worker.read_github_change(None, row, pull=False)
+
+    graph.confirm_github_commit.assert_called_once_with(project, key, row["html_url"])
+    capture.change.assert_not_called()

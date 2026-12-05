@@ -58,3 +58,13 @@ test('code paths show distinct lifetimes after deletion and recreation', () => {
   const events = ['created', 'changed', 'deleted', 'created', 'changed'].map((action) => ({ action }));
   assert.deepEqual(codeLifetimes(events), [[events[0], events[2]], [events[3], events[4]]]);
 });
+
+test('markers in different groups use independent vertical lanes', () => {
+  const stamp = '2026-12-05T12:00:00Z';
+  const entries = [event('task', 'task', stamp), event('goal', 'goal', stamp), event('adr', 'adr', stamp)];
+  const layout = layoutTimeline(entries, 700, 'day', null, [], [], {
+    task: 'Work', goal: 'Work', adr: 'Architecture',
+  });
+  assert.deepEqual(layout.groupLanes, { Work: 2, Architecture: 1 });
+  assert.equal(layout.markers.find(({ kind }) => kind === 'adr').lane, 0);
+});

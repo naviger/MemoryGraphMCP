@@ -243,6 +243,18 @@ class ArangoArchitectureRepository:
                 edges.insert(self._edge_payload(link, observation.timestamp.isoformat()))
             return Observation.model_validate(result["new"])
 
+    def confirm_github_commit(self, project: str, key: str, url: str) -> None:
+        # Local capture can win the race. Add upstream evidence to that event.
+        list(self._database().aql.execute(
+            """
+            FOR node IN @@nodes
+                FILTER node._key == @key AND node.entity_type == "Observation" AND node.source == "commit"
+                FILTER node.metadata.capture_project == @project AND node.metadata.github_commit_url != @url
+                UPDATE node WITH { metadata: { github_commit_url: @url } } IN @@nodes
+            """,
+            bind_vars={"@nodes": self._entities, "project": project, "key": key, "url": url},
+        ))
+
     def capture_repository_status(self, project_key: str) -> list[RepositoryCaptureStatus]:
         results = []
         for repository in self.project_source_repositories(project_key):
@@ -1464,8 +1476,6 @@ class ArangoArchitectureRepository:
     ) -> ProjectTimeline:
         result, = self._database().aql.execute(
             """
-            LET repositories = (FOR node IN @@nodes FILTER @include_health AND node._key IN @allowed
-              FILTER node.entity_type == "Repository" AND node.role == "source" RETURN KEEP(node, ["_key", "name"]))
             LET ci_days = (
               FOR event IN @@events
                 FILTER @include_health AND event.project_key == @project
@@ -1545,10 +1555,7 @@ class ArangoArchitectureRepository:
                   RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
                           action:item.action, timestamp:item.time, basis:item.basis,
                           source:node.source, destination:"entities", key:node._key,
-                          revision_match:revision IN @related_revisions,
-                          code_path:item.kind == "source_file" ? node.source_path : null,
-                          repository:item.kind == "source_file" ? node.repository : null,
-                          repository_key:item.kind == "source_file" ? node.repository_key : null}
+                          revision_match:revision IN @related_revisions}
             )
             LET deliveries = (
               FOR node IN @@nodes
@@ -1641,16 +1648,6 @@ class ArangoArchitectureRepository:
                 RETURN {kind, total}
             )
             LET counts = ZIP(totals[*].kind, totals[*].total)
-            LET indexed_files = (
-              FOR item IN items
-                FILTER @include_health AND item.kind == "source_file" AND item.code_path != null
-                LET legacy = (FOR repo IN repositories FILTER repo.name == item.repository LIMIT 2 RETURN repo._key)
-                LET repository_key = item.repository_key IN @allowed ? item.repository_key
-                  : LENGTH(legacy) == 1 ? FIRST(legacy) : null
-                RETURN {path:item.code_path, repository:NOT_NULL(item.repository, "Source"), repository_key,
-                        timestamp:item.timestamp, action:item.action == "Indexed" ? "indexed" : "linked",
-                        key:item.key}
-            )
             LET commit_files = (
               FOR node IN @@nodes
                 FILTER @include_health AND node._key IN @allowed
@@ -1662,20 +1659,25 @@ class ArangoArchitectureRepository:
                 LET timestamp = DATE_ISO8601(node.timestamp)
                 LET day = LEFT(timestamp, 10)
                 FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
-                FOR path IN details.changed_files
-                  RETURN {path, repository:repo.name, repository_key:repo._key, timestamp,
+                LET evidence = FIRST(NOT_NULL(node.evidence, []))
+                LET candidate = NOT_NULL(node.metadata.github_commit_url, evidence, "")
+                LET github_url = STARTS_WITH(candidate, "https://github.com/") ? candidate : null
+                LET origin = github_url != null ? "github"
+                  : STARTS_WITH(NOT_NULL(evidence, ""), "git commit ") ? "local" : "unknown"
+                FOR path IN UNIQUE(details.changed_files)
+                  RETURN {path, repository:repo.name, repository_key:repo._key, timestamp, source:origin, source_url:github_url,
                           action:NOT_NULL(details.file_changes[path], "changed"), key:node._key,
                           revision:details.revision, branch:details.branch}
             )
             LET code = (
-              FOR item IN UNION(indexed_files, commit_files)
+              FOR item IN commit_files
                 COLLECT repository = item.repository, repository_key = item.repository_key, path = item.path INTO events = item
                 LET ordered = (
                   FOR event IN events
                     SORT event.timestamp ASC, event.key ASC
                     RETURN event
                 )
-                LET commit_date = MAX(FOR event IN ordered FILTER event.action IN ["created", "changed", "deleted"] RETURN event.timestamp)
+                LET commit_date = LAST(ordered).timestamp
                 SORT commit_date DESC, repository, path
                 RETURN {repository, repository_key, path, events:ordered}
             )

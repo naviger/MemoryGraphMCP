@@ -1,9 +1,9 @@
 import {
-  Archive, BookOpen, Box, Braces, ClipboardList, Code, Compass, Database, Eye, FileCode,
+  Archive, BookOpen, Box, Braces, ChevronRight, ClipboardList, Code, Compass, Database, Eye, FileCode,
   FlaskConical, Folder, Gauge, GitCommitHorizontal, HardDrive, Route, Server, Shapes,
   GitPullRequest, Rocket, Shield, Target, TriangleAlert,
 } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
 import { fetchRelatedTimeline } from './timelineEvidence.js';
@@ -45,6 +45,8 @@ const GROUPS = {
   Verification: ['test_run', 'test_check', 'evaluation'],
 };
 const ALL_TYPES = Object.keys(TYPES);
+const GROUP_BY_KIND = Object.fromEntries(Object.entries(GROUPS).flatMap(([group, kinds]) =>
+  kinds.map((kind) => [kind, group])));
 const TYPE_COLORS = Object.fromEntries(Object.entries(GROUPS).flatMap(([group, kinds]) =>
   kinds.map((kind) => [kind, `timeline-color-${group.toLowerCase()}`])));
 const tickFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -102,65 +104,86 @@ function TimelineKey({ counts, selected }) {
   </section>;
 }
 
-const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted', indexed: 'Indexed', linked: 'Linked' };
+const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted' };
+const CODE_SOURCES = { github: 'GitHub', local: 'Local only', all: 'All' };
+const AXIS_HEIGHT = 36;
 
-function CodeTimeline({ tracks, layout, navigate }) {
-  const [limit, setLimit] = useState(8);
+function TimelineColumns({ rows, layout, connections, scroller, onScroll }) {
+  const id = useId();
+  const [heights, setHeights] = useState({});
+  const rowIds = JSON.stringify(rows.map((row) => row.id));
+
+  useLayoutEffect(() => {
+    const content = scroller.current.firstElementChild;
+    function measure(elements) {
+      const sizes = Object.fromEntries(elements.map((row) => [row.dataset.timelineRow, row.getBoundingClientRect().height]));
+      setHeights((current) => Object.keys(sizes).every((key) => current[key] === sizes[key])
+        ? current : { ...current, ...sizes });
+    }
+    const elements = [...content.querySelectorAll('[data-timeline-row]')];
+    measure(elements);
+    const observer = new ResizeObserver((entries) => measure(entries.map((entry) => entry.target)));
+    elements.forEach((row) => observer.observe(row));
+    return () => observer.disconnect();
+  }, [rowIds, scroller]);
+
+  return <div className="timeline-columns">
+    <div className="timeline-row-headers" aria-label="Timeline row headers">
+      {rows.map((row, index) => <div key={row.id} className="timeline-row-header"
+        data-header-row={row.id} style={{ height: heights[row.id] }}>
+        {row.toggle ? <button type="button" className={row.className} onClick={row.toggle}
+          aria-expanded={!row.collapsed} aria-controls={`${id}-${index}`}>
+          <ChevronRight size={15} aria-hidden="true" />{row.label}
+        </button> : row.label}
+      </div>)}
+    </div>
+    <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline" onScroll={onScroll}>
+      <div className="timeline-content" style={{ width: layout.width }}>
+        {rows.map((row, index) => <div key={row.id} id={`${id}-${index}`} data-timeline-row={row.id} className="timeline-row">
+          {row.content}
+        </div>)}
+        {connections}
+      </div>
+    </div>
+  </div>;
+}
+
+function CodeFileTrack({ file, layout, navigate }) {
   const [selection, setSelection] = useState(null);
-  return <section className="timeline-code" aria-label="Code timeline" style={{ width: layout.width }}>
-    <header>
-      <strong>Code timeline</strong>
-      <span className="timeline-code-key"><i data-action="created" /> Created <i data-action="changed" />
-        {' '}Changed <i data-action="deleted" /> Deleted <i data-action="indexed" /> Indexed / linked</span>
-      {tracks.length > 0 && <span className="muted">{tracks.length} files</span>}
-      {tracks.length > limit && <button type="button" className="button outlined" onClick={() => setLimit(limit + 20)}>
-        Show more files
-      </button>}
-    </header>
-    {!tracks.length && <p className="muted">No dated code activity in this period.</p>}
-    {tracks.slice(0, limit).map((file) => {
-      const x = (event) => layout.position(Date.parse(event.timestamp));
-      const gitEvents = file.events.filter((event) => ['created', 'changed', 'deleted'].includes(event.action));
-      const milestones = ['created', 'changed', 'deleted'].flatMap((action) => {
-        const event = gitEvents.findLast((item) => item.action === action);
-        return event ? [`${CODE_ACTIONS[action]} ${tickFormat.format(new Date(event.timestamp))}`] : [];
-      });
-      const markerGroups = new Map();
-      for (const event of file.events) {
-        const slot = Math.round(x(event) / 22);
-        if (!markerGroups.has(slot)) markerGroups.set(slot, []);
-        markerGroups.get(slot).push(event);
-      }
-      return <div key={JSON.stringify([file.repository_key, file.path])} className="timeline-code-file"
-        aria-label={file.path}>
-        <div className="timeline-code-label" title={`${file.repository}/${file.path}`}>
-          {file.path} <span className="muted">· {milestones.join(' · ') || 'Index evidence only'}</span>
-        </div>
-        {codeLifetimes(file.events).map(([first, last]) => <div key={first.key}
-          className="timeline-code-line" style={{ left: x(first), width: x(last) - x(first) }} />)}
-        {[...markerGroups.values()].map((events) => {
-          const active = selection?.file === file && selection.events[0] === events[0];
-          const title = events.length > 1 ? `${events.length} events for ${file.path}`
-            : `${CODE_ACTIONS[events[0].action]} ${file.path} on ${dateFormat.format(new Date(events[0].timestamp))}`;
-          return <button type="button" key={events[0].key + events[0].action} className="timeline-code-point"
-            style={{ left: x(events[0]) }} data-action={events.at(-1).action}
-            aria-label={title} title={title} aria-pressed={active}
-            onClick={() => setSelection(active ? null : { file, events })}>
-            {events.length > 1 ? events.length : <span aria-hidden="true" />}
-          </button>;
-        })}
-        {selection?.file === file && <ul className="timeline-code-events">
-          {selection.events.map((event) => <li key={event.key + event.action}>
-            <PreviewLink destination="entities" entityKey={event.key} navigate={navigate}>
-              {CODE_ACTIONS[event.action]}
-            </PreviewLink>
-            {' · '}{dateFormat.format(new Date(event.timestamp))}
-            {event.revision && ` · ${event.revision.slice(0, 12)}`}{event.branch && ` · ${event.branch}`}
-          </li>)}
-        </ul>}
-      </div>;
+  const x = (event) => layout.position(Date.parse(event.timestamp));
+  const markerGroups = new Map();
+  for (const event of file.events) {
+    const slot = Math.round(x(event) / 22);
+    if (!markerGroups.has(slot)) markerGroups.set(slot, []);
+    markerGroups.get(slot).push(event);
+  }
+  const groups = [...markerGroups.values()];
+  const detail = groups.find((events) => events[0].key === selection);
+  return <div className="timeline-code timeline-code-file" aria-label={file.path}>
+    {codeLifetimes(file.events).map(([first, last]) => <div key={first.key}
+      className="timeline-code-line" style={{ left: x(first), width: x(last) - x(first) }} />)}
+    {groups.map((events) => {
+      const active = events === detail;
+      const title = events.length > 1 ? `${events.length} events for ${file.path}`
+        : `${CODE_ACTIONS[events[0].action]} ${file.path} on ${dateFormat.format(new Date(events[0].timestamp))}`;
+      return <button type="button" key={events[0].key} className="timeline-code-point"
+        style={{ left: x(events[0]) }} data-action={events.at(-1).action}
+        aria-label={title} title={title} aria-pressed={active}
+        onClick={() => setSelection(active ? null : events[0].key)}>
+        {events.length > 1 ? events.length : <span aria-hidden="true" />}
+      </button>;
     })}
-  </section>;
+    {detail && <ul className="timeline-code-events">
+      {detail.map((event) => <li key={event.key}>
+        <PreviewLink destination="entities" entityKey={event.key} navigate={navigate}>{CODE_ACTIONS[event.action]}</PreviewLink>
+        {' · '}{dateFormat.format(new Date(event.timestamp))}
+        {event.source_url ? <> · <a href={event.source_url} target="_blank" rel="noreferrer">
+          {event.revision?.slice(0, 12) ?? 'GitHub commit'}
+        </a></> : event.revision && ` · ${event.revision.slice(0, 12)}`}
+        {event.branch && ` · ${event.branch}`}
+      </li>)}
+    </ul>}
+  </div>;
 }
 
 function testingRoute(projectKey, runId) {
@@ -199,7 +222,6 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
 
   return <section className="timeline-testing" style={{ width: layout.width }} aria-label="Daily testing timeline">
     <header>
-      <strong>Testing by day</strong>
       {!results.length && <span className="muted">No test results match these dates and filters.</span>}
       {results.length > 0 && <span className="muted">UTC · latest CI result per day</span>}
     </header>
@@ -295,6 +317,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const [viewport, setViewport] = useState(0);
   const [page, setPage] = useState({ entries: [], next_offset: null, filter: '', loading: true });
   const [selectedMarker, setSelectedMarker] = useState(null);
+  const [collapsed, setCollapsed] = useState({});
+  const [codeSource, setCodeSource] = useState('github');
+  const [codeLimit, setCodeLimit] = useState(8);
   const [anchor, setAnchor] = useState(null);
   const [connections, setConnections] = useState(null);
   const scroller = useRef(null);
@@ -314,14 +339,19 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     return [...combined.values()];
   }, [page.entries, selected, visibleConnections]);
   const zoomAnchor = zoom.filter === filter ? zoom.anchor : null;
-  const code = page.filter === filter ? page.code ?? NO_ENTRIES : NO_ENTRIES;
+  const allCode = page.filter === filter ? page.code ?? NO_ENTRIES : NO_ENTRIES;
+  const code = useMemo(() => allCode.flatMap((file) => {
+    const events = file.events.filter((event) => CODE_ACTIONS[event.action] &&
+      (codeSource === 'all' || event.source === codeSource));
+    return events.length ? [{ ...file, events }] : [];
+  }), [allCode, codeSource]);
   const testDays = page.filter === filter ? page.testDays ?? NO_ENTRIES : NO_ENTRIES;
   const showCI = selected.includes('test_run');
   const showChecks = selected.includes('test_check');
   const testDates = useMemo(() => testDays.filter((day) =>
     (showCI && day.latest_run) || (showChecks && day.reports.length)).map((day) => day.day),
   [showCI, showChecks, testDays]);
-  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates),
+  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates, GROUP_BY_KIND),
     [entries, viewport, zoom.scale, zoomAnchor, code, testDates]);
 
   useLayoutEffect(() => {
@@ -433,11 +463,92 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const related = layout.markers.filter((item) => item !== origin && item.entries.some((entry) => linkedEntries.has(entry.id)));
   const relatedMarkers = new Set(related.map((item) => item.id));
   function jumpTo(item) {
+    if (collapsed[item.group]) setCollapsed((current) => ({ ...current, [item.group]: false }));
     scroller.current.scrollTo({ left: item.left - viewport / 2 });
     setSelectedMarker(item.id);
   }
 
   const marker = layout.markers.find((item) => item.id === selectedMarker);
+  let groupTop = AXIS_HEIGHT;
+  const groupRows = Object.keys(GROUPS).map((group) => {
+    const hidden = Boolean(collapsed[group]);
+    const height = hidden ? 42 : Math.max(42, 12 + (layout.groupLanes[group] ?? 0) * 38);
+    const top = groupTop;
+    groupTop += height;
+    return { group, hidden, height, top };
+  });
+  const groupByName = Object.fromEntries(groupRows.map((row) => [row.group, row]));
+  const markerCenter = (item) => groupByName[item.group].top + 22 + item.lane * 38;
+  const visibleRelated = related.filter((item) => !collapsed[item.group]);
+  const lines = origin && !collapsed[origin.group] && visibleRelated.length ? (
+    <svg className="timeline-connections" width={layout.width} height={groupTop} aria-hidden="true">
+      {visibleRelated.map((item) => {
+        const y1 = markerCenter(origin);
+        const y2 = markerCenter(item);
+        return <path key={item.id}
+          d={`M ${origin.left} ${y1} Q ${(origin.left + item.left) / 2} ${Math.min(y1, y2) - 30} ${item.left} ${y2}`} />;
+      })}
+    </svg>
+  ) : null;
+  const rows = [
+    {
+      id: 'dates', label: <strong>Activity</strong>,
+      content: <div className="timeline-axis" style={{ height: AXIS_HEIGHT }}>
+        {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
+          <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
+            {(zoom.scale === 'month' ? monthFormat : tickFormat).format(new Date(time))}
+          </time>
+        </div>)}
+      </div>,
+    },
+    ...groupRows.map(({ group, height, hidden }) => ({
+      id: group, label: group, className: `timeline-color-${group.toLowerCase()}`,
+      collapsed: hidden, toggle: () => setCollapsed((current) => ({ ...current, [group]: !current[group] })),
+      content: <div className="timeline-group-track" style={{ height }} data-collapsed={hidden || undefined}>
+        {!hidden && layout.markers.filter((item) => item.group === group).map((item) => {
+          const [label, Icon] = TYPES[item.kind];
+          const title = item.entries.length === 1 ? item.entries[0].title : `${item.entries.length} ${label.toLowerCase()}`;
+          return <button key={item.id} type="button" className={`timeline-point ${TYPE_COLORS[item.kind]}`} data-kind={item.kind}
+            data-connection={item === origin ? 'origin' : relatedMarkers.has(item.id) ? 'related' : undefined}
+            style={{ left: item.left, top: 7 + item.lane * 38 }}
+            aria-label={`${label}: ${title}${relatedMarkers.has(item.id) ? ' (related)' : ''}`}
+            title={title} aria-pressed={selectedMarker === item.id} onClick={() => selectMarker(item)}>
+            <Icon size={17} aria-hidden="true" />
+            {item.entries.length > 1 && <span aria-hidden="true">{item.entries.length}</span>}
+          </button>;
+        })}
+      </div>,
+    })),
+    {
+      id: 'code', label: <strong>Code</strong>,
+      content: <div className="timeline-code-toolbar" aria-label="Code timeline">
+        <div className="timeline-zoom" role="group" aria-label="Code evidence source">
+          {Object.entries(CODE_SOURCES).map(([source, label]) => <button key={source} type="button"
+            className="button outlined" aria-pressed={codeSource === source} onClick={() => { setCodeSource(source); setCodeLimit(8); }}>
+            {label}
+          </button>)}
+        </div>
+        <span className="timeline-code timeline-code-key"><i data-action="created" /> Added
+          <i data-action="changed" /> Changed <i data-action="deleted" /> Removed</span>
+        <span className="muted">{code.length ? `${code.length} files` : codeSource === 'github' ? 'No GitHub commit changes captured in these dates.' : 'No matching file changes in these dates.'}</span>
+        {code.length > codeLimit && <button type="button" className="button outlined" onClick={() => setCodeLimit(codeLimit + 20)}>
+          Show more files
+        </button>}
+      </div>,
+    },
+    ...code.slice(0, codeLimit).map((file) => {
+      const id = JSON.stringify([file.repository_key, file.path]);
+      return {
+        id, label: <span className="timeline-file-header" title={`${file.repository}/${file.path}`}>{file.path}</span>,
+        content: <CodeFileTrack file={file} layout={layout} navigate={navigate} />,
+      };
+    }),
+    {
+      id: 'testing', label: <strong>Testing by day</strong>,
+      content: <DailyTesting days={testDays} layout={layout} projectKey={projectKey} navigate={navigate}
+        showCI={showCI} showChecks={showChecks} />,
+    },
+  ];
   return <section className="detail project-timeline" aria-label="Project timeline">
     <div className="timeline-controls">
       <div className="timeline-zoom" role="group" aria-label="Timeline zoom">
@@ -453,42 +564,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     {(invalidDates || page.error) && <p role="alert" className="status error">
       {invalidDates ? 'Start date must not be after end date.' : page.error}
     </p>}
-    <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline"
+    <TimelineColumns rows={rows} layout={layout} connections={lines} scroller={scroller}
       onScroll={(event) => {
         scrollPosition.current = event.currentTarget.scrollLeft;
         maybeLoadOlder();
-      }}>
-      <div className="timeline-canvas" style={{ width: layout.width, height: Math.max(102, 54 + layout.lanes * 38) }}>
-        {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
-          <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
-            {(zoom.scale === 'month' ? monthFormat : tickFormat).format(new Date(time))}
-          </time>
-        </div>)}
-        {origin && related.length > 0 && <svg className="timeline-connections" aria-hidden="true">
-          {related.map((item) => {
-            const y1 = 56 + origin.lane * 38;
-            const y2 = 56 + item.lane * 38;
-            return <path key={item.id}
-              d={`M ${origin.left} ${y1} Q ${(origin.left + item.left) / 2} ${Math.min(y1, y2) - 38} ${item.left} ${y2}`} />;
-          })}
-        </svg>}
-        {layout.markers.map((item) => {
-          const [label, Icon] = TYPES[item.kind];
-          const title = item.entries.length === 1 ? item.entries[0].title : `${item.entries.length} ${label.toLowerCase()}`;
-          return <button key={item.id} type="button"
-            className={`timeline-point ${TYPE_COLORS[item.kind]}`} data-kind={item.kind}
-            data-connection={item === origin ? 'origin' : relatedMarkers.has(item.id) ? 'related' : undefined} style={{ left: item.left, top: 42 + item.lane * 38 }}
-            aria-label={`${label}: ${title}${relatedMarkers.has(item.id) ? ' (related)' : ''}`} title={title} aria-pressed={selectedMarker === item.id}
-            onClick={() => selectMarker(item)}>
-            <Icon size={17} aria-hidden="true" />
-            {item.entries.length > 1 && <span aria-hidden="true">{item.entries.length}</span>}
-          </button>;
-        })}
-      </div>
-      <CodeTimeline tracks={code} layout={layout} navigate={navigate} />
-      <DailyTesting days={testDays} layout={layout} projectKey={projectKey} navigate={navigate}
-        showCI={showCI} showChecks={showChecks} />
-    </div>
+      }} />
     <TimelineKey counts={page.counts} selected={selected} />
     <ArchitectureInventory entities={entities} selected={selected} navigate={navigate} />
     {page.loading && <p className="muted" role="status">Loading activity…</p>}

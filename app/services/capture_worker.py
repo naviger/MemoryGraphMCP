@@ -17,6 +17,7 @@ from app.domain.architecture import (
     CodeRevision,
     Constraint,
     ConversationSummary,
+    Observation,
     Repository,
     Task,
     architecture_key,
@@ -446,7 +447,10 @@ class CaptureWorker:
             timestamp = datetime.fromisoformat(row["commit"]["committer"]["date"])
             why = row["commit"]["message"].split("\n", 1)[0]
         key = architecture_key("capture", self.project, source, event_id)
-        if await anyio.to_thread.run_sync(self.graph.read_entity, key):
+        existing = await anyio.to_thread.run_sync(self.graph.read_entity, key)
+        if existing:
+            if not pull:
+                await self.confirm_commit_origin(existing, row["html_url"])
             return
         response = await github.get(path, params={"per_page": 100})
         response.raise_for_status()
@@ -464,12 +468,20 @@ class CaptureWorker:
                     "added": "created", "copied": "created", "removed": "deleted", "renamed": "created",
                 }.get(path_status, "changed")
         diff = "\n".join(f"+++ b/{file['filename']}\n{file.get('patch', '')}" for file in files[:100])
-        await anyio.to_thread.run_sync(partial(
+        captured = await anyio.to_thread.run_sync(partial(
             self.capture.change, self.project, source, event_id, timestamp, diff[:250_000],
             explicit=[self.repository], paths=paths, repository_key=self.repository, why=why,
             evidence=[row["html_url"]], partial=len(diff) > 250_000 or len(files) >= 100,
             revision=revision, branch=branch, merged_commit=merged_commit, file_changes=file_changes,
         ))
+        if not pull:
+            await self.confirm_commit_origin(captured, row["html_url"])
+
+    async def confirm_commit_origin(self, observation: Observation, url: str) -> None:
+        if isinstance(observation, Observation) and not (
+            observation.metadata.get("github_commit_url") == url or url in observation.evidence
+        ):
+            await anyio.to_thread.run_sync(self.graph.confirm_github_commit, self.project, observation.key, url)
 
 
 class CaptureHistoryError(RuntimeError):
