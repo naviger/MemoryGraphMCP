@@ -1,127 +1,199 @@
-import { useEffect, useState } from 'react';
+import {
+  Archive, BookOpen, ClipboardList, Compass, Eye, FlaskConical, Gauge, GitCommitHorizontal,
+  GitPullRequest, Rocket, Shield, Target, TriangleAlert,
+} from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
+import { layoutTimeline, preservedScrollLeft } from './timelineLayout.js';
 
-const OBJECT_TYPES = {
-  task: 'Tasks', adr: 'Decisions', commit: 'Commits', pull_request: 'Pull requests',
-  test_run: 'Test runs', guidance: 'Guidance', observation: 'Observations',
-  constraint: 'Constraints', goal: 'Goals', risk: 'Risks', evaluation: 'Evaluations',
-  index: 'Index updates', deployment: 'Deployments',
+const TYPES = {
+  task: ['Tasks', ClipboardList, 'task'],
+  goal: ['Goals', Target, 'goal'],
+  risk: ['Risks', TriangleAlert, 'risk'],
+  adr: ['Decisions', BookOpen, 'adr'],
+  guidance: ['Guidance', Compass, 'guidance'],
+  constraint: ['Constraints', Shield, 'constraint'],
+  observation: ['Observations', Eye, 'observation'],
+  commit: ['Commits', GitCommitHorizontal, 'commit'],
+  pull_request: ['Pull requests', GitPullRequest, 'pull'],
+  index: ['Index updates', Archive, 'index'],
+  deployment: ['Deployments', Rocket, 'deployment'],
+  test_run: ['Test runs', FlaskConical, 'test'],
+  evaluation: ['Evaluations', Gauge, 'evaluation'],
 };
-const LABELS = {
-  task: 'Task', adr: 'Decision', commit: 'Commit', pull_request: 'Pull request',
-  test_run: 'Test run', guidance: 'Guidance', observation: 'Observation',
-  constraint: 'Constraint', goal: 'Goal', risk: 'Risk', evaluation: 'Evaluation',
-  index: 'Index update', deployment: 'Deployment',
+const GROUPS = {
+  Work: ['task', 'goal', 'risk'],
+  Knowledge: ['adr', 'guidance', 'constraint', 'observation'],
+  Engineering: ['commit', 'pull_request', 'index', 'deployment'],
+  Verification: ['test_run', 'evaluation'],
 };
-const dateFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeZone: 'UTC' });
-const timeFormatter = new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: 'UTC' });
+const ALL_TYPES = Object.keys(TYPES);
+const tickFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
+
+function TypePicker({ selected, setSelected }) {
+  function toggle(kinds, checked) {
+    setSelected((current) => checked
+      ? [...new Set([...current, ...kinds])]
+      : current.filter((kind) => !kinds.includes(kind)));
+  }
+  return <details className="timeline-type-picker">
+    <summary className="button outlined">Object types <span>{selected.length}/{ALL_TYPES.length}</span></summary>
+    <div className="timeline-type-options">
+      {Object.entries(GROUPS).map(([group, kinds]) => {
+        const count = kinds.filter((kind) => selected.includes(kind)).length;
+        return <fieldset key={group}>
+          <legend><label>
+            <input type="checkbox" checked={count === kinds.length}
+              ref={(node) => { if (node) node.indeterminate = count > 0 && count < kinds.length; }}
+              onChange={(event) => toggle(kinds, event.target.checked)} />
+            {group}
+          </label></legend>
+          {kinds.map((kind) => {
+            const [label, Icon, color] = TYPES[kind];
+            return <label key={kind}>
+              <input type="checkbox" checked={selected.includes(kind)}
+                onChange={(event) => toggle([kind], event.target.checked)} />
+              <Icon size={15} className={`timeline-color-${color}`} aria-hidden="true" /> {label}
+            </label>;
+          })}
+        </fieldset>;
+      })}
+    </div>
+  </details>;
+}
+
+function EntryDetails({ marker, projectKey, navigate, close }) {
+  const [label, Icon, color] = TYPES[marker.kind];
+  return <section className="timeline-entry-detail" aria-label="Timeline event details">
+    <div className="timeline-detail-header">
+      <h3><Icon size={18} className={`timeline-color-${color}`} aria-hidden="true" /> {label}</h3>
+      <button type="button" className="button outlined" onClick={close}>Close details</button>
+    </div>
+    <ul>{marker.entries.map((entry) => {
+      const route = entry.destination && !entry.key
+        ? `/projects/${encodeURIComponent(projectKey)}?tab=${encodeURIComponent(entry.destination)}` : null;
+      return <li key={entry.id}>
+        {entry.key ? <PreviewLink destination={entry.destination} entityKey={entry.key} navigate={navigate}>{entry.title}</PreviewLink>
+          : route ? <a href={route} onClick={(event) => navigate(event, route)}>{entry.title}</a> : <strong>{entry.title}</strong>}
+        <div className="muted">{entry.action} · <time dateTime={entry.timestamp}>
+          {entry.kind === 'adr' ? tickFormat.format(new Date(entry.timestamp)) : dateFormat.format(new Date(entry.timestamp))}
+        </time> · {entry.basis}{entry.source && ` · ${entry.source}`}</div>
+      </li>;
+    })}</ul>
+  </section>;
+}
 
 export function ProjectTimeline({ projectKey, token, navigate, onUnauthorized }) {
-  const [kind, setKind] = useState('');
-  const [dates, setDates] = useState({ start: '', end: '' });
-  const [offset, setOffset] = useState(0);
-  const [result, setResult] = useState({ entries: [], next_offset: null });
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-  const [presentation, setPresentation] = useState('timeline');
+  const [selected, setSelected] = useState(ALL_TYPES);
+  const [start, setStart] = useState('');
+  const [end, setEnd] = useState('');
+  const [viewport, setViewport] = useState(0);
+  const [page, setPage] = useState({ entries: [], next_offset: null, filter: '', loading: true });
+  const [selectedMarker, setSelectedMarker] = useState(null);
+  const scroller = useRef(null);
+  const previousLayout = useRef(null);
+  const request = useRef(null);
+  const fetching = useRef(false);
+  const invalidDates = Boolean(start && end && start > end);
+  const filter = JSON.stringify([selected, start, end]);
+  const layout = useMemo(() => layoutTimeline(page.entries, viewport), [page.entries, viewport]);
+
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    const observer = new ResizeObserver(([entry]) => setViewport(entry.contentRect.width));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (page.filter !== filter) return;
+    const node = scroller.current;
+    const previous = previousLayout.current?.filter === filter ? previousLayout.current.layout : null;
+    node.scrollLeft = preservedScrollLeft(previous, layout, node.scrollLeft);
+    previousLayout.current = { filter, layout };
+  }, [filter, layout, page.filter]);
+
+  function fetchPage(offset, controller, replace = false) {
+    fetching.current = true;
+    const params = new URLSearchParams({ offset: String(offset) });
+    if (selected.length !== ALL_TYPES.length) selected.forEach((kind) => params.append('kinds', kind));
+    if (start) params.set('start', start);
+    if (end) params.set('end', end);
+    if (!replace) setPage((current) => ({ ...current, loading: true }));
+    reviewRequest(`/projects/${encodeURIComponent(projectKey)}/timeline?${params}`, { token, signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        setPage((current) => ({
+          entries: replace ? result.entries : [...new Map(
+            [...current.entries, ...result.entries].map((entry) => [entry.id, entry]),
+          ).values()],
+          next_offset: result.next_offset, loading: false, filter,
+        }));
+      }).catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) onUnauthorized();
+        else setPage((current) => ({ ...current, error: error.message, loading: false }));
+      }).finally(() => { if (!controller.signal.aborted) fetching.current = false; });
+  }
 
   useEffect(() => {
+    setSelectedMarker(null);
+    previousLayout.current = null;
     const controller = new AbortController();
-    const params = new URLSearchParams({ offset: String(offset) });
-    if (kind) params.set('kind', kind);
-    if (dates.start) params.set('start', dates.start);
-    if (dates.end) params.set('end', dates.end);
-    setLoading(true);
-    setError('');
-    reviewRequest(`/projects/${encodeURIComponent(projectKey)}/timeline?${params}`, { token, signal: controller.signal })
-      .then((page) => {
-        if (controller.signal.aborted) return;
-        setResult((previous) => ({
-          entries: offset ? [...previous.entries, ...page.entries] : page.entries,
-          next_offset: page.next_offset,
-        }));
-      }).catch((err) => {
-        if (controller.signal.aborted) return;
-        if (err.status === 401) onUnauthorized();
-        else setError(err.message);
-      }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    request.current = controller;
+    fetching.current = false;
+    const enabled = selected.length > 0 && !invalidDates;
+    setPage({ entries: [], next_offset: null, filter, loading: enabled });
+    if (enabled) fetchPage(0, controller, true);
     return () => controller.abort();
-  }, [kind, dates, offset, projectKey, token, onUnauthorized]);
+  }, [filter, projectKey, token, onUnauthorized]); // filter contains selected types and both dates
 
-  function changeKind(value) {
-    setResult({ entries: [], next_offset: null });
-    setOffset(0);
-    setKind(value);
+  function maybeLoadOlder() {
+    if (scroller.current.scrollLeft <= 180 && page.filter === filter && page.next_offset != null
+      && !fetching.current && !page.error) fetchPage(page.next_offset, request.current);
   }
 
-  function applyDates(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const start = form.get('start');
-    const end = form.get('end');
-    if (start && end && start > end) {
-      setError('Start date must not be after end date.');
-      return;
-    }
-    setResult({ entries: [], next_offset: null });
-    setOffset(0);
-    setDates({ start, end });
-  }
+  // Fill a wide viewport when the first page does not itself overflow.
+  useEffect(() => {
+    if (!page.loading && scroller.current.scrollWidth <= scroller.current.clientWidth) maybeLoadOlder();
+  }, [page, viewport]);
 
-  const days = new Map();
-  for (const entry of result.entries) {
-    const day = entry.timestamp.slice(0, 10);
-    if (!days.has(day)) days.set(day, []);
-    days.get(day).push(entry);
-  }
-
+  const marker = layout.markers.find((item) => item.id === selectedMarker);
   return <section className="detail project-timeline" aria-label="Project timeline">
-    <div className="project-timeline-header">
-      <h2>Timeline</h2>
-      <div role="group" aria-label="Timeline display" className="project-tabs">
-        {['timeline', 'list'].map((mode) => <button key={mode} type="button"
-          className={presentation === mode ? 'button primary' : 'button outlined'}
-          aria-pressed={presentation === mode} onClick={() => setPresentation(mode)}>
-          {mode === 'timeline' ? 'Timeline' : 'List'}
-        </button>)}
+    <div className="timeline-controls">
+      <TypePicker selected={selected} setSelected={setSelected} />
+      <label>From<input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
+      <label>Through<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
+    </div>
+    {(invalidDates || page.error) && <p role="alert" className="status error">
+      {invalidDates ? 'Start date must not be after end date.' : page.error}
+    </p>}
+    <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline"
+      onScroll={maybeLoadOlder}>
+      <div className="timeline-canvas" style={{ width: layout.width, height: Math.max(102, 54 + layout.lanes * 38) }}>
+        {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
+          <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
+            {tickFormat.format(new Date(time))}
+          </time>
+        </div>)}
+        {layout.markers.map((item) => {
+          const [label, Icon, color] = TYPES[item.kind];
+          const title = item.entries.length === 1 ? item.entries[0].title : `${item.entries.length} ${label.toLowerCase()}`;
+          return <button key={item.id} type="button"
+            className={`timeline-point timeline-color-${color}`} style={{ left: item.left, top: 42 + item.lane * 38 }}
+            aria-label={`${label}: ${title}`} title={title} aria-pressed={selectedMarker === item.id}
+            onClick={() => setSelectedMarker(selectedMarker === item.id ? null : item.id)}>
+            <Icon size={17} aria-hidden="true" />
+            {item.entries.length > 1 && <span aria-hidden="true">{item.entries.length}</span>}
+          </button>;
+        })}
       </div>
     </div>
-    <form className="project-search-controls" onSubmit={applyDates}>
-      <label>Object type<select value={kind} onChange={(event) => changeKind(event.target.value)}>
-        <option value="">All object types</option>
-        {Object.entries(OBJECT_TYPES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>
-      <label>From<input type="date" name="start" /></label>
-      <label>Through<input type="date" name="end" /></label>
-      <button className="button outlined" type="submit">Apply dates</button>
-    </form>
-    {error && <p role="alert" className="status error">{error}</p>}
-    {loading && <p role="status">Loading activity…</p>}
-    {!loading && !error && !days.size && <p>No dated activity matches these filters.</p>}
-    {[...days].map(([day, entries]) => <section key={day} className="project-timeline-day">
-      <h3><time dateTime={day}>{dateFormatter.format(new Date(day))}</time></h3>
-      <ol className={presentation === 'timeline' ? 'project-timeline-track' : 'project-timeline-list'}>
-        {entries.map((item) => {
-          const route = item.destination && !item.key
-            ? `/projects/${encodeURIComponent(projectKey)}?tab=${encodeURIComponent(item.destination)}` : null;
-          return <li key={item.id}>
-            <div className="project-timeline-label">
-              <strong>{LABELS[item.kind]}</strong><span>{item.action}</span>
-            </div>
-            {item.key ? <PreviewLink destination={item.destination} entityKey={item.key} navigate={navigate}>{item.title}</PreviewLink>
-              : route ? <a href={route} onClick={(event) => navigate(event, route)}>{item.title}</a>
-                : <span>{item.title}</span>}
-            <div className="muted">
-              <time dateTime={item.timestamp}>{item.kind === 'adr' ? `${item.basis} date` :
-                `${item.basis} · ${timeFormatter.format(new Date(item.timestamp))} UTC`}</time>
-              {item.source && ` · ${item.source}`}
-            </div>
-          </li>;
-        })}
-      </ol>
-    </section>)}
-    {result.next_offset != null && <button type="button" className="button outlined" disabled={loading}
-      onClick={() => setOffset(result.next_offset)}>Load older activity</button>}
+    {page.loading && <p className="muted" role="status">Loading activity…</p>}
+    {!page.loading && !page.error && !invalidDates && !page.entries.length &&
+      <p className="muted">{selected.length ? 'No dated activity matches these filters.' : 'Select object types.'}</p>}
+    {marker && <EntryDetails marker={marker} projectKey={projectKey} navigate={navigate} close={() => setSelectedMarker(null)} />}
   </section>;
 }

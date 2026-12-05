@@ -42,3 +42,9 @@ def test_project_timeline_preserves_decision_recorded_and_effective_dates():
     assert service._get_project_timeline("foreign", ProjectTimelineQuery()) is None
     with pytest.raises(ValidationError, match="Start date"):
         ProjectTimelineQuery(start=date(2026, 1, 8), end=date(2026, 1, 7))
+
+
+def test_multi_type_query_preserves_single_type_compatibility():
+    assert ProjectTimelineQuery(kind="task").selected_kinds == ["task"]
+    assert ProjectTimelineQuery(kind="task", kinds=["adr", "task"]).selected_kinds == ["adr", "task"]
+    assert ProjectTimelineQuery().selected_kinds == []

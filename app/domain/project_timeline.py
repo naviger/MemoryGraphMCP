@@ -16,10 +16,15 @@ TimelineKind = Literal[
 
 class ProjectTimelineQuery(BaseModel):
     kind: TimelineKind | None = None
+    kinds: list[TimelineKind] = Field(default_factory=list, max_length=13)
     start: date | None = None
     end: date | None = None
     offset: int = Field(default=0, ge=0)
     limit: int = Field(default=40, ge=1, le=100)
+
+    @property
+    def selected_kinds(self) -> list[TimelineKind]:
+        return list(dict.fromkeys([*self.kinds, *([self.kind] if self.kind else [])]))
 
     @model_validator(mode="after")
     def ordered_dates(self):

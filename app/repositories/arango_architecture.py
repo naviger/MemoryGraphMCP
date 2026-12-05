@@ -1483,14 +1483,14 @@ class ArangoArchitectureRepository:
                   ] : []
                 )
                 FOR item IN milestones
-                  FILTER item.time != null AND (@kind == null OR item.kind == @kind)
+                  FILTER item.time != null AND (LENGTH(@kinds) == 0 OR item.kind IN @kinds)
                   RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
                           action:item.action, timestamp:item.time, basis:item.basis,
                           source:node.source, destination:"entities", key:node._key}
             )
             LET deliveries = (
               FOR node IN @@nodes
-                FILTER @kind == null OR @kind == "deployment"
+                FILTER LENGTH(@kinds) == 0 OR "deployment" IN @kinds
                 FILTER node._key IN @allowed AND node.entity_type == "Observation"
                 FILTER node.metadata.workspace_project == @project
                 FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
@@ -1524,7 +1524,7 @@ class ArangoArchitectureRepository:
                   } : null
                 )
                 FILTER item != null AND item.title != null AND item.time != null
-                FILTER @kind == null OR item.kind == @kind
+                FILTER LENGTH(@kinds) == 0 OR item.kind IN @kinds
                 RETURN {id:event._key, kind:item.kind, title:item.title, action:item.action,
                         timestamp:item.time, basis:item.basis, source:item.source,
                         destination:item.destination, key:item.key}
@@ -1541,7 +1541,7 @@ class ArangoArchitectureRepository:
             """,
             bind_vars={
                 "@nodes": self._entities, "@events": self._events, "nodes_name": self._entities,
-                "project": project, "allowed": allowed, "kind": query.kind,
+                "project": project, "allowed": allowed, "kinds": query.selected_kinds,
                 "start": query.start.isoformat() if query.start else None,
                 "end": query.end.isoformat() if query.end else None,
                 "offset": query.offset, "fetch": query.limit + 1, "documents": document_entries,

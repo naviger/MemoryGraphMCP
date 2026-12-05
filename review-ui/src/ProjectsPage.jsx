@@ -375,11 +375,11 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
   const current = project?.key === projectKey ? project : null;
   return (
     <InspectorView token={token} navigate={navigate} onUnauthorized={onUnauthorized}>
-      <section className="project-page">
+      <section className={tab === 'Timeline' ? 'project-page project-page-wide' : 'project-page'}>
         <header className="page-heading"><div><div className="heading-with-help"><h1>Project Overview</h1><ContextHelp topic={projectHelpTopics[tab]} /></div>
           <p>Manage project work and explore its architectural memory.</p></div></header>
         {!projectKey && <p className="muted">Choose a project in the top bar to browse its inventory.</p>}
-        <form className="detail ask-form" onSubmit={(event) => {
+        {tab !== 'Timeline' && <form className="detail ask-form" onSubmit={(event) => {
           event.preventDefault();
           setFilters({ query: query.trim(), asOf: new FormData(event.currentTarget).get('as_of') });
         }}>
@@ -394,7 +394,7 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
               <Search size={16} aria-hidden="true" /> Apply filters
             </button>
           </div>
-        </form>
+        </form>}
         {projectKey && (error ? <p className="status error" role="alert">{error}</p>
           : current ? (
             <>
