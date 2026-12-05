@@ -6,7 +6,9 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
-import { GitHubHistoryTrack } from './GitHubHistoryTrack.jsx';
+import { GitHubFileWorkTrack, GitHubHistoryTrack, useGitHubFiles } from './GitHubHistoryTrack.jsx';
+import { buildFileTimeline, githubChangeKey } from './githubFileTimeline.js';
+import { TimelineItemPreview } from './TimelineItemPreview.jsx';
 import { fetchRelatedTimeline } from './timelineEvidence.js';
 import { codeLifetimes, layoutTimeline, preservedScrollLeft, timelineCenter } from './timelineLayout.js';
 
@@ -109,9 +111,12 @@ const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted
 const CODE_SOURCES = { github: 'GitHub', local: 'Local only', all: 'All' };
 const AXIS_HEIGHT = 36;
 
-function TimelineColumns({ rows, layout, connections, scroller, onScroll }) {
+function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }) {
   const id = useId();
   const [heights, setHeights] = useState({});
+  const dateRail = useRef(null);
+  const scrollbar = useRef(null);
+  const [railWidth, setRailWidth] = useState(0);
   const rowIds = JSON.stringify(rows.map((row) => row.id));
 
   useLayoutEffect(() => {
@@ -128,22 +133,63 @@ function TimelineColumns({ rows, layout, connections, scroller, onScroll }) {
     return () => observer.disconnect();
   }, [rowIds, scroller]);
 
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    const syncWidth = () => setRailWidth(element.clientWidth);
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scroller]);
+
+  useLayoutEffect(() => {
+    dateRail.current.scrollLeft = scroller.current.scrollLeft;
+    scrollbar.current.scrollLeft = scroller.current.scrollLeft;
+  }, [layout.width, railWidth, scroller]);
+
+  function syncScroll(event) {
+    const left = event.currentTarget.scrollLeft;
+    dateRail.current.scrollLeft = left;
+    if (Math.abs(scrollbar.current.scrollLeft - left) > 1) scrollbar.current.scrollLeft = left;
+    onScroll(event);
+  }
+
   return <div className="timeline-columns">
-    <div className="timeline-row-headers" aria-label="Timeline row headers">
-      {rows.map((row, index) => <div key={row.id} className="timeline-row-header"
-        data-header-row={row.id} style={{ height: heights[row.id] }}>
-        {row.toggle ? <button type="button" className={row.className} onClick={row.toggle}
-          aria-expanded={!row.collapsed} aria-controls={`${id}-${index}`}>
-          <ChevronRight size={15} aria-hidden="true" />{row.label}
-        </button> : row.label}
-      </div>)}
+    <div className="timeline-ruler">
+      <div className="timeline-row-header"><strong>Activity</strong></div>
+      <div ref={dateRail} className="timeline-date-rail" style={{ width: railWidth }} aria-label="Timeline dates">
+        <div style={{ width: layout.width }}>{axis}</div>
+      </div>
     </div>
-    <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline" onScroll={onScroll}>
-      <div className="timeline-content" style={{ width: layout.width }}>
-        {rows.map((row, index) => <div key={row.id} id={`${id}-${index}`} data-timeline-row={row.id} className="timeline-row">
-          {row.content}
-        </div>)}
-        {connections}
+    <div className="timeline-viewport" tabIndex={0} aria-label="Vertically scrollable timeline rows">
+      <div className="timeline-rows">
+        <div className="timeline-row-headers" aria-label="Timeline row headers">
+          {rows.map((row, index) => <div key={row.id} className="timeline-row-header"
+            data-header-row={row.id} data-related={row.related || undefined} style={{ height: heights[row.id] }}>
+            {row.toggle ? <button type="button" className={row.className} onClick={row.toggle}
+              aria-expanded={!row.collapsed} aria-controls={`${id}-${index}`}>
+              {row.label}<ChevronRight size={15} aria-hidden="true" />
+            </button> : row.label}
+          </div>)}
+        </div>
+        <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline" onScroll={syncScroll}>
+          <div className="timeline-content" style={{ width: layout.width }}>
+            {rows.map((row, index) => <div key={row.id} id={`${id}-${index}`} data-timeline-row={row.id} className="timeline-row">
+              {row.content}
+            </div>)}
+            {connections}
+          </div>
+        </div>
+      </div>
+    </div>
+    <div className="timeline-scrollbar-row">
+      <div />
+      <div ref={scrollbar} className="timeline-scrollbar" style={{ width: railWidth }} tabIndex={0}
+        aria-label="Scroll timeline horizontally" onScroll={(event) => {
+          const left = event.currentTarget.scrollLeft;
+          if (Math.abs(scroller.current.scrollLeft - left) > 1) scroller.current.scrollLeft = left;
+        }}>
+        <div style={{ width: layout.width }} />
       </div>
     </div>
   </div>;
@@ -159,7 +205,7 @@ function CodeFileTrack({ file, layout, navigate }) {
     markerGroups.get(slot).push(event);
   }
   const groups = [...markerGroups.values()];
-  const detail = groups.find((events) => events[0].key === selection);
+  const detail = groups.find((events) => events[0].key === selection?.key);
   return <div className="timeline-code timeline-code-file" aria-label={file.path}>
     {codeLifetimes(file.events).map(([first, last]) => <div key={first.key}
       className="timeline-code-line" style={{ left: x(first), width: x(last) - x(first) }} />)}
@@ -170,20 +216,25 @@ function CodeFileTrack({ file, layout, navigate }) {
       return <button type="button" key={events[0].key} className="timeline-code-point"
         style={{ left: x(events[0]) }} data-action={events.at(-1).action}
         aria-label={title} title={title} aria-pressed={active}
-        onClick={() => setSelection(active ? null : events[0].key)}>
+        onClick={(click) => setSelection(active ? null : { key: events[0].key, trigger: click.currentTarget })}>
         {events.length > 1 ? events.length : <span aria-hidden="true" />}
       </button>;
     })}
-    {detail && <ul className="timeline-code-events">
+    {detail && <TimelineItemPreview title={file.path} trigger={selection.trigger} onClose={() => setSelection(null)}
+      summary={<p>{CODE_ACTIONS[detail[0].action]} · {dateFormat.format(new Date(detail[0].timestamp))}
+        {detail.length > 1 && ` · ${detail.length} changes`}</p>}>
+      <ul>
       {detail.map((event) => <li key={event.key}>
-        <PreviewLink destination="entities" entityKey={event.key} navigate={navigate}>{CODE_ACTIONS[event.action]}</PreviewLink>
+        <a href={`/entities/${encodeURIComponent(event.key)}`}
+          onClick={(click) => navigate(click, `/entities/${encodeURIComponent(event.key)}`)}>{CODE_ACTIONS[event.action]}</a>
         {' · '}{dateFormat.format(new Date(event.timestamp))}
         {event.source_url ? <> · <a href={event.source_url} target="_blank" rel="noreferrer">
           {event.revision?.slice(0, 12) ?? 'GitHub commit'}
         </a></> : event.revision && ` · ${event.revision.slice(0, 12)}`}
         {event.branch && ` · ${event.branch}`}
       </li>)}
-    </ul>}
+      </ul>
+    </TimelineItemPreview>}
   </div>;
 }
 
@@ -217,7 +268,7 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
     const source = run ? (reports.length ? 'CI + checks' : 'CI') : 'Checks';
     return [{ ...day, run, reports, counts, left, lane, ciHealth: day.health, health, checkHealth, source }];
   });
-  const detail = results.find((day) => day.day === selectedDay);
+  const detail = results.find((day) => day.day === selectedDay?.day);
   const path = detail?.run ? testingRoute(projectKey, detail.run.run_id) : null;
   const status = (counts) => `${counts.passed ?? 0} passed / ${counts.failed ?? 0} failed`;
 
@@ -231,12 +282,13 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
         key={day.day} style={{ left: day.left, top: day.lane * 36 }} data-health={day.health}
         aria-pressed={detail?.day === day.day}
         aria-label={`${day.day} · ${day.source} · ${HEALTH_LABELS[day.health]} · ${status(day.run ?? day.counts)}`}
-        onClick={() => setSelectedDay(detail?.day === day.day ? null : day.day)}>
+        onClick={(event) => setSelectedDay(detail?.day === day.day ? null : { day: day.day, trigger: event.currentTarget })}>
         {day.source} · {status(day.run ?? day.counts)}
       </button>)}
     </div>
-    {detail && <div className="timeline-test-detail">
-      <strong>{detail.day}</strong>
+    {detail && <TimelineItemPreview title={`Testing · ${detail.day}`} trigger={selectedDay.trigger}
+      onClose={() => setSelectedDay(null)} summary={<p>{HEALTH_LABELS[detail.health]} · {status(detail.run ?? detail.counts)}</p>}>
+      <div className="timeline-test-detail">
       {detail.run && <div>
         <a href={path} onClick={(event) => navigate(event, path)}>Latest CI run</a>
         {' · '}{HEALTH_LABELS[detail.ciHealth]}
@@ -253,29 +305,30 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
         {!!detail.counts.skipped && ` · ${detail.counts.skipped} skipped`}
         {!!detail.counts.blocked && ` · ${detail.counts.blocked} blocked`}
         <ul>{detail.reports.map((report) => <li key={report.key}>
-          <PreviewLink destination="entities" entityKey={report.key} navigate={navigate}>
+          <a href={`/entities/${encodeURIComponent(report.key)}`}
+            onClick={(event) => navigate(event, `/entities/${encodeURIComponent(report.key)}`)}>
             {dateFormat.format(new Date(report.timestamp))}
-          </PreviewLink>
+          </a>
           {' · '}{report.checks.length} {report.checks.length === 1 ? 'check' : 'checks'}
         </li>)}</ul>
       </div>}
-    </div>}
+      </div>
+    </TimelineItemPreview>}
   </section>;
 }
 
-function EntryDetails({ marker, projectKey, navigate, close, anchor, trace }) {
+function EntryDetails({ marker, projectKey, navigate, anchor, trace }) {
   const [label, Icon] = TYPES[marker.kind];
   return <section className="timeline-entry-detail" aria-label="Timeline event details">
     <div className="timeline-detail-header">
       <h3><Icon size={18} className={TYPE_COLORS[marker.kind]} aria-hidden="true" /> {label}</h3>
-      <button type="button" className="button outlined" onClick={close}>Close details</button>
     </div>
     <ul>{marker.entries.map((entry) => {
-      const route = entry.run_id ? testingRoute(projectKey, entry.run_id) : entry.destination && !entry.key
-        ? `/projects/${encodeURIComponent(projectKey)}?tab=${encodeURIComponent(entry.destination)}` : null;
+      const route = entry.key ? `/${entry.destination}/${encodeURIComponent(entry.key)}`
+        : entry.run_id ? testingRoute(projectKey, entry.run_id)
+        : entry.destination ? `/projects/${encodeURIComponent(projectKey)}?tab=${encodeURIComponent(entry.destination)}` : null;
       return <li key={entry.id}>
-        {entry.key ? <PreviewLink destination={entry.destination} entityKey={entry.key} navigate={navigate}>{entry.title}</PreviewLink>
-          : route ? <a href={route} onClick={(event) => navigate(event, route)}>{entry.title}</a> : <strong>{entry.title}</strong>}
+        {route ? <a href={route} onClick={(event) => navigate(event, route)}>{entry.title}</a> : <strong>{entry.title}</strong>}
         {entry.key && ['adr', 'task'].includes(entry.kind) && <button type="button" className="button outlined"
           aria-pressed={anchor?.key === entry.key} onClick={() => trace(entry)}>Show connections</button>}
         <div className="muted">{entry.action} · <time dateTime={entry.timestamp}>
@@ -322,6 +375,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const [codeSource, setCodeSource] = useState('github');
   const [codeLimit, setCodeLimit] = useState(8);
   const [githubHistory, setGitHubHistory] = useState(null);
+  const [githubLimit, setGitHubLimit] = useState(12);
+  const [fileLimit, setFileLimit] = useState(12);
+  const [fileQuery, setFileQuery] = useState('');
+  const [activeChange, setActiveChange] = useState(null);
+  const [onlyTouched, setOnlyTouched] = useState(false);
   const [anchor, setAnchor] = useState(null);
   const [connections, setConnections] = useState(null);
   const scroller = useRef(null);
@@ -337,6 +395,18 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const showGitHub = codeSource !== 'local';
   const history = showGitHub && githubHistory?.filter === githubFilter ? githubHistory : null;
   const historyEvents = history?.data?.events ?? NO_ENTRIES;
+  const changesToRead = useMemo(() => {
+    const recent = historyEvents.slice(-githubLimit);
+    const focused = historyEvents.find((event) => githubChangeKey(event) === activeChange);
+    return focused && !recent.includes(focused) ? [focused, ...recent] : recent;
+  }, [activeChange, githubLimit, historyEvents]);
+  const githubFiles = useGitHubFiles(changesToRead, githubEndpoint, token, onUnauthorized);
+  const fileTracks = useMemo(() => buildFileTimeline(historyEvents, githubFiles), [githubFiles, historyEvents]);
+  const highlightedChange = historyEvents.find((event) => githubChangeKey(event) === activeChange);
+  const shownFiles = fileTracks.filter((track) =>
+    (!onlyTouched || !highlightedChange || track.events.some((event) => githubChangeKey(event.change) === activeChange))
+    && [track.path, ...track.aliases].some((path) => path.toLowerCase().includes(fileQuery.trim().toLowerCase())));
+  const loadedChanges = historyEvents.filter((event) => githubFiles[githubChangeKey(event)]?.files).length;
   const visibleConnections = connections?.anchor === anchor && connections?.filter === filter ? connections : null;
   const entries = useMemo(() => {
     const combined = new Map(page.entries.map((entry) => [entry.id, entry]));
@@ -475,9 +545,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     setAnchor(entry);
   }
 
-  function selectMarker(item) {
-    const opening = selectedMarker !== item.id;
-    setSelectedMarker(opening ? item.id : null);
+  function selectMarker(item, trigger) {
+    const opening = selectedMarker?.id !== item.id;
+    setSelectedMarker(opening ? { id: item.id, trigger } : null);
     const uniqueRecords = new Set(item.entries.map((entry) => entry.key));
     if (opening && ['adr', 'task'].includes(item.kind) && uniqueRecords.size === 1 && item.entries[0].key) {
       trace(item.entries[0]);
@@ -491,11 +561,15 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   function jumpTo(item) {
     if (collapsed[item.group]) setCollapsed((current) => ({ ...current, [item.group]: false }));
     scroller.current.scrollTo({ left: item.left - viewport / 2 });
-    setSelectedMarker(item.id);
+    requestAnimationFrame(() => {
+      const button = [...scroller.current?.querySelectorAll('[data-marker-id]') ?? []]
+        .find((node) => node.dataset.markerId === item.id);
+      if (button) setSelectedMarker({ id: item.id, trigger: button });
+    });
   }
 
-  const marker = layout.markers.find((item) => item.id === selectedMarker);
-  let groupTop = AXIS_HEIGHT;
+  const marker = layout.markers.find((item) => item.id === selectedMarker?.id && !collapsed[item.group]);
+  let groupTop = 0;
   const groupRows = Object.keys(GROUPS).map((group) => {
     const hidden = Boolean(collapsed[group]);
     const height = hidden ? 42 : Math.max(42, 12 + (layout.groupLanes[group] ?? 0) * 38);
@@ -516,17 +590,14 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       })}
     </svg>
   ) : null;
+  const axis = <div className="timeline-axis" style={{ height: AXIS_HEIGHT }}>
+    {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
+      <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
+        {(zoom.scale === 'month' ? monthFormat : tickFormat).format(new Date(time))}
+      </time>
+    </div>)}
+  </div>;
   const rows = [
-    {
-      id: 'dates', label: <strong>Activity</strong>,
-      content: <div className="timeline-axis" style={{ height: AXIS_HEIGHT }}>
-        {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
-          <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
-            {(zoom.scale === 'month' ? monthFormat : tickFormat).format(new Date(time))}
-          </time>
-        </div>)}
-      </div>,
-    },
     ...groupRows.map(({ group, height, hidden }) => ({
       id: group, label: group, className: `timeline-color-${group.toLowerCase()}`,
       collapsed: hidden, toggle: () => setCollapsed((current) => ({ ...current, [group]: !current[group] })),
@@ -534,11 +605,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
         {!hidden && layout.markers.filter((item) => item.group === group).map((item) => {
           const [label, Icon] = TYPES[item.kind];
           const title = item.entries.length === 1 ? item.entries[0].title : `${item.entries.length} ${label.toLowerCase()}`;
-          return <button key={item.id} type="button" className={`timeline-point ${TYPE_COLORS[item.kind]}`} data-kind={item.kind}
+          return <button key={item.id} type="button" className={`timeline-point ${TYPE_COLORS[item.kind]}`} data-kind={item.kind} data-marker-id={item.id}
             data-connection={item === origin ? 'origin' : relatedMarkers.has(item.id) ? 'related' : undefined}
             style={{ left: item.left, top: 7 + item.lane * 38 }}
             aria-label={`${label}: ${title}${relatedMarkers.has(item.id) ? ' (related)' : ''}`}
-            title={title} aria-pressed={selectedMarker === item.id} onClick={() => selectMarker(item)}>
+            title={title} aria-pressed={selectedMarker?.id === item.id} onClick={(event) => selectMarker(item, event.currentTarget)}>
             <Icon size={17} aria-hidden="true" />
             {item.entries.length > 1 && <span aria-hidden="true">{item.entries.length}</span>}
           </button>;
@@ -570,10 +641,35 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     },
     ...(historyEvents.length ? [
       { id: 'pulls', label: <strong>Merged PRs</strong>, content: <GitHubHistoryTrack kind="pull"
-        events={historyEvents} layout={layout} endpoint={githubEndpoint} token={token} onUnauthorized={onUnauthorized} /> },
+        events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
+        selectChange={setActiveChange} /> },
       { id: 'branch-commits', label: <strong>Other commits</strong>, content: <GitHubHistoryTrack kind="commit"
-        events={historyEvents} layout={layout} endpoint={githubEndpoint} token={token} onUnauthorized={onUnauthorized} /> },
+        events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
+        selectChange={setActiveChange} /> },
     ] : []),
+    ...(historyEvents.length ? [{
+      id: 'github-files', label: <strong>Work by file</strong>,
+      content: <div className="timeline-code-toolbar">
+        <label>Find a file<input value={fileQuery} onChange={(event) => { setFileQuery(event.target.value); setFileLimit(12); }} /></label>
+        <span className="muted">{shownFiles.length} files · {loadedChanges}/{historyEvents.length} changes loaded</span>
+        {highlightedChange && <>
+          <span className="muted">Highlighted {highlightedChange.number ? `PR #${highlightedChange.number}` : highlightedChange.ref.slice(0, 7)}</span>
+          <label className="timeline-touched-filter"><input type="checkbox" checked={onlyTouched}
+            onChange={(event) => setOnlyTouched(event.target.checked)} /> Only touched files</label>
+          <button type="button" className="button outlined" onClick={() => { setActiveChange(null); setOnlyTouched(false); }}>Clear highlight</button>
+        </>}
+        {historyEvents.length > githubLimit && <button type="button" className="button outlined"
+          onClick={() => setGitHubLimit((limit) => limit + 12)}>Load earlier file changes</button>}
+        {shownFiles.length > fileLimit && <button type="button" className="button outlined"
+          onClick={() => setFileLimit((limit) => limit + 20)}>Show more GitHub files</button>}
+      </div>,
+    }, ...shownFiles.slice(0, fileLimit).map((track) => ({
+      id: `github-file:${track.path}:${githubChangeKey(track.events[0].change)}`,
+      label: <span className="timeline-file-header" title={track.path}>{track.path}</span>,
+      related: track.events.some((event) => githubChangeKey(event.change) === activeChange),
+      content: <GitHubFileWorkTrack track={track} layout={layout} activeChange={activeChange}
+        selectChange={setActiveChange} entities={entities} token={token} navigate={navigate} />,
+    }))] : []),
     ...code.slice(0, codeLimit).map((file) => {
       const id = JSON.stringify([file.repository_key, file.path]);
       return {
@@ -602,7 +698,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     {(invalidDates || page.error) && <p role="alert" className="status error">
       {invalidDates ? 'Start date must not be after end date.' : page.error}
     </p>}
-    <TimelineColumns rows={rows} layout={layout} connections={lines} scroller={scroller}
+    <TimelineColumns rows={rows} axis={axis} layout={layout} connections={lines} scroller={scroller}
       onScroll={(event) => {
         scrollPosition.current = event.currentTarget.scrollLeft;
         maybeLoadOlder();
@@ -612,8 +708,13 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     {page.loading && <p className="muted" role="status">Loading activity…</p>}
     {!page.loading && !page.error && !invalidDates && !page.entries.length &&
       <p className="muted">{selected.length ? 'No dated activity matches these filters.' : 'Select object types.'}</p>}
-    {marker && <EntryDetails marker={marker} projectKey={projectKey} navigate={navigate}
-      close={() => setSelectedMarker(null)} anchor={anchor} trace={trace} />}
+    {marker && <TimelineItemPreview title={marker.entries.length === 1 ? marker.entries[0].title : TYPES[marker.kind][0]}
+      trigger={selectedMarker.trigger} onClose={() => setSelectedMarker(null)} summary={<p>
+        {marker.entries.length === 1 ? marker.entries[0].action : `${marker.entries.length} events`}
+        {' · '}{dateFormat.format(new Date(marker.time))}
+      </p>}>
+      <EntryDetails marker={marker} projectKey={projectKey} navigate={navigate} anchor={anchor} trace={trace} />
+    </TimelineItemPreview>}
     {anchor && <section className="timeline-entry-detail" aria-label="Timeline connections">
       <div className="timeline-detail-header">
         <h3>Connections for {anchor.title}</h3>
