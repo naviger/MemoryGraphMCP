@@ -5,7 +5,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
-import { layoutTimeline, preservedScrollLeft } from './timelineLayout.js';
+import { layoutTimeline, preservedScrollLeft, timelineCenter } from './timelineLayout.js';
 
 const TYPES = {
   task: ['Tasks', ClipboardList, 'task'],
@@ -30,6 +30,8 @@ const GROUPS = {
 };
 const ALL_TYPES = Object.keys(TYPES);
 const tickFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const ZOOM_LEVELS = ['day', 'week', 'month'];
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' });
 
 function TypePicker({ selected, setSelected }) {
@@ -64,6 +66,24 @@ function TypePicker({ selected, setSelected }) {
   </details>;
 }
 
+function TimelineKey() {
+  return <details className="timeline-type-picker">
+    <summary className="button outlined">Key</summary>
+    <div className="timeline-type-options timeline-key">
+      {Object.entries(GROUPS).map(([group, kinds]) => <div key={group}>
+        <strong>{group}</strong>
+        <ul>{kinds.map((kind) => {
+          const [label, Icon, color] = TYPES[kind];
+          return <li key={kind}>
+            <span className={`timeline-key-icon timeline-color-${color}`}><Icon size={14} aria-hidden="true" /></span>
+            {label}
+          </li>;
+        })}</ul>
+      </div>)}
+    </div>
+  </details>;
+}
+
 function EntryDetails({ marker, projectKey, navigate, close }) {
   const [label, Icon, color] = TYPES[marker.kind];
   return <section className="timeline-entry-detail" aria-label="Timeline event details">
@@ -89,16 +109,20 @@ export function ProjectTimeline({ projectKey, token, navigate, onUnauthorized })
   const [selected, setSelected] = useState(ALL_TYPES);
   const [start, setStart] = useState('');
   const [end, setEnd] = useState('');
+  const [zoom, setZoom] = useState({ scale: 'day', anchor: null });
   const [viewport, setViewport] = useState(0);
   const [page, setPage] = useState({ entries: [], next_offset: null, filter: '', loading: true });
   const [selectedMarker, setSelectedMarker] = useState(null);
   const scroller = useRef(null);
+  const scrollPosition = useRef(0);
   const previousLayout = useRef(null);
   const request = useRef(null);
   const fetching = useRef(false);
   const invalidDates = Boolean(start && end && start > end);
   const filter = JSON.stringify([selected, start, end]);
-  const layout = useMemo(() => layoutTimeline(page.entries, viewport), [page.entries, viewport]);
+  const zoomAnchor = zoom.filter === filter ? zoom.anchor : null;
+  const layout = useMemo(() => layoutTimeline(page.entries, viewport, zoom.scale, zoomAnchor),
+    [page.entries, viewport, zoom.scale, zoomAnchor]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -111,9 +135,11 @@ export function ProjectTimeline({ projectKey, token, navigate, onUnauthorized })
     if (page.filter !== filter) return;
     const node = scroller.current;
     const previous = previousLayout.current?.filter === filter ? previousLayout.current.layout : null;
-    node.scrollLeft = preservedScrollLeft(previous, layout, node.scrollLeft);
-    previousLayout.current = { filter, layout };
-  }, [filter, layout, page.filter]);
+    const anchor = previousLayout.current?.zoom !== zoom ? zoomAnchor : null;
+    node.scrollLeft = preservedScrollLeft(previous, layout, scrollPosition.current, anchor);
+    scrollPosition.current = node.scrollLeft;
+    previousLayout.current = { filter, layout, zoom };
+  }, [filter, layout, page.filter, zoom, zoomAnchor]);
 
   function fetchPage(offset, controller, replace = false) {
     fetching.current = true;
@@ -158,11 +184,24 @@ export function ProjectTimeline({ projectKey, token, navigate, onUnauthorized })
   // Fill a wide viewport when the first page does not itself overflow.
   useEffect(() => {
     if (!page.loading && scroller.current.scrollWidth <= scroller.current.clientWidth) maybeLoadOlder();
-  }, [page, viewport]);
+  }, [page, layout]);
+
+  function changeScale(scale) {
+    if (scale === zoom.scale) return;
+    setSelectedMarker(null);
+    setZoom({ scale, anchor: timelineCenter(layout, scroller.current.scrollLeft), filter });
+  }
 
   const marker = layout.markers.find((item) => item.id === selectedMarker);
   return <section className="detail project-timeline" aria-label="Project timeline">
     <div className="timeline-controls">
+      <div className="timeline-zoom" role="group" aria-label="Timeline zoom">
+        {ZOOM_LEVELS.map((scale) => <button key={scale} type="button" className="button outlined"
+          aria-pressed={zoom.scale === scale} onClick={() => changeScale(scale)}>
+          {scale}
+        </button>)}
+      </div>
+      <TimelineKey />
       <TypePicker selected={selected} setSelected={setSelected} />
       <label>From<input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
       <label>Through<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
@@ -171,11 +210,14 @@ export function ProjectTimeline({ projectKey, token, navigate, onUnauthorized })
       {invalidDates ? 'Start date must not be after end date.' : page.error}
     </p>}
     <div ref={scroller} className="timeline-scroll" tabIndex={0} aria-label="Scrollable timeline"
-      onScroll={maybeLoadOlder}>
+      onScroll={(event) => {
+        scrollPosition.current = event.currentTarget.scrollLeft;
+        maybeLoadOlder();
+      }}>
       <div className="timeline-canvas" style={{ width: layout.width, height: Math.max(102, 54 + layout.lanes * 38) }}>
         {layout.ticks.map(({ time, left }) => <div key={time} className="timeline-tick" style={{ left }}>
           <time dateTime={new Date(time).toISOString().slice(0, 10)} title={new Date(time).toISOString().slice(0, 10)}>
-            {tickFormat.format(new Date(time))}
+            {(zoom.scale === 'month' ? monthFormat : tickFormat).format(new Date(time))}
           </time>
         </div>)}
         {layout.markers.map((item) => {

@@ -1,21 +1,48 @@
 const DAY = 86400000;
-const BUCKET = DAY / 4;
-const DAY_WIDTH = 98;
 const EDGE = 44;
-const dayStart = (timestamp) => Math.floor(timestamp / DAY) * DAY;
+const SCALES = {
+  day: { days: 1, visible: 8, bucket: DAY / 4 },
+  week: { days: 7, visible: 6, bucket: DAY },
+  month: { days: 30, visible: 5, bucket: DAY * 7 },
+};
 
-export function layoutTimeline(entries, viewport) {
+function unitStart(timestamp, scale) {
+  const date = new Date(timestamp);
+  const day = Math.floor(timestamp / DAY) * DAY;
+  if (scale === 'week') return day - ((date.getUTCDay() + 6) % 7) * DAY;
+  if (scale === 'month') {
+    date.setUTCDate(1);
+    date.setUTCHours(0, 0, 0, 0);
+    return date.getTime();
+  }
+  return day;
+}
+
+function advanceUnit(timestamp, scale, count) {
+  if (scale !== 'month') return timestamp + DAY * SCALES[scale].days * count;
+  const date = new Date(timestamp);
+  date.setUTCMonth(date.getUTCMonth() + count);
+  return date.getTime();
+}
+
+export function layoutTimeline(entries, viewport, scale = 'day', anchor = null) {
+  const { days, visible, bucket } = SCALES[scale];
+  const pixelsPerMs = Math.max(90, (viewport - EDGE * 2) / visible) / (days * DAY);
   const times = entries.map((entry) => Date.parse(entry.timestamp));
-  const start = dayStart(times.reduce((min, time) => Math.min(min, time), Infinity));
-  const end = times.reduce((max, time) => Math.max(max, time), -Infinity);
-  const span = Number.isFinite(start) ? (end - start) / DAY * DAY_WIDTH : 0;
+  const earliest = times.reduce((min, time) => Math.min(min, time), Infinity);
+  const latest = times.reduce((max, time) => Math.max(max, time), -Infinity);
+  const first = unitStart(earliest, scale);
+  const halfWindow = viewport / 2 / pixelsPerMs;
+  const start = anchor === null ? first : Math.min(first, anchor - halfWindow);
+  const end = anchor === null ? latest : Math.max(latest, anchor + halfWindow);
+  const span = Number.isFinite(start) ? (end - start) * pixelsPerMs : 0;
   const inset = Math.max(EDGE, viewport - span - EDGE);
-  const width = Math.max(viewport, span + EDGE * 2);
-  const x = (timestamp) => inset + (timestamp - start) / DAY * DAY_WIDTH;
+  const width = Math.ceil(Math.max(viewport, span + EDGE * 2));
+  const x = (timestamp) => inset + (timestamp - start) * pixelsPerMs;
   const groups = new Map();
   entries.forEach((entry, index) => {
     const time = times[index];
-    const id = `${Math.floor(time / BUCKET)}:${entry.kind}`;
+    const id = `${Math.floor(time / bucket)}:${entry.kind}`;
     if (!groups.has(id)) groups.set(id, { id, kind: entry.kind, time, entries: [] });
     const group = groups.get(id);
     group.time = Math.min(group.time, time);
@@ -24,18 +51,27 @@ export function layoutTimeline(entries, viewport) {
   const lanes = [];
   const markers = [...groups.values()].sort((a, b) => a.time - b.time).map((marker) => {
     const left = x(marker.time);
-    const available = lanes.findIndex((far) => left - far >= 43);
+    const available = lanes.findIndex((far) => left - far >= 50);
     const lane = available < 0 ? lanes.length : available;
     lanes[lane] = left;
     return { ...marker, left, lane };
   });
   const ticks = [];
-  const tickDays = Math.max(1, Math.ceil((end - start) / DAY / 150));
-  for (let time = start; time <= end; time += DAY * tickDays) ticks.push({ time, left: x(time) });
-  return { markers, ticks, lanes: lanes.length, width, start, inset };
+  const tickStart = unitStart(start, scale);
+  const tickStride = Math.max(1, Math.ceil((end - tickStart) / (DAY * days) / 150));
+  for (let time = tickStart; time <= end; time = advanceUnit(time, scale, tickStride)) {
+    if (x(time) >= 0 && x(time) <= width - EDGE) ticks.push({ time, left: x(time) });
+  }
+  return { markers, ticks, lanes: lanes.length, width, start, inset, pixelsPerMs, viewport };
 }
 
-export function preservedScrollLeft(previous, next, scrollLeft) {
-  if (!previous || !Number.isFinite(previous.start) || !Number.isFinite(next.start)) return next.width;
-  return scrollLeft + (previous.start - next.start) / DAY * DAY_WIDTH + next.inset - previous.inset;
+export function timelineCenter(layout, scrollLeft) {
+  if (!Number.isFinite(layout.start)) return null;
+  return layout.start + (scrollLeft + layout.viewport / 2 - layout.inset) / layout.pixelsPerMs;
+}
+
+export function preservedScrollLeft(previous, next, scrollLeft, anchor = null) {
+  const time = anchor ?? (previous && timelineCenter(previous, scrollLeft));
+  if (time == null || !Number.isFinite(next.start)) return next.width;
+  return next.inset + (time - next.start) * next.pixelsPerMs - next.viewport / 2;
 }

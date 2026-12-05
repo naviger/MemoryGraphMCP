@@ -659,6 +659,9 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .project-timeline { min-width: 0; }
 .timeline-controls { display: flex; align-items: end; gap: .6rem; flex-wrap: wrap; }
 .timeline-controls > label { display: grid; gap: .25rem; font-size: .85rem; }
+.timeline-zoom { display: flex; gap: .2rem; }
+.timeline-zoom button { text-transform: capitalize; }
+.timeline-zoom button[aria-pressed="true"] { background: var(--text); color: var(--surface, white); }
 .timeline-type-picker { position: relative; z-index: 2; }
 .timeline-type-picker summary { cursor: pointer; }
 .timeline-type-options {
@@ -672,7 +675,14 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .timeline-type-options label { display: flex; align-items: center; gap: .4rem; min-height: 1.65rem; }
 .timeline-type-options fieldset > label { padding-inline-start: 1rem; }
 .timeline-type-options svg { color: var(--timeline-color); }
-.timeline-scroll { overflow-x: auto; overflow-y: hidden; min-width: 0; margin-top: .8rem; overscroll-behavior-inline: contain; }
+.timeline-key ul { list-style: none; padding: 0; margin: .25rem 0 .55rem; }
+.timeline-key li { display: flex; align-items: center; gap: .4rem; margin-block: .2rem; }
+.timeline-key-icon {
+  display: inline-grid; place-items: center; width: 1.4rem; height: 1.4rem;
+  border-radius: 50%; background: var(--timeline-color);
+}
+.timeline-key-icon svg { color: white; }
+.timeline-scroll { overflow-anchor: none; overflow-x: auto; overflow-y: hidden; min-width: 0; margin-top: .8rem; overscroll-behavior-inline: contain; }
 .timeline-canvas { position: relative; isolation: isolate; }
 .timeline-canvas::before { content: ""; position: absolute; inset: 32px 0 auto; border-top: 2px solid var(--line); }
 .timeline-tick { position: absolute; inset-block: 2px 0; border-inline-start: 1px solid var(--line); pointer-events: none; }
@@ -684,7 +694,8 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 }
 .timeline-point[aria-pressed="true"], .timeline-point:focus-visible { outline: 2px solid var(--timeline-color); outline-offset: 3px; }
 .timeline-point span {
-  position: absolute; inset-inline-start: 73%; inset-block-start: -5px; min-width: 1.1rem;
+  position: absolute; inset-inline-start: 73%; inset-block-start: -5px; min-inline-size: 1.1rem; inline-size: max-content;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
   border-radius: 1rem; padding: .06rem .2rem;
   font-size: .65rem; font-weight: 700; line-height: 1rem;
   background: var(--timeline-color); color: white; border: 1px solid var(--surface, white);
