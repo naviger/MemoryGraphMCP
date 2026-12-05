@@ -46,7 +46,7 @@ from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup
-from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery, TimelineEntry
+from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery
 from app.domain.project_guidance import (
     GuidanceDraft,
     GuidanceScope,
@@ -63,6 +63,8 @@ from app.domain.test_runs import (
     TestRun,
     TestRunDetail,
     TestRunHistory,
+    TestRunSummary,
+    ci_run_health,
     TestValidationLink,
 )
 
@@ -1460,14 +1462,57 @@ class ArangoArchitectureRepository:
     def project_timeline(
         self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
     ) -> ProjectTimeline:
-        rows = list(self._database().aql.execute(
+        result, = self._database().aql.execute(
             """
+            LET latest_test = FIRST(
+              FOR event IN @@events
+                FILTER @include_health AND event.project_key == @project
+                FILTER event.event_type == "test.run.finished"
+                LET day = LEFT(DATE_ISO8601(event.payload.finished_at), 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                SORT event.occurred_at_us DESC, event._key DESC
+                LIMIT 1
+                RETURN event.payload
+            )
             LET graph_items = (
               FOR node IN @@nodes
+                FILTER !@health_only
                 FILTER node._key IN @allowed
                 FILTER node.metadata.capture_project == null OR node.metadata.capture_project == @project
                 FILTER node.metadata.workspace_project == null OR node.metadata.workspace_project == @project
                 LET observation_kind = node.source IN ["commit", "pull_request", "index"] ? node.source : "observation"
+                LET architecture_kind = node.entity_type == "ADR" AND node.memory_key IN @dated_records
+                  ? null : @architecture[node.entity_type]
+                LET revision = node.source == "commit" ? node.metadata.event_id : null
+                FILTER !@related_only OR node._key IN @related_keys OR revision IN @related_revisions
+                FILTER architecture_kind == null OR LENGTH(@kinds) == 0 OR architecture_kind IN @kinds
+                LET repository_indexed_at = architecture_kind != null AND node.index_state == "current"
+                  ? (node.entity_type == "Repository" ? node.last_indexed_at
+                     : node.repository_key IN @allowed ? DOCUMENT(@nodes_name, node.repository_key).last_indexed_at
+                     : null) : null
+                LET indexed_at = repository_indexed_at != null ? repository_indexed_at
+                  : architecture_kind != null AND node.index_state == "current" ? MAX(
+                    FOR edge IN @@edges
+                      FILTER edge._from == node._id OR edge._to == node._id
+                      FILTER edge.source == @static AND IS_STRING(edge.updated_at)
+                      LET other = edge._from == node._id ? edge.target_key : edge.source_key
+                      FILTER other IN @allowed
+                      RETURN edge.updated_at
+                  ) : null
+                LET ownership = architecture_kind != null AND indexed_at == null AND node.created_at == null
+                  ? FIRST(
+                    FOR edge IN @@edges
+                      FILTER edge._from == node._id OR edge._to == node._id
+                      FILTER IS_STRING(edge.created_at)
+                      LET other = edge._from == node._id ? edge._to : edge._from
+                      LET from_project = other == @project_id
+                      LET owner = from_project ? null : DOCUMENT(other)
+                      FILTER from_project OR (edge._to == node._id AND edge.relationship_type == "defines"
+                        AND owner.entity_type == "Repository" AND owner._key IN @allowed)
+                      SORT DATE_TIMESTAMP(edge.created_at)
+                      LIMIT 1
+                      RETURN {date:edge.created_at, from_project}
+                  ) : null
                 LET milestones = (
                   node.entity_type == "Task" ? [
                     {kind:"task", action:"Created", time:node.created_at, basis:"recorded"},
@@ -1480,19 +1525,26 @@ class ArangoArchitectureRepository:
                   node.entity_type IN ["Constraint", "Goal", "Risk"] ? [
                     {kind:LOWER(node.entity_type), action:"Recorded", time:node.created_at, basis:"recorded"},
                     {kind:LOWER(node.entity_type), action:"Updated", time:node.updated_at != node.created_at ? node.updated_at : null, basis:"recorded"}
-                  ] : []
+                  ] : architecture_kind != null ? [{
+                    kind:architecture_kind, action:indexed_at != null ? "Indexed"
+                      : node.created_at != null ? "Recorded"
+                      : ownership.from_project ? "Linked to project" : "Linked to repository",
+                    time:NOT_NULL(indexed_at, node.created_at, ownership.date), basis:"recorded"
+                  }] : []
                 )
                 FOR item IN milestones
                   FILTER item.time != null AND (LENGTH(@kinds) == 0 OR item.kind IN @kinds)
                   RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
                           action:item.action, timestamp:item.time, basis:item.basis,
-                          source:node.source, destination:"entities", key:node._key}
+                          source:node.source, destination:"entities", key:node._key,
+                          revision_match:revision IN @related_revisions}
             )
             LET deliveries = (
               FOR node IN @@nodes
                 FILTER LENGTH(@kinds) == 0 OR "deployment" IN @kinds
                 FILTER node._key IN @allowed AND node.entity_type == "Observation"
                 FILTER node.metadata.workspace_project == @project
+                FILTER !@related_only OR node._key IN @related_keys
                 FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
                   FILTER commit.delivery == "deployed" AND commit.delivery_url != null
                   RETURN {id:CONCAT(node._key, ":deployment:", commit.repository_key, ":", commit.sha),
@@ -1505,7 +1557,8 @@ class ArangoArchitectureRepository:
                 LET item = (
                   event.event_type == "test.run.finished" ? {
                     kind:"test_run", title:CONCAT("CI run ", event.payload.run_id), action:event.payload.status,
-                    time:event.payload.finished_at, basis:"occurred", destination:"Testing", source:event.payload.source
+                    time:event.payload.finished_at, basis:"occurred", destination:"Testing", source:event.source,
+                    run_id:event.payload.run_id, revision:CONCAT(event.payload.repository_key, ":", event.payload.commit)
                   } :
                   event.event_type == "project.guidance.published" ? {
                     kind:"guidance", title:CONCAT("Project guidance v", event.version), action:"Published",
@@ -1524,12 +1577,18 @@ class ArangoArchitectureRepository:
                   } : null
                 )
                 FILTER item != null AND item.title != null AND item.time != null
+                FILTER !@related_only OR item.key IN @related_keys OR item.run_id IN @related_runs
+                  OR item.revision IN @related_revisions
                 FILTER LENGTH(@kinds) == 0 OR item.kind IN @kinds
                 RETURN {id:event._key, kind:item.kind, title:item.title, action:item.action,
                         timestamp:item.time, basis:item.basis, source:item.source,
-                        destination:item.destination, key:item.key}
+                        destination:item.destination, key:item.key, run_id:item.run_id,
+                        revision_match:item.revision IN @related_revisions}
             )
-            FOR item IN UNION(graph_items, deliveries, journal_items, @documents)
+            LET rows = (
+              FOR item IN UNION(graph_items, deliveries, journal_items, @documents)
+                FILTER !@health_only
+                FILTER !@related_only OR item.destination != "records" OR item.key IN @related_keys
                 LET millis = DATE_TIMESTAMP(item.timestamp)
                 FILTER millis != null
                 LET timestamp = DATE_ISO8601(millis)
@@ -1538,17 +1597,29 @@ class ArangoArchitectureRepository:
                 SORT millis DESC, item.id ASC
                 LIMIT @offset, @fetch
                 RETURN MERGE(item, {timestamp})
+            )
+            RETURN {rows, latest_test}
             """,
             bind_vars={
                 "@nodes": self._entities, "@events": self._events, "nodes_name": self._entities,
+                "@edges": self._edges, "project_id": f"{self._entities}/{project}",
                 "project": project, "allowed": allowed, "kinds": query.selected_kinds,
                 "start": query.start.isoformat() if query.start else None,
                 "end": query.end.isoformat() if query.end else None,
-                "offset": query.offset, "fetch": query.limit + 1, "documents": document_entries,
+                "offset": query.offset, "fetch": query.limit + 1,
+                "architecture": ARCHITECTURE_KINDS, "static": _STATIC_SOURCE,
+                "dated_records": list({entry["key"] for entry in document_entries}),
+                "related_only": query.related_only,
+                "related_keys": query.related_keys, "related_runs": query.related_runs,
+                "related_revisions": query.related_revisions,
+                "include_health": query.offset == 0 and not query.related_only, "health_only": query.health_only, "documents": document_entries,
             },
-        ))
+        )
+        rows = result["rows"]
+        latest = TestRunSummary.model_validate(result["latest_test"]) if result["latest_test"] else None
         return ProjectTimeline(
-            entries=[TimelineEntry.model_validate(row) for row in rows[:query.limit]],
+            entries=rows[:query.limit],
+            test_result=latest, test_health=ci_run_health(latest),
             next_offset=query.offset + query.limit if len(rows) > query.limit else None,
         )
 

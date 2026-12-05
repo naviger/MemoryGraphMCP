@@ -48,3 +48,17 @@ def test_multi_type_query_preserves_single_type_compatibility():
     assert ProjectTimelineQuery(kind="task").selected_kinds == ["task"]
     assert ProjectTimelineQuery(kind="task", kinds=["adr", "task"]).selected_kinds == ["adr", "task"]
     assert ProjectTimelineQuery().selected_kinds == []
+
+
+def test_related_timeline_query_accepts_project_objects_and_exact_revisions():
+    query = ProjectTimelineQuery(
+        kinds=["source_file", "repository", "test_suite"],
+        related_keys=["test-suite"],
+        related_revisions=["sextant:" + "a" * 40],
+        related_runs=["123:2"],
+    )
+    assert query.related_only
+    assert query.selected_kinds == ["source_file", "repository", "test_suite"]
+    assert ProjectTimelineQuery(health_only=True).related_only is False
+    with pytest.raises(ValidationError):
+        ProjectTimelineQuery(related_revisions=["a" * 40])

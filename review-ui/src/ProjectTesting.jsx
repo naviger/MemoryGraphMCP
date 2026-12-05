@@ -435,8 +435,11 @@ function RecurringFailures({ endpoint, token, active, onUnauthorized, onSelect, 
   </section>;
 }
 
-export function ProjectTesting({ projectKey, token, navigate, onUnauthorized, active }) {
+export function ProjectTesting({ projectKey, token, navigate, onUnauthorized, active, requestedRun }) {
   const [selectedRun, setSelectedRun] = useState(null);
+  useEffect(() => {
+    if (active) setSelectedRun(requestedRun);
+  }, [active, requestedRun]);
   const endpoint = `/projects/${encodeURIComponent(projectKey)}/testing`;
 
   return <>

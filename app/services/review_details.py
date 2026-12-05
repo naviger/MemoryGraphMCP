@@ -41,7 +41,7 @@ from app.domain.test_runs import (
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
 from app.repositories.project_workspace import ProjectWorkspaceRepository
-from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
+from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery
 
 _LINK_TYPES: list[EntityType] = ["ADR", "Service", "SourceFile", "TestSuite"]
 
@@ -242,7 +242,7 @@ class ReviewDetailService:
             return None
         scope = self.architecture.project_scope(key, include_details=False)
         entries = []
-        if not query.selected_kinds or "adr" in query.selected_kinds:
+        if not query.health_only and (not query.selected_kinds or "adr" in query.selected_kinds):
             linked = sorted({node.memory_key for node in scope.entities if node.memory_key})
             for doc in self.memory.project_documents(key, scope.repository_names, linked, "", None):
                 if doc.kind != "adr":
@@ -377,20 +377,20 @@ class ReviewDetailService:
             if hit.document.key and hit.document.key != key and hit.score > 0
         ])
 
-    async def get_record(self, key: str) -> ReviewEntityDetail | None:
-        return await anyio.to_thread.run_sync(self._get_record, key)
+    async def get_record(self, key: str, direct_links: bool = False) -> ReviewEntityDetail | None:
+        return await anyio.to_thread.run_sync(self._get_record, key, direct_links)
 
-    async def get_entity(self, key: str) -> ReviewEntityDetail | None:
-        return await anyio.to_thread.run_sync(self._get_entity, key)
+    async def get_entity(self, key: str, direct_links: bool = False) -> ReviewEntityDetail | None:
+        return await anyio.to_thread.run_sync(self._get_entity, key, direct_links)
 
-    def _get_record(self, key: str) -> ReviewEntityDetail | None:
+    def _get_record(self, key: str, direct_links: bool = False) -> ReviewEntityDetail | None:
         document = self.memory.read_document(key)
         if document is None:
             return None
         nodes = self.architecture.find_memory_entities(key) if self.architecture else []
-        return self._detail(document, nodes)
+        return self._detail(document, nodes, direct_links=direct_links)
 
-    def _get_entity(self, key: str) -> ReviewEntityDetail | None:
+    def _get_entity(self, key: str, direct_links: bool = False) -> ReviewEntityDetail | None:
         if self.architecture is None:
             return None
         entity = self.architecture.read_entity(key)
@@ -401,7 +401,7 @@ class ReviewDetailService:
             if isinstance(entity, (ArchitectureADR, DomainConcept)) and entity.memory_key
             else None
         )
-        detail = self._detail(document, [entity])
+        detail = self._detail(document, [entity], direct_links=direct_links)
         if isinstance(entity, Task) and self.workspace:
             detail.task_completion = self.workspace.task_completion_evidence(entity)
         return detail
@@ -410,6 +410,7 @@ class ReviewDetailService:
         self,
         document: MemoryDocument | None,
         nodes: list[ArchitectureEntity],
+        *, direct_links: bool = False,
     ) -> ReviewEntityDetail:
         projected = ReviewRecord.model_validate(document.model_dump()) if document else None
         links: dict[tuple[str, str], ReviewEntityLink] = {}
@@ -423,9 +424,10 @@ class ReviewDetailService:
                 for path in self.architecture.trace(
                     ArchitectureTrace(
                         key=node.key,
-                        depth=4,
+                        depth=1 if direct_links else 4,
                         limit=100,
-                        entity_types=_LINK_TYPES,
+                        entity_types=[*ARCHITECTURE_KINDS, "Observation", "Task", "Constraint"]
+                        if direct_links else _LINK_TYPES,
                     )
                 ):
                     entity = path.entity

@@ -285,7 +285,7 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
       ...[['Effectiveness', 'effectiveness'], ['Costs', 'costs'], ['Knowledge health', 'knowledge']].map(([name, section]) =>
         [name, tab === name && <EffectivenessPage key={section} projectKey={project.key} projects={[project]}
           token={token} onUnauthorized={onUnauthorized} embedded section={section} />]),
-      ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} token={token}
+      ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} entities={project.entities} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} />],
       ['Overview', tab === 'Overview' && <>
         <ProjectWorkspace projectKey={project.key} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
@@ -308,7 +308,8 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
         <InventoryGroup title="Cross-project dependencies" items={project.dependencies} renderItem={renderEntity} />
       </>],
       ['Testing', <ProjectTesting projectKey={project.key} token={token} navigate={navigate}
-        onUnauthorized={onUnauthorized} active={tab === 'Testing'} />],
+        onUnauthorized={onUnauthorized} active={tab === 'Testing'}
+        requestedRun={new URLSearchParams(window.location.search).get('run')} />],
       ['Source Control', <ProjectChanges projectKey={project.key} token={token}
         onUnauthorized={onUnauthorized} active={tab === 'Source Control'} />],
       ['Memory documents', <InventoryGroup title="Memory documents" items={project.documents} open renderItem={(doc) => (
@@ -353,6 +354,7 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
     setTab(name);
     const url = new URL(window.location.href);
     url.searchParams.set('tab', name);
+    url.searchParams.delete('run');
     window.history.replaceState(window.history.state, '', url);
   }
 

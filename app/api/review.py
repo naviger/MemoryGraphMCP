@@ -868,16 +868,16 @@ def build_review_router(
         return result
 
     @router.get("/records/{key}")
-    async def get_record(key: MemoryKey, response: Response) -> ReviewEntityDetail:
-        result = await details.get_record(key)
+    async def get_record(key: MemoryKey, response: Response, direct_links: bool = False) -> ReviewEntityDetail:
+        result = await details.get_record(key, direct_links=True) if direct_links else await details.get_record(key)
         if result is None:
             raise HTTPException(status_code=404, detail="Memory record not found")
         response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/entities/{key}")
-    async def get_entity(key: MemoryKey, response: Response) -> ReviewEntityDetail:
-        result = await details.get_entity(key)
+    async def get_entity(key: MemoryKey, response: Response, direct_links: bool = False) -> ReviewEntityDetail:
+        result = await details.get_entity(key, direct_links=True) if direct_links else await details.get_entity(key)
         if result is None:
             raise HTTPException(status_code=404, detail="Architecture entity not found")
         response.headers["Cache-Control"] = "no-store"

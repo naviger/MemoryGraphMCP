@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -135,7 +137,7 @@ def project_ci_health(run: TestRun | None, head_commit: str | None) -> ProjectCI
     )
 
 
-def ci_run_health(run: TestRun | None) -> Literal["red", "yellow", "green", "unknown"]:
+def ci_run_health(run: TestRun | TestRunSummary | None) -> Literal["red", "yellow", "green", "unknown"]:
     if run is None:
         return "unknown"
     if run.status == "failed" or run.build_status == "failed" or run.failed:
