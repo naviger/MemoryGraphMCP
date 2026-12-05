@@ -13,6 +13,8 @@ from app.domain.effectiveness import (
     EffectivenessQuery,
     EffectivenessReport,
     Estimate,
+    EvaluationScores,
+    MemoryQuality,
     OutcomeReceipt,
     Rate,
 )
@@ -36,6 +38,51 @@ class EffectivenessMemory(MemoryRepository, Protocol):
 def rate(numerator: int, denominator: int) -> Rate:
     return Rate(numerator=numerator, denominator=denominator,
                 percent=round(100 * numerator / denominator, 1) if denominator else None)
+
+
+def memory_quality(reports: list[DevelopmentOutcome]) -> MemoryQuality:
+    groups = {}
+    for report in reports:
+        item = report.memory_evaluation
+        if item:
+            group = (report.project_key, report.repository_key, item.pair_id)
+            groups.setdefault(group, []).append(item)
+
+    matched = []
+    unmatched = 0
+    for trials in groups.values():
+        conditions = {item.condition: item for item in trials}
+        if len(trials) != 2 or len(conditions) != 2:
+            unmatched += len(trials)
+            continue
+        baseline, assisted = conditions["repository"], conditions["memorygraph"]
+        controls = ("model", "setup", "base_commit", "expected_decision", "expected_revision")
+        if any(getattr(baseline, field) != getattr(assisted, field) for field in controls):
+            unmatched += len(trials)
+            continue
+        matched.append((baseline, assisted))
+
+    measured_corrections = [
+        (left.corrections, right.corrections) for left, right in matched
+        if left.completed and right.completed and left.corrections is not None and right.corrections is not None
+    ]
+
+    def scores(index: int) -> EvaluationScores:
+        items = [pair[index] for pair in matched]
+        return EvaluationScores(
+            decision_accuracy=rate(sum(i.found_decision == i.expected_decision for i in items), len(items)),
+            revision_accuracy=rate(sum(i.cited_revision == i.expected_revision for i in items), len(items)),
+            completed=rate(sum(i.completed for i in items), len(items)),
+            average_corrections=round(mean(pair[index] for pair in measured_corrections), 2)
+            if measured_corrections else None,
+        )
+
+    return MemoryQuality(
+        matched_pairs=len(matched), unmatched_trials=unmatched, correction_pairs=len(measured_corrections),
+        repository=scores(0), memorygraph=scores(1),
+        corrections_per_task_saved=round(mean(left - right for left, right in measured_corrections), 2)
+        if measured_corrections else None,
+    )
 
 
 def economics(events: list[dict], reports: list[DevelopmentOutcome], price: float | None) -> dict[str, Estimate]:
@@ -189,8 +236,9 @@ class EffectivenessService:
             project.key, query.repository_key, query.start.isoformat() if query.start else None,
             query.end.isoformat() if query.end else None,
         )
-        reports = [DevelopmentOutcome.model_validate(row["outcome"]) for row in events
-                   if row["event_type"] == "development.outcome"]
+        evaluations = [DevelopmentOutcome.model_validate(row["outcome"]) for row in events
+                       if row["event_type"] == "development.outcome"]
+        reports = [report for report in evaluations if not report.memory_evaluation]
         change_counts = Counter(report.actor for report in reports)
         checked, retry_data = _agent_check_outcomes(reports, events)
         task_results = {}
@@ -271,6 +319,7 @@ class EffectivenessService:
                 "validation_score": rate(current, len(scheduled)),
             },
             economics=economics(events, reports, query.input_price_per_million),
+            memory_quality=memory_quality(evaluations),
             delivery_trend=delivery_trend(reports, task_results),
             methodology={
                 "inventory": "Current graph snapshot. Repository scope includes indexed entities and directly linked evidence. Historical selectors apply to dated activity.",
@@ -278,6 +327,7 @@ class EffectivenessService:
                 "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test.",
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
                 "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",
+                "memory_quality": "Reviewer-scored pairs require the same repository, case ID, model, setup, base revision, and expected evidence. Decision and revision rates count a missing citation as incorrect. Corrections are compared only when both runs completed and both counts are recorded. Evaluation trials are excluded from delivery totals.",
                 "economics": "Token confidence has a 0.5 ceiling for model-independent estimates and is scaled by baseline coverage. Effort confidence comes from cited writer estimates. Missing evidence produces a blank metric.",
             },
         )

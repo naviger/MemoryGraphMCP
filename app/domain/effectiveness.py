@@ -3,6 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
+from app.domain.architecture import GitCommit
 from app.domain.models import MemoryKey
 
 Evidence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -15,6 +16,24 @@ class HoursEvidence(BaseModel):
     hours: float = Field(gt=0, le=1000)
     confidence: float = Field(ge=0, le=1)
     evidence: Evidence
+
+
+class MemoryEvaluation(BaseModel):
+    """Reviewer-scored run on one side of a controlled comparison."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pair_id: Evidence
+    condition: Literal["repository", "memorygraph"]
+    model: Evidence
+    setup: Evidence
+    base_commit: GitCommit
+    expected_decision: Evidence
+    found_decision: Evidence | None
+    expected_revision: GitCommit
+    cited_revision: GitCommit | None
+    completed: bool
+    corrections: int | None = Field(default=None, ge=0, le=1000)
 
 
 class DevelopmentOutcome(BaseModel):
@@ -33,9 +52,12 @@ class DevelopmentOutcome(BaseModel):
     task_started_at: AwareDatetime | None = None
     violated_constraints: list[MemoryKey] = Field(default_factory=list, max_length=50)
     avoided_effort: list[HoursEvidence] = Field(default_factory=list, max_length=3)
+    memory_evaluation: MemoryEvaluation | None = None
 
     @model_validator(mode="after")
     def validate_evidence(self):
+        if self.memory_evaluation and self.actor != "agent":
+            raise ValueError("Memory evaluation trials must measure an agent run")
         if self.occurred_at > datetime.now(UTC):
             raise ValueError("Outcome time cannot be in the future")
         if bool(self.task_outcome) != bool(self.task_key):
@@ -95,6 +117,22 @@ class DeliveryWeek(BaseModel):
     tasks_completed: int = 0
 
 
+class EvaluationScores(BaseModel):
+    decision_accuracy: Rate
+    revision_accuracy: Rate
+    completed: Rate
+    average_corrections: float | None
+
+
+class MemoryQuality(BaseModel):
+    matched_pairs: int
+    unmatched_trials: int
+    correction_pairs: int
+    repository: EvaluationScores
+    memorygraph: EvaluationScores
+    corrections_per_task_saved: float | None
+
+
 class EffectivenessReport(BaseModel):
     project_key: MemoryKey
     project_name: str
@@ -110,4 +148,5 @@ class EffectivenessReport(BaseModel):
     health: dict[str, Rate]
     economics: dict[str, Estimate]
     methodology: dict[str, str]
+    memory_quality: MemoryQuality | None = None
     delivery_trend: list[DeliveryWeek] = Field(default_factory=list)

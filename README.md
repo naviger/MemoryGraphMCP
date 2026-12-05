@@ -738,6 +738,23 @@ The journal stores metrics, not query text, retrieved text, or model output.
 
 ### Engineering effectiveness
 
+For a controlled quality comparison, report two reviewer-scored
+`memory_evaluation` outcomes with `report_development_outcome` (or the
+Effectiveness outcome API). Use a unique change ID for each arm and the same
+pair ID, model, setup label, pinned base SHA, applicable decision, and expected
+citation SHA. Use fresh sessions and the same task and checks. The only
+planned difference should be access to MemoryGraphMCP. Cite the reviewed answer
+or patch in the outcome evidence. Record the decision and revision actually
+found, whether the task passed its acceptance checks, and the number of
+corrective rounds after the first attempt. Use null for an absent decision or
+revision, and omit corrections when their count is unknown.
+
+The Effectiveness page compares matched pairs and reports corrections only
+where both trials completed and both counts are known. It shows retrieval token
+estimates separately. Evaluation runs do not count as shipped changes or
+production task outcomes. See [the paired pilot](docs/pilot/README.md).
+
+
 Open **Effectiveness** in the sidebar. Compare projects, linked source
 repositories, or inclusive UTC date ranges side by side. Inventory and health
 are current snapshots. Regenerating a historical activity report uses today's

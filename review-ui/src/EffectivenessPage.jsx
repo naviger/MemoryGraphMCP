@@ -99,6 +99,45 @@ const ECONOMICS = [
   ]),
 ];
 
+function MemoryQuality({ report }) {
+  const quality = report.memory_quality;
+  const tokens = report.economics.token_savings;
+  const reduction = report.economics.context_reduction_percent;
+  const rows = [
+    ['Applicable decision found', 'decision_accuracy'],
+    ['Correct revision cited', 'revision_accuracy'],
+    ['Task completed', 'completed'],
+  ];
+  return <section className="detail table-scroll effectiveness-metrics">
+    <h2>Does memory improve the work?</h2>
+    {quality?.matched_pairs > 0 ? <>
+      <table className="confidence-history">
+        <thead><tr><th scope="col">Outcome</th><th scope="col">Repository only</th><th scope="col">Memory-assisted</th></tr></thead>
+        <tbody>{rows.map(([label, key]) => <tr key={key}>
+          <th scope="row">{label}</th>
+          <td><HealthScore score={quality.repository[key]} /></td>
+          <td><HealthScore score={quality.memorygraph[key]} /></td>
+        </tr>)}
+        <tr><th scope="row">Average corrections per completed task</th>
+          <td>{amount(quality.repository.average_corrections)}</td>
+          <td>{amount(quality.memorygraph.average_corrections)}</td></tr>
+        </tbody>
+      </table>
+      <p>{quality.matched_pairs} matched task comparisons.
+        {' '}{quality.correction_pairs > 0
+          ? `Memory-assisted runs needed ${amount(Math.abs(quality.corrections_per_task_saved))}
+            ${quality.corrections_per_task_saved < 0 ? 'more' : 'fewer'} corrections per task across ${quality.correction_pairs} pairs.`
+          : 'No completed pair has correction counts for both runs.'}
+      </p>
+    </> : <p>No matched task comparisons recorded.</p>}
+    {quality?.unmatched_trials > 0 && <p>{quality.unmatched_trials} trial records excluded because their pair was missing, duplicated, or did not match the controls.</p>}
+    <h3>Retrieval efficiency</h3>
+    {tokens.value == null ? <p>No comparable token measurements.</p> :
+      <p>{amount(Math.abs(tokens.value))} {tokens.value < 0 ? 'extra tokens used' : 'tokens saved'} across {tokens.samples} comparable retrievals
+        {reduction.value != null && ` · ${amount(reduction.value, '%')} net context reduction`}.</p>}
+  </section>;
+}
+
 function MetricsTable({ title, reports, rows, render }) {
   return <section className="detail table-scroll effectiveness-metrics">
     <h2>{title}</h2>
@@ -187,6 +226,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
         ['Agent first-pass success', count(report.delivery.first_pass_percent, '%')],
         ['Traceability', count(report.health.traceability_score.percent, '%')],
       ]} insights={insights} />
+      <MemoryQuality report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">
           <label className="metric-control">Weekly measure <select value={trendMetric} onChange={(event) => setTrendMetric(event.target.value)}>
