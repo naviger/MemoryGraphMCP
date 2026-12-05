@@ -11,7 +11,7 @@ const TYPES = {
   task: ['Tasks', ClipboardList, 'task'],
   goal: ['Goals', Target, 'goal'],
   risk: ['Risks', TriangleAlert, 'risk'],
-  adr: ['Decisions', BookOpen, 'adr'],
+  adr: ['ADRs', BookOpen, 'adr'],
   guidance: ['Guidance', Compass, 'guidance'],
   constraint: ['Constraints', Shield, 'constraint'],
   observation: ['Observations', Eye, 'observation'],

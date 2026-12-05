@@ -666,15 +666,18 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .timeline-type-picker summary { cursor: pointer; }
 .timeline-type-options {
   position: absolute; top: calc(100% + .35rem); left: 0; padding: .65rem;
-  min-width: 16rem; max-height: 55vh; overflow: auto;
+  inline-size: max-content; max-block-size: 55vh; overflow: auto;
   background: var(--surface, white); color: var(--text); border: 1px solid var(--line);
   border-radius: .65rem; box-shadow: 0 .35rem 1rem #0002;
 }
 .timeline-type-options fieldset { border: 0; margin: 0; padding: 0 0 .45rem; }
 .timeline-type-options legend { font-weight: 700; }
-.timeline-type-options label { display: flex; align-items: center; gap: .4rem; min-height: 1.65rem; }
+.timeline-type-options label {
+  display: flex; align-items: center; gap: .4rem; min-height: 1.65rem; white-space: nowrap;
+}
+.timeline-type-options input[type="checkbox"] { flex: none; width: auto; margin: 0; }
 .timeline-type-options fieldset > label { padding-inline-start: 1rem; }
-.timeline-type-options svg { color: var(--timeline-color); }
+.timeline-type-options svg { flex: none; color: var(--timeline-color); }
 .timeline-key ul { list-style: none; padding: 0; margin: .25rem 0 .55rem; }
 .timeline-key li { display: flex; align-items: center; gap: .4rem; margin-block: .2rem; }
 .timeline-key-icon {
