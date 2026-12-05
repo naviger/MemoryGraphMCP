@@ -1464,6 +1464,8 @@ class ArangoArchitectureRepository:
     ) -> ProjectTimeline:
         result, = self._database().aql.execute(
             """
+            LET repositories = (FOR node IN @@nodes FILTER @include_health AND node._key IN @allowed
+              FILTER node.entity_type == "Repository" AND node.role == "source" RETURN KEEP(node, ["_key", "name"]))
             LET latest_test = FIRST(
               FOR event IN @@events
                 FILTER @include_health AND event.project_key == @project
@@ -1476,7 +1478,7 @@ class ArangoArchitectureRepository:
             )
             LET graph_items = (
               FOR node IN @@nodes
-                FILTER !@health_only
+                FILTER !@health_only OR @include_health
                 FILTER node._key IN @allowed
                 FILTER node.metadata.capture_project == null OR node.metadata.capture_project == @project
                 FILTER node.metadata.workspace_project == null OR node.metadata.workspace_project == @project
@@ -1485,7 +1487,7 @@ class ArangoArchitectureRepository:
                   ? null : @architecture[node.entity_type]
                 LET revision = node.source == "commit" ? node.metadata.event_id : null
                 FILTER !@related_only OR node._key IN @related_keys OR revision IN @related_revisions
-                FILTER architecture_kind == null OR LENGTH(@kinds) == 0 OR architecture_kind IN @kinds
+                FILTER @include_health OR architecture_kind == null OR LENGTH(@kinds) == 0 OR architecture_kind IN @kinds
                 LET repository_indexed_at = architecture_kind != null AND node.index_state == "current"
                   ? (node.entity_type == "Repository" ? node.last_indexed_at
                      : node.repository_key IN @allowed ? DOCUMENT(@nodes_name, node.repository_key).last_indexed_at
@@ -1533,15 +1535,18 @@ class ArangoArchitectureRepository:
                   }] : []
                 )
                 FOR item IN milestones
-                  FILTER item.time != null AND (LENGTH(@kinds) == 0 OR item.kind IN @kinds)
+                  FILTER item.time != null AND (@include_health OR LENGTH(@kinds) == 0 OR item.kind IN @kinds)
                   RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
                           action:item.action, timestamp:item.time, basis:item.basis,
                           source:node.source, destination:"entities", key:node._key,
-                          revision_match:revision IN @related_revisions}
+                          revision_match:revision IN @related_revisions,
+                          code_path:item.kind == "source_file" ? node.source_path : null,
+                          repository:item.kind == "source_file" ? node.repository : null,
+                          repository_key:item.kind == "source_file" ? node.repository_key : null}
             )
             LET deliveries = (
               FOR node IN @@nodes
-                FILTER LENGTH(@kinds) == 0 OR "deployment" IN @kinds
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR "deployment" IN @kinds
                 FILTER node._key IN @allowed AND node.entity_type == "Observation"
                 FILTER node.metadata.workspace_project == @project
                 FILTER !@related_only OR node._key IN @related_keys
@@ -1579,26 +1584,98 @@ class ArangoArchitectureRepository:
                 FILTER item != null AND item.title != null AND item.time != null
                 FILTER !@related_only OR item.key IN @related_keys OR item.run_id IN @related_runs
                   OR item.revision IN @related_revisions
-                FILTER LENGTH(@kinds) == 0 OR item.kind IN @kinds
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR item.kind IN @kinds
                 RETURN {id:event._key, kind:item.kind, title:item.title, action:item.action,
                         timestamp:item.time, basis:item.basis, source:item.source,
                         destination:item.destination, key:item.key, run_id:item.run_id,
                         revision_match:item.revision IN @related_revisions}
             )
-            LET rows = (
-              FOR item IN UNION(graph_items, deliveries, journal_items, @documents)
-                FILTER !@health_only
+            LET check_reports = (
+              FOR node IN @@nodes
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR "test_check" IN @kinds
+                FILTER node._key IN @allowed AND node.entity_type == "Observation"
+                FILTER node.metadata.workspace_project == @project
+                FILTER !@related_only OR node._key IN @related_keys
+                LET checks = node.metadata.task_completion.checks
+                FILTER IS_ARRAY(checks) AND LENGTH(checks) > 0
+                LET time = DATE_ISO8601(node.timestamp)
+                LET day = LEFT(time, 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                SORT time DESC, node._key ASC
+                RETURN {key:node._key, timestamp:time, checks}
+            )
+            LET check_items = (
+              FOR report IN check_reports
+                FOR i IN 0..LENGTH(report.checks)-1
+                  LET check = report.checks[i]
+                  RETURN {id:CONCAT(report.key, ":check:", i), kind:"test_check", title:check.command,
+                          action:check.result, timestamp:report.timestamp, basis:"recorded",
+                          source:"Task completion report", destination:"entities", key:report.key}
+            )
+            LET items = (
+              FOR item IN UNION(graph_items, deliveries, journal_items, @documents, check_items)
                 FILTER !@related_only OR item.destination != "records" OR item.key IN @related_keys
                 LET millis = DATE_TIMESTAMP(item.timestamp)
                 FILTER millis != null
                 LET timestamp = DATE_ISO8601(millis)
                 LET day = LEFT(timestamp, 10)
                 FILTER (@start == null OR day >= @start) AND (@end == null OR day <= @end)
-                SORT millis DESC, item.id ASC
-                LIMIT @offset, @fetch
                 RETURN MERGE(item, {timestamp})
             )
-            RETURN {rows, latest_test}
+            LET totals = (
+              FOR item IN items
+                FILTER @include_health
+                COLLECT kind = item.kind WITH COUNT INTO total
+                RETURN {kind, total}
+            )
+            LET counts = ZIP(totals[*].kind, totals[*].total)
+            LET indexed_files = (
+              FOR item IN items
+                FILTER @include_health AND item.kind == "source_file" AND item.code_path != null
+                LET legacy = (FOR repo IN repositories FILTER repo.name == item.repository LIMIT 2 RETURN repo._key)
+                LET repository_key = item.repository_key IN @allowed ? item.repository_key
+                  : LENGTH(legacy) == 1 ? FIRST(legacy) : null
+                RETURN {path:item.code_path, repository:NOT_NULL(item.repository, "Source"), repository_key,
+                        timestamp:item.timestamp, action:item.action == "Indexed" ? "indexed" : "linked",
+                        key:item.key}
+            )
+            LET commit_files = (
+              FOR node IN @@nodes
+                FILTER @include_health AND node._key IN @allowed
+                FILTER node.entity_type == "Observation" AND node.source == "commit"
+                FILTER node.metadata.capture_project == @project
+                LET details = node.metadata.change_details
+                FILTER details.repository_key IN @allowed AND IS_ARRAY(details.changed_files)
+                LET repo = DOCUMENT(@nodes_name, details.repository_key)
+                LET timestamp = DATE_ISO8601(node.timestamp)
+                LET day = LEFT(timestamp, 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                FOR path IN details.changed_files
+                  RETURN {path, repository:repo.name, repository_key:repo._key, timestamp,
+                          action:NOT_NULL(details.file_changes[path], "changed"), key:node._key,
+                          revision:details.revision, branch:details.branch}
+            )
+            LET code = (
+              FOR item IN UNION(indexed_files, commit_files)
+                COLLECT repository = item.repository, repository_key = item.repository_key, path = item.path INTO events = item
+                LET ordered = (
+                  FOR event IN events
+                    SORT event.timestamp ASC, event.key ASC
+                    RETURN event
+                )
+                LET commit_date = MAX(FOR event IN ordered FILTER event.action IN ["created", "changed", "deleted"] RETURN event.timestamp)
+                SORT commit_date DESC, repository, path
+                RETURN {repository, repository_key, path, events:ordered}
+            )
+            LET rows = (
+              FOR item IN items
+                FILTER !@health_only AND (LENGTH(@kinds) == 0 OR item.kind IN @kinds)
+                SORT item.timestamp DESC, item.id ASC
+                LIMIT @offset, @fetch
+                RETURN item
+            )
+            RETURN {rows, latest_test, counts, code,
+                    check_report:@include_health ? FIRST(check_reports) : null}
             """,
             bind_vars={
                 "@nodes": self._entities, "@events": self._events, "nodes_name": self._entities,
@@ -1619,6 +1696,7 @@ class ArangoArchitectureRepository:
         latest = TestRunSummary.model_validate(result["latest_test"]) if result["latest_test"] else None
         return ProjectTimeline(
             entries=rows[:query.limit],
+            counts=result["counts"], code=result["code"], check_report=result["check_report"],
             test_result=latest, test_health=ci_run_health(latest),
             next_offset=query.offset + query.limit if len(rows) > query.limit else None,
         )

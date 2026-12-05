@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutTimeline, preservedScrollLeft, timelineCenter } from '../src/timelineLayout.js';
+import { codeLifetimes, layoutTimeline, preservedScrollLeft, timelineCenter } from '../src/timelineLayout.js';
 
 const event = (id, kind, timestamp) => ({ id, kind, timestamp });
 
@@ -52,4 +52,9 @@ test('calendar ticks follow Mondays and month starts with widths responsive to t
     ['2026-02-01', '2026-03-01', '2026-04-01']);
   const weeks = layoutTimeline(entries, 700, 'week').ticks;
   assert.ok(weeks.length > 1 && weeks.every(({ time }) => new Date(time).getUTCDay() === 1));
+});
+
+test('code paths show distinct lifetimes after deletion and recreation', () => {
+  const events = ['created', 'changed', 'deleted', 'created', 'changed'].map((action) => ({ action }));
+  assert.deepEqual(codeLifetimes(events), [[events[0], events[2]], [events[3], events[4]]]);
 });

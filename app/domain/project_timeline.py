@@ -6,6 +6,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
 from app.domain.models import MemoryKey
+from app.domain.project_workspace import VerificationCheck
 from app.domain.test_runs import TestRunID, TestRunSummary
 
 
@@ -13,7 +14,7 @@ TimelineKind = Literal[
     "task", "adr", "commit", "pull_request", "test_run", "guidance",
     "observation", "constraint", "goal", "risk", "evaluation", "index", "deployment",
     "repository", "domain_concept", "service", "module", "class", "function",
-    "source_file", "api_endpoint", "database_collection", "test_suite",
+    "source_file", "api_endpoint", "database_collection", "test_suite", "test_check",
 ]
 
 
@@ -66,8 +67,32 @@ class TimelineEntry(BaseModel):
     revision_match: bool = False
 
 
+class CodeLifecycleEvent(BaseModel):
+    timestamp: AwareDatetime
+    action: Literal["created", "changed", "deleted", "indexed", "linked"]
+    key: MemoryKey
+    revision: str | None = None
+    branch: str | None = None
+
+
+class CodeLifecycle(BaseModel):
+    repository_key: MemoryKey | None = None
+    repository: str
+    path: str
+    events: list[CodeLifecycleEvent]
+
+
+class TimelineCheckReport(BaseModel):
+    key: MemoryKey
+    timestamp: AwareDatetime
+    checks: list[VerificationCheck]
+
+
 class ProjectTimeline(BaseModel):
     entries: list[TimelineEntry]
     next_offset: int | None = None
+    counts: dict[TimelineKind, int] = Field(default_factory=dict)
+    code: list[CodeLifecycle] = Field(default_factory=list)
+    check_report: TimelineCheckReport | None = None
     test_result: TestRunSummary | None = None
     test_health: Literal["red", "yellow", "green", "unknown"] = "unknown"

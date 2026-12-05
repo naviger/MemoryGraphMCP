@@ -453,12 +453,22 @@ class CaptureWorker:
         payload = response.json()
         files = payload if pull else payload["files"]
         paths = [file["filename"] for file in files[:100]]
+        file_changes = {}
+        if not pull:
+            for file in files[:100]:
+                path_status = file.get("status")
+                if path_status == "renamed" and file.get("previous_filename"):
+                    file_changes[file["previous_filename"]] = "deleted"
+                    paths.append(file["previous_filename"])
+                file_changes[file["filename"]] = {
+                    "added": "created", "copied": "created", "removed": "deleted", "renamed": "created",
+                }.get(path_status, "changed")
         diff = "\n".join(f"+++ b/{file['filename']}\n{file.get('patch', '')}" for file in files[:100])
         await anyio.to_thread.run_sync(partial(
             self.capture.change, self.project, source, event_id, timestamp, diff[:250_000],
             explicit=[self.repository], paths=paths, repository_key=self.repository, why=why,
             evidence=[row["html_url"]], partial=len(diff) > 250_000 or len(files) >= 100,
-            revision=revision, branch=branch, merged_commit=merged_commit,
+            revision=revision, branch=branch, merged_commit=merged_commit, file_changes=file_changes,
         ))
 
 

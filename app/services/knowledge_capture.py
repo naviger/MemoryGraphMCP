@@ -13,6 +13,7 @@ from app.domain.knowledge_capture import (
     CaptureSuggestion,
     ChangeReflectionInput,
     CommitCapture,
+    FileChange,
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
@@ -42,6 +43,25 @@ def diff_additions(diff: str) -> dict[str, str]:
         elif path and line.startswith("+") and not line.startswith("+++ "):
             chunks[path].append(line[1:])
     return {path: "\n".join(lines) for path, lines in chunks.items()}
+
+
+def diff_file_changes(diff: str) -> dict[str, FileChange]:
+    """Recover explicit text file additions/deletions from older local capture envelopes."""
+    changes: dict[str, FileChange] = {}
+    previous = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            previous = None
+        elif line.startswith("--- "):
+            previous = line[4:].split("\t", 1)[0]
+        elif line.startswith("+++ ") and previous is not None:
+            current = line[4:].split("\t", 1)[0]
+            if previous == "/dev/null" and current.startswith("b/"):
+                changes[current[2:]] = "created"
+            elif current == "/dev/null" and previous.startswith("a/"):
+                changes[previous[2:]] = "deleted"
+            previous = None
+    return changes
 
 
 def _fingerprint(*values: object) -> str:
@@ -82,6 +102,7 @@ class KnowledgeCaptureService:
             explicit=[repository], paths=commit.changed_files, repository_key=repository,
             why=commit.subject, evidence=[f"git commit {commit.sha}"],
             partial=commit.truncated, revision=commit.sha, branch=commit.branch,
+            file_changes={**diff_file_changes(commit.diff), **commit.file_changes},
         )
 
     def reflect(self, request: ChangeReflectionInput, actor: str | None) -> Observation:
@@ -98,6 +119,7 @@ class KnowledgeCaptureService:
         why: str = "", evidence: list[str] | None = None, test_results: str = "",
         actor: str | None = None, partial: bool = False, revision: str | None = None,
         branch: str | None = None, merged_commit: str | None = None,
+        file_changes: dict[str, FileChange] | None = None,
     ) -> Observation:
         if not isinstance(self.graph.read_entity(project), Project):
             raise ArchitectureGraphError("Capture requires an existing project")
@@ -239,6 +261,8 @@ class KnowledgeCaptureService:
                 "repository_key": repository_key, "revision": revision, "branch": branch,
                 "changed_files": sorted(changed), "truncated": partial,
                 "merged_commit": merged_commit,
+                **({"file_changes": {path: status for path, status in file_changes.items() if path in changed}}
+                   if file_changes else {}),
             } if repository_key else None,
             summary="\n".join(summary), related_keys=[*explicit, *[node.key for node in matched]],
             evidence=[*(evidence or []), *[f"Changed file: {path[:1100]}" for path in sorted(changed)[:20]]],

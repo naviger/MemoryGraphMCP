@@ -17,14 +17,20 @@ def git(*args: str) -> bytes:
 def envelope(revision: str = "HEAD", index_branch: str | None = None) -> dict:
     sha, date, message = git("show", "-s", "--format=%H%x00%cI%x00%s", revision).decode().split("\0", 2)
     common = ("show", "--format=", "--first-parent", "--diff-merges=first-parent", "--root", sha)
-    files = git(*common, "--name-only", "-z").decode("utf-8", errors="replace").strip("\0").split("\0")
+    status_rows = git(*common, "--no-renames", "--name-status", "-z").decode(
+        "utf-8", errors="replace",
+    ).rstrip("\0").split("\0")
+    changes = {path: {"A": "created", "D": "deleted"}.get(status, "changed")
+               for status, path in zip(status_rows[::2], status_rows[1::2])}
+    files = list(changes)
     patch = git("-c", "core.quotePath=false", *common, "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/").decode(
         "utf-8", errors="replace",
     )
     timestamp = datetime.now(timezone.utc)
     item = {"queued_at": timestamp.isoformat(), "commit": {
         "sha": sha, "timestamp": date, "subject": message.strip()[:500],
-        "changed_files": [name for name in files[:500] if name], "diff": patch[:250_000],
+        "changed_files": files[:500],
+        "file_changes": {path: changes[path] for path in files[:500]}, "diff": patch[:250_000],
         "truncated": len(files) > 500 or len(patch) > 250_000,
     }}
     branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],

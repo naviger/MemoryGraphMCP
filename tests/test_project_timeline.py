@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from app.domain.architecture import Project
 from app.domain.project_timeline import ProjectTimelineQuery
 from app.domain.review_details import ProjectDocument
+from app.services.knowledge_capture import diff_file_changes
 from app.services.review_details import ReviewDetailService
 
 
@@ -27,7 +28,7 @@ def test_project_timeline_preserves_decision_recorded_and_effective_dates():
 
         def project_timeline(self, project, allowed, query, entries):
             assert (project, allowed) == ("sextant", ["node"])
-            return entries
+            return [entry for entry in entries if not query.selected_kinds or entry["kind"] in query.selected_kinds]
 
     def documents(key, repositories, linked, query, as_of):
         assert (key, repositories, linked) == ("sextant", ["Sextant"], ["adr"])
@@ -62,3 +63,19 @@ def test_related_timeline_query_accepts_project_objects_and_exact_revisions():
     assert ProjectTimelineQuery(health_only=True).related_only is False
     with pytest.raises(ValidationError):
         ProjectTimelineQuery(related_revisions=["a" * 40])
+
+
+def test_legacy_commit_diff_classifies_only_explicit_file_lifecycle_changes():
+    diff = """diff --git a/new file.py b/new file.py
+--- /dev/null
++++ b/new file.py
+@@ -0,0 +1 @@
++test
+diff --git a/remove.py b/remove.py
+--- a/remove.py
++++ /dev/null
+diff --git a/changed.py b/changed.py
+--- a/changed.py
++++ b/changed.py
+"""
+    assert diff_file_changes(diff) == {"new file.py": "created", "remove.py": "deleted"}

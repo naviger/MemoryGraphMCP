@@ -25,12 +25,13 @@ function advanceUnit(timestamp, scale, count) {
   return date.getTime();
 }
 
-export function layoutTimeline(entries, viewport, scale = 'day', anchor = null) {
+export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = []) {
   const { days, visible, bucket } = SCALES[scale];
   const pixelsPerMs = Math.max(90, (viewport - EDGE * 2) / visible) / (days * DAY);
   const times = entries.map((entry) => Date.parse(entry.timestamp));
-  const earliest = times.reduce((min, time) => Math.min(min, time), Infinity);
-  const latest = times.reduce((max, time) => Math.max(max, time), -Infinity);
+  const allTimes = [...times, ...code.flatMap((file) => file.events.map((event) => Date.parse(event.timestamp)))];
+  const earliest = allTimes.reduce((min, time) => Math.min(min, time), Infinity);
+  const latest = allTimes.reduce((max, time) => Math.max(max, time), -Infinity);
   const first = unitStart(earliest, scale);
   const halfWindow = viewport / 2 / pixelsPerMs;
   const start = anchor === null ? first : Math.min(first, anchor - halfWindow);
@@ -62,7 +63,7 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null) 
   for (let time = tickStart; time <= end; time = advanceUnit(time, scale, tickStride)) {
     if (x(time) >= 0 && x(time) <= width - EDGE) ticks.push({ time, left: x(time) });
   }
-  return { markers, ticks, lanes: lanes.length, width, start, inset, pixelsPerMs, viewport };
+  return { markers, ticks, lanes: lanes.length, width, start, inset, pixelsPerMs, viewport, position: x };
 }
 
 export function timelineCenter(layout, scrollLeft) {
@@ -74,4 +75,25 @@ export function preservedScrollLeft(previous, next, scrollLeft, anchor = null) {
   const time = anchor ?? (previous && timelineCenter(previous, scrollLeft));
   if (time == null || !Number.isFinite(next.start)) return next.width;
   return next.inset + (time - next.start) * next.pixelsPerMs - next.viewport / 2;
+}
+
+// A deleted path can be created again later. Keep the inactive interval blank.
+export function codeLifetimes(events) {
+  const segments = [];
+  let first = null;
+  let last = null;
+  for (const event of events) {
+    if (event.action === 'created' && last) {
+      if (first !== last) segments.push([first, last]);
+      first = null;
+    }
+    first ??= event;
+    last = event;
+    if (event.action === 'deleted') {
+      if (first !== last) segments.push([first, last]);
+      first = last = null;
+    }
+  }
+  if (first && first !== last) segments.push([first, last]);
+  return segments;
 }

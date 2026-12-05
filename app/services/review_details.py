@@ -242,7 +242,7 @@ class ReviewDetailService:
             return None
         scope = self.architecture.project_scope(key, include_details=False)
         entries = []
-        if not query.health_only and (not query.selected_kinds or "adr" in query.selected_kinds):
+        if (query.offset == 0 and not query.related_only) or not query.selected_kinds or "adr" in query.selected_kinds:
             linked = sorted({node.memory_key for node in scope.entities if node.memory_key})
             for doc in self.memory.project_documents(key, scope.repository_names, linked, "", None):
                 if doc.kind != "adr":

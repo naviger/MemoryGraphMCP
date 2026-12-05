@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
 import { fetchRelatedTimeline } from './timelineEvidence.js';
-import { layoutTimeline, preservedScrollLeft, timelineCenter } from './timelineLayout.js';
+import { codeLifetimes, layoutTimeline, preservedScrollLeft, timelineCenter } from './timelineLayout.js';
 
 const TYPES = {
   task: ['Tasks', ClipboardList, 'task'],
@@ -22,6 +22,7 @@ const TYPES = {
   index: ['Index updates', Archive, 'index'],
   deployment: ['Deployments', Rocket, 'deployment'],
   test_run: ['Test runs', FlaskConical, 'test'],
+  test_check: ['Reported checks', ClipboardList, 'check'],
   evaluation: ['Evaluations', Gauge, 'evaluation'],
   repository: ['Repositories', HardDrive, 'repository'],
   domain_concept: ['Domain concepts', Shapes, 'concept'],
@@ -34,13 +35,14 @@ const TYPES = {
   database_collection: ['Database collections', Database, 'database'],
   test_suite: ['Test suites', Code, 'suite'],
 };
+const NO_CODE = [];
 const GROUPS = {
   Work: ['task', 'goal', 'risk'],
   Knowledge: ['guidance', 'observation'],
   Architecture: ['adr', 'constraint', 'repository', 'domain_concept', 'service', 'module',
     'class', 'function', 'source_file', 'api_endpoint', 'database_collection', 'test_suite'],
   Engineering: ['commit', 'pull_request', 'index', 'deployment'],
-  Verification: ['test_run', 'evaluation'],
+  Verification: ['test_run', 'test_check', 'evaluation'],
 };
 const ALL_TYPES = Object.keys(TYPES);
 const tickFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -80,22 +82,71 @@ function TypePicker({ selected, setSelected }) {
   </details>;
 }
 
-function TimelineKey() {
-  return <details className="timeline-type-picker">
-    <summary className="button outlined">Key</summary>
-    <div className="timeline-type-options timeline-key">
-      {Object.entries(GROUPS).map(([group, kinds]) => <div key={group}>
-        <strong>{group}</strong>
-        <ul>{kinds.map((kind) => {
-          const [label, Icon, color] = TYPES[kind];
-          return <li key={kind}>
-            <span className={`timeline-key-icon timeline-color-${color}`}><Icon size={14} aria-hidden="true" /></span>
-            {label}
-          </li>;
-        })}</ul>
-      </div>)}
-    </div>
-  </details>;
+function TimelineKey({ counts, selected }) {
+  return <section className="timeline-key" aria-label="Timeline key">
+    <strong>Key</strong> <span className="muted">Events in selected dates</span>
+    <ul>{ALL_TYPES.map((kind) => {
+      const [label, Icon, color] = TYPES[kind];
+      return <li key={kind} data-filtered={!selected.includes(kind) || undefined}>
+        <span className={`timeline-key-icon timeline-color-${color}`}><Icon size={14} aria-hidden="true" /></span>
+        {label} <strong>{counts ? counts[kind] ?? 0 : '—'}</strong>
+      </li>;
+    })}</ul>
+  </section>;
+}
+
+const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted', indexed: 'Indexed', linked: 'Linked' };
+
+function CodeTimeline({ tracks, layout, navigate }) {
+  const [limit, setLimit] = useState(8);
+  const [selection, setSelection] = useState(null);
+  return <section className="timeline-code" aria-label="Code timeline" style={{ width: layout.width }}>
+    <header>
+      <strong>Code timeline</strong>
+      <span className="timeline-code-key"><i data-action="created" /> Created <i data-action="changed" />
+        {' '}Changed <i data-action="deleted" /> Deleted <i data-action="indexed" /> Indexed / linked</span>
+      {tracks.length > 0 && <span className="muted">{tracks.length} files</span>}
+      {tracks.length > limit && <button type="button" className="button outlined" onClick={() => setLimit(limit + 20)}>
+        Show more files
+      </button>}
+    </header>
+    {!tracks.length && <p className="muted">No dated code activity in this period.</p>}
+    {tracks.slice(0, limit).map((file) => {
+      const x = (event) => layout.position(Date.parse(event.timestamp));
+      const markerGroups = new Map();
+      for (const event of file.events) {
+        const slot = Math.round(x(event) / 22);
+        if (!markerGroups.has(slot)) markerGroups.set(slot, []);
+        markerGroups.get(slot).push(event);
+      }
+      return <div key={JSON.stringify([file.repository_key, file.path])} className="timeline-code-file"
+        aria-label={file.path}>
+        <div className="timeline-code-label" title={`${file.repository}/${file.path}`}>{file.path}</div>
+        {codeLifetimes(file.events).map(([first, last]) => <div key={first.key}
+          className="timeline-code-line" style={{ left: x(first), width: x(last) - x(first) }} />)}
+        {[...markerGroups.values()].map((events) => {
+          const active = selection?.file === file && selection.events[0] === events[0];
+          const title = events.length > 1 ? `${events.length} events for ${file.path}`
+            : `${CODE_ACTIONS[events[0].action]} ${file.path} on ${dateFormat.format(new Date(events[0].timestamp))}`;
+          return <button type="button" key={events[0].key + events[0].action} className="timeline-code-point"
+            style={{ left: x(events[0]) }} data-action={events.at(-1).action}
+            aria-label={title} title={title} aria-pressed={active}
+            onClick={() => setSelection(active ? null : { file, events })}>
+            {events.length > 1 ? events.length : <span aria-hidden="true" />}
+          </button>;
+        })}
+        {selection?.file === file && <ul className="timeline-code-events">
+          {selection.events.map((event) => <li key={event.key + event.action}>
+            <PreviewLink destination="entities" entityKey={event.key} navigate={navigate}>
+              {CODE_ACTIONS[event.action]}
+            </PreviewLink>
+            {' · '}{dateFormat.format(new Date(event.timestamp))}
+            {event.revision && ` · ${event.revision.slice(0, 12)}`}{event.branch && ` · ${event.branch}`}
+          </li>)}
+        </ul>}
+      </div>;
+    })}
+  </section>;
 }
 
 function testingRoute(projectKey, runId) {
@@ -103,9 +154,14 @@ function testingRoute(projectKey, runId) {
   return `/projects/${encodeURIComponent(projectKey)}?${query}`;
 }
 
-function TestHealth({ latest, health, projectKey, navigate }) {
+function TestHealth({ latest, health, reported, projectKey, navigate }) {
   const label = { green: 'Healthy', yellow: 'Warnings', red: 'Failing', unknown: 'Health unknown' }[health];
   const route = latest && testingRoute(projectKey, latest.run_id);
+  const reportCounts = reported && reported.checks.reduce((counts, check) => ({
+    ...counts, [check.result]: (counts[check.result] ?? 0) + 1,
+  }), {});
+  const reportHealth = reportCounts?.failed ? 'red' : reportCounts?.blocked || reportCounts?.skipped
+    ? 'yellow' : reportCounts?.passed ? 'green' : 'unknown';
   return <section className="timeline-health" aria-label="Latest test result in the selected period">
     <strong>Latest test result</strong>
     {latest ? <>
@@ -120,6 +176,17 @@ function TestHealth({ latest, health, projectKey, navigate }) {
         <div><dt>Failed</dt><dd>{latest.failed}</dd></div>
       </dl>
     </> : <span className="muted">No imported test run in this period.</span>}
+    {reported && <div className="timeline-reported-checks">
+      <strong>Latest reported checks</strong>
+      <span className="timeline-health-status" data-health={reportHealth}>{label[reportHealth]}</span>
+      <PreviewLink destination="entities" entityKey={reported.key} navigate={navigate}>
+        {dateFormat.format(new Date(reported.timestamp))}
+      </PreviewLink>
+      <span>{reportCounts.passed ?? 0} passed · {reportCounts.failed ?? 0} failed
+        {!!reportCounts.skipped && ` · ${reportCounts.skipped} skipped`}
+        {!!reportCounts.blocked && ` · ${reportCounts.blocked} blocked`}
+      </span>
+    </div>}
   </section>;
 }
 
@@ -197,8 +264,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     return [...combined.values()];
   }, [page.entries, selected, visibleConnections]);
   const zoomAnchor = zoom.filter === filter ? zoom.anchor : null;
-  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor),
-    [entries, viewport, zoom.scale, zoomAnchor]);
+  const code = page.filter === filter ? page.code ?? NO_CODE : NO_CODE;
+  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code),
+    [entries, viewport, zoom.scale, zoomAnchor, code]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -235,6 +303,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
           next_offset: result.next_offset, loading: false, filter,
           testResult: replace ? result.test_result : current.testResult,
           testHealth: replace ? result.test_health : current.testHealth,
+          checkReport: replace ? result.check_report : current.checkReport,
+          counts: replace ? result.counts : current.counts,
+          code: replace ? result.code : current.code,
         }));
       }).catch((error) => {
         if (controller.signal.aborted) return;
@@ -321,7 +392,6 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
           {scale}
         </button>)}
       </div>
-      <TimelineKey />
       <TypePicker selected={selected} setSelected={setSelected} />
       <label>From<input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label>
       <label>Through<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
@@ -361,9 +431,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
           </button>;
         })}
       </div>
+      <CodeTimeline tracks={code} layout={layout} navigate={navigate} />
     </div>
+    <TimelineKey counts={page.counts} selected={selected} />
     {!invalidDates && page.filter === filter && (!page.loading || page.testResult) &&
-      <TestHealth latest={page.testResult} health={page.testHealth} projectKey={projectKey} navigate={navigate} />}
+      <TestHealth latest={page.testResult} health={page.testHealth} reported={page.checkReport} projectKey={projectKey} navigate={navigate} />}
     <ArchitectureInventory entities={entities} selected={selected} navigate={navigate} />
     {page.loading && <p className="muted" role="status">Loading activity…</p>}
     {!page.loading && !page.error && !invalidDates && !page.entries.length &&
