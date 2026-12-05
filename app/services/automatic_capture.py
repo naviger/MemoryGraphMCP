@@ -5,9 +5,10 @@ from pathlib import Path
 
 import anyio
 import structlog
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 from app.domain.architecture import ArchitectureLink, Project, Repository, architecture_key
+from app.domain.capture_paths import is_persistent_git_directory
 from app.domain.knowledge_capture import CommitCapture
 from app.domain.models import MemoryKey
 from app.services.knowledge_capture import KnowledgeCaptureService
@@ -37,7 +38,15 @@ BindingMap = TypeAdapter(dict[str, Binding])
 class Enrollment(BaseModel):
     identity: str = Field(pattern=r"^[a-f0-9]{64}$")
     name: str = Field(min_length=1, max_length=120)
+    git_directory: str = Field(min_length=1, max_length=4096)
     commit: CommitCapture | None = None
+
+    @field_validator("git_directory")
+    @classmethod
+    def reject_temporary_repository(cls, value: str) -> str:
+        if not is_persistent_git_directory(value):
+            raise ValueError("Capture requires a persistent repository")
+        return value
 
 
 class AutomaticCapture:

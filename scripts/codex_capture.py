@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
@@ -18,8 +19,15 @@ from urllib.parse import urlsplit
 
 from capture_commit import envelope, git, write_envelope
 
+# Desktop installations ship the same policy alongside this script.
+try:
+    from capture_paths import is_persistent_git_directory
+except ModuleNotFoundError:
+    sys.path.append(str(Path(__file__).resolve().parents[1] / "app" / "domain"))
+    from capture_paths import is_persistent_git_directory
 
-def repository_identity() -> str:
+
+def repository_identity(git_directory: Path) -> str:
     remote = subprocess.run(
         ["git", "config", "--get", "remote.origin.url"],
         capture_output=True, text=True, timeout=10,
@@ -35,7 +43,7 @@ def repository_identity() -> str:
             path = path.lower()
         port = f":{parsed.port}" if parsed.port not in {None, 22, 80, 443} else ""
         return f"{parsed.hostname.lower()}{port}/{path}"
-    return str(Path(git("rev-parse", "--git-common-dir").decode().strip()).resolve())
+    return str(git_directory)
 
 
 def key(*parts: str) -> str:
@@ -97,11 +105,17 @@ def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = No
     if probe.returncode:
         return
     os.chdir(probe.stdout.strip())
-    repo = repository_identity()
+    git_directory = Path(git("rev-parse", "--git-common-dir").decode().strip()).resolve()
     starting = event.get("hook_event_name") == "SessionStart"
+    if (not is_persistent_git_directory(str(git_directory))
+            or git_directory.is_relative_to(Path(tempfile.gettempdir()).resolve())):
+        if starting:
+            print("MemoryGraphMCP capture skipped: Git repository is in temporary storage.")
+        return
+    repo = repository_identity(git_directory)
     name = (Path(repo).name if not repo.startswith("/") else Path(repo).parent.name)[:120]
     identity = sha256(repo.encode()).hexdigest()
-    item = {"identity": identity, "name": name}
+    item = {"identity": identity, "name": name, "git_directory": str(git_directory)}
     state = Path(git("rev-parse", "--git-path", "mgmcp-capture-head").decode().strip())
     with state.with_suffix(".lock").open("a") as lock:
         flock(lock, LOCK_EX)

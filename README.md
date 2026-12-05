@@ -617,7 +617,7 @@ and static heuristics, so missing rationale stays unknown.
 
 Use the API's private capture spool and a one-time user-level Codex hook. Install
 `scripts/codex_capture.py` and `scripts/capture_commit.py` together on the desktop
-host. Set both `SessionStart` and `Stop` command hooks to run the first script with
+host, alongside `app/domain/capture_paths.py`. Set both `SessionStart` and `Stop` command hooks to run the first script with
 the host-side spool's `codex` subdirectory as its argument. The API processes this
 subdirectory when `MGMCP_CAPTURE_SPOOL` is configured. Keep the directory writable
 only by the trusted local account. Queue access can enroll projects and capture
@@ -625,7 +625,11 @@ source diffs.
 
 The first session establishes a starting commit and queues enrollment. The hook
 uses the normalized origin to recognize clones and uses the Git common directory
-for repositories without an origin. New worktrees reuse the project. It installs
+for repositories without an origin. Repositories whose shared Git directory is
+in temporary storage are skipped, even if they have a remote. A temporary linked
+worktree of a persistent repository still uses the existing project identity.
+The worker also rejects queued envelopes with a temporary or missing Git directory.
+It installs
 a post-commit hook where one is absent and checks for additional commits at later
 Codex lifecycle events. Existing projects can be bound by adding a
 `bindings.json` file to the `codex` directory. Key it by the SHA-256 of the normalized

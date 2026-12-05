@@ -1,15 +1,21 @@
 import json
+import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+from pydantic import ValidationError
+
 from app.domain.architecture import architecture_key
-from app.services.automatic_capture import AutomaticCapture
+from app.services.automatic_capture import AutomaticCapture, Enrollment
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "codex_capture.py"
 
 
-def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
+def test_enroll_and_capture_without_replacing_existing_hook(tmp_path, monkeypatch):
     repo = tmp_path / "new-project"
     repo.mkdir()
     spool = tmp_path / "queue"
@@ -32,6 +38,25 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
             [sys.executable, SCRIPT, spool], text=True,
             input=json.dumps({"cwd": str(repo), "hook_event_name": name}),
         )
+
+    assert "temporary storage" in event("SessionStart")
+    assert not spool.exists()
+    assert not (repo / ".git/mgmcp-capture-head").exists()
+
+    # Keep all test writes isolated while modeling a worktree whose shared Git
+    # directory is on a persistent path.
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    shim = binaries / "git"
+    real_git = shlex.quote(shutil.which("git"))
+    shim.write_text(
+        '#!/bin/sh\nif [ "$*" = "rev-parse --git-common-dir" ]; then\n'
+        '  printf "%s\\n" /Users/developer/projects/new-project/.git\n'
+        '  exit 0\nfi\n'
+        f'exec {real_git} "$@"\n'
+    )
+    shim.chmod(0o755)
+    monkeypatch.setenv("PATH", str(binaries) + os.pathsep + os.environ["PATH"])
 
     output = event("SessionStart")
     (request,) = spool.glob("*.enrollment")
@@ -85,3 +110,15 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path):
     ]
     assert capture.commits == [git("rev-parse", "HEAD")]
     assert not list(spool.glob("*.enrollment"))
+
+
+@pytest.mark.parametrize("directory", [
+    None, "relative/.git", "/tmp/test/.git", "/private/tmp/test/.git",
+    "/private/var/folders/ab/cache/T/repo/.git", "/home/example/../../tmp/repo/.git",
+])
+def test_worker_rejects_temporary_or_missing_git_directory(directory):
+    payload = {"identity": "a" * 64, "name": "Verification"}
+    if directory is not None:
+        payload["git_directory"] = directory
+    with pytest.raises(ValidationError):
+        Enrollment.model_validate(payload)
