@@ -438,14 +438,30 @@ function elapsed(value) {
   return minutes < 60 ? `${minutes}m` : minutes < 1440 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : `${Math.floor(minutes / 1440)}d`;
 }
 
+const CAPTURE_SOURCE_LABELS = {
+  codex: 'Codex local Git', spool: 'Local Git queue', graph: 'Project activity',
+  commits: 'GitHub commits', pulls: 'GitHub pull requests', index: 'GitHub code index',
+};
+
+function CaptureRevision({ value, empty }) {
+  if (!value) return empty;
+  return <>
+    <code title={value.sha}>{value.sha}</code>
+    {value.branch && <div>{value.branch}</div>}
+    {value.timestamp && <div>{stamp(value.timestamp)}</div>}
+  </>;
+}
+
 export function CaptureStatus({ projectKey, token }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const base = `/projects/${encodeURIComponent(projectKey)}`;
-  const reload = useCallback(() => reviewRequest(`${base}/capture`, { token }).then(setData)
-    .catch((err) => setError(err.message)), [base, token]);
+  const reload = useCallback(() => reviewRequest(`${base}/capture`, { token }).then((result) => {
+    setData(result);
+    setError('');
+  }).catch((err) => setError(err.message)), [base, token]);
   const [write, setWrite] = useState(false);
   useEffect(() => {
     reload();
@@ -466,27 +482,41 @@ export function CaptureStatus({ projectKey, token }) {
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
   }
+  const needsAttention = data?.streams.some((item) => item.failure || item.failed_count > 0
+    || (item.active === false && item.pending_count > 0));
   return <details className="detail">
-    <summary>Knowledge capture {data?.streams.some((stream) => stream.failure) ? ' · needs attention' : ''}</summary>
+    <summary>Capture status{needsAttention ? ' · needs attention' : ''}</summary>
     {error && <p className="status error" role="alert">{error}</p>}
-    {!data ? <p>Loading capture status…</p> : !data.configured ? <p>Capture is not configured for this project.</p> : <>
-      <p>Poll interval {data.interval_seconds} seconds. Lag shows pending items or a newer source cursor. Poll age shows time since the last successful check.</p>
-      <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Source</th><th>Last successful check</th><th>Poll age</th><th>Source cursor</th><th>Lag</th><th>Status</th></tr></thead>
+    {!data && !error && <p>Loading capture status…</p>}
+    {data && <>
+      {data.repositories?.length ? <div className="table-scroll"><table className="change-table">
+        <thead><tr><th>Repository</th><th>Latest captured commit</th><th>Latest indexed commit</th></tr></thead>
+        <tbody>{data.repositories.map((repository) => <tr key={repository.key}>
+          <td>{repository.name}</td>
+          <td><CaptureRevision value={repository.captured} empty="No captured commit recorded" /></td>
+          <td><CaptureRevision value={repository.indexed} empty="No indexed revision recorded" /></td>
+        </tr>)}</tbody>
+      </table></div> : <p>No source repositories are linked to this project.</p>}
+      {data.streams.length ? <div className="table-scroll"><table className="change-table">
+        <thead><tr><th>Source</th><th>Last successful check</th><th>Pending</th><th>Failed</th><th>Status</th></tr></thead>
         <tbody>{data.streams.map((item) => <tr key={item.stream}>
-          <td>{item.stream}</td><td>{stamp(item.last_success)}</td><td>{elapsed(item.last_success)}</td>
-          <td title={item.cursor || undefined}>{stamp(item.source_timestamp)}</td>
-          <td>{item.pending_count != null ? `${item.pending_count} pending` :
-            item.observed_head && item.observed_head !== item.cursor ? 'Behind latest source cursor' : '—'}
-            {item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}</td>
-          <td>{item.failure || (item.last_success ? 'Healthy' : 'Waiting for first check')}
+          <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
+          <td>{item.last_success ? stamp(item.last_success) : '—'}</td>
+          <td>{item.pending_count ?? (
+            item.observed_head && item.observed_head !== item.cursor ? 'Behind latest source cursor' : '—'
+          )}{item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}</td>
+          <td>{item.failed_count ?? (item.consecutive_failures || '—')}</td>
+          <td>{item.failure || (item.active === false ? 'Source not configured'
+            : item.failed_count > 0 ? 'Needs attention'
+            : item.stream === 'codex' ? 'Active'
+            : item.last_success ? 'Healthy' : 'Waiting for first check')}
             {item.last_failure && <div>Last failed {stamp(item.last_failure)}</div>}
             {item.retry_at && <div>Retry {stamp(item.retry_at)}</div>}
             {item.last_history_completed && <div>Last {item.last_history_action} finished {stamp(item.last_history_completed)}</div>}
             {item.history && <div>{item.history} queued from {stamp(item.history_since)}</div>}
           </td>
         </tr>)}</tbody>
-      </table></div>
+      </table></div> : <p>No capture sources are configured for this project.</p>}
       {write && data.streams.some((item) => item.stream === 'commits') && <form className="workspace-actions" onSubmit={schedule}>
         <label>Source<select name="stream"><option value="commits">Commits</option><option value="pulls">Pull requests</option></select></label>
         <label>Action<select name="action"><option value="replay">Replay</option><option value="backfill">Backfill</option></select></label>

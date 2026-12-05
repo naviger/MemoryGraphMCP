@@ -38,7 +38,9 @@ from app.domain.architecture_events import (
     TaskUpserted,
     TrackerActivity,
 )
-from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureStream
+from app.domain.capture_checkpoint import (
+    CaptureCheckpoint, CaptureRevision, CaptureStream, RepositoryCaptureStatus,
+)
 from app.domain.context_usage import UsageOutcome, UsageReceipt, UsageScope
 from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.exceptions import ArchitectureGraphError
@@ -237,6 +239,38 @@ class ArangoArchitectureRepository:
                 )
                 edges.insert(self._edge_payload(link, observation.timestamp.isoformat()))
             return Observation.model_validate(result["new"])
+
+    def capture_repository_status(self, project_key: str) -> list[RepositoryCaptureStatus]:
+        results = []
+        for repository in self.project_source_repositories(project_key):
+            rows = self._database().aql.execute(
+                """
+                FOR item IN @@nodes
+                    FILTER item.entity_type == "Observation" AND item.source == "commit"
+                    FILTER item.metadata.capture_project == @project
+                    LET details = item.metadata.change_details
+                    LET legacy = item.metadata.event_id
+                    FILTER details.repository_key == @repo OR STARTS_WITH(legacy || "", @prefix)
+                    LET sha = details.revision || SPLIT(legacy || "", ":")[-1]
+                    FILTER REGEX_TEST(sha || "", "^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+                    SORT DATE_TIMESTAMP(item.timestamp) DESC, item._key DESC
+                    LIMIT 1
+                    RETURN {sha, timestamp: item.timestamp, branch: details.branch}
+                """,
+                bind_vars={
+                    "@nodes": self._entities, "project": project_key, "repo": repository.key,
+                    "prefix": f"{repository.key}:",
+                },
+            )
+            row = next(iter(rows), None)
+            indexed = repository.source_revision
+            results.append(RepositoryCaptureStatus(
+                key=repository.key, name=repository.name,
+                captured=CaptureRevision.model_validate(row) if row else None,
+                indexed=CaptureRevision(sha=indexed.commit, timestamp=repository.last_indexed_at)
+                if indexed and indexed.repository_key == repository.key else None,
+            ))
+        return results
 
     def last_index_revision(self, repository_key: str) -> str | None:
         row = self._database().collection(self._entities).get(repository_key)

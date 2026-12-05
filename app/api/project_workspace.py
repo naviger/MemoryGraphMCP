@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from app.auth.permissions import WRITER_REQUIRED, writer_subject
 from app.auth.project_access import current_project_access
-from app.domain.capture_checkpoint import CaptureHistoryInput, CaptureStatus
+from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureHistoryInput, CaptureStatus
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import SuggestionDecision
 from app.domain.models import MemoryKey
@@ -24,7 +24,7 @@ from app.domain.project_workspace import (
 )
 
 
-def build_workspace_router(prefix, workspace, executor, capture):
+def build_workspace_router(prefix, workspace, executor, capture, automatic_capture=None):
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -190,9 +190,22 @@ def build_workspace_router(prefix, workspace, executor, capture):
     @router.get("/{project}/capture")
     async def capture_status(project: MemoryKey, request: Request) -> CaptureStatus:
         authorize(project, request)
-        if not capture or project != capture.project:
-            return CaptureStatus(configured=False, interval_seconds=0)
-        return await invoke(capture.status)
+        if capture and project == capture.project:
+            status = await invoke(capture.status)
+        else:
+            status = CaptureStatus(configured=False, interval_seconds=0)
+            count, oldest = await invoke(workspace.graph.capture_journal_lag, project)
+            if count:
+                status.streams.append(CaptureCheckpoint(
+                    stream="graph", active=False, pending_count=count, oldest_pending=oldest,
+                ))
+        if automatic_capture:
+            source = await invoke(automatic_capture.status, project)
+            if source:
+                status.streams.append(source)
+                status.configured = status.configured or source.active
+        status.repositories = await invoke(workspace.graph.capture_repository_status, project)
+        return status
 
     @router.post("/{project}/capture")
     async def schedule(project: MemoryKey, data: CaptureHistoryInput, request: Request):

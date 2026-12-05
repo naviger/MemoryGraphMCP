@@ -85,6 +85,9 @@ class CaptureWorker:
                 for path in Path(self.settings.capture_spool).glob("*.capture"):
                     with suppress(FileNotFoundError):
                         pending.append(path.lstat().st_mtime)
+                checkpoint.failed_count = sum(
+                    1 for path in Path(self.settings.capture_spool).glob("*.invalid") if path.is_file()
+                )
                 checkpoint.pending_count = len(pending)
                 checkpoint.oldest_pending = datetime.fromtimestamp(min(pending), UTC) if pending else None
             checkpoints.append(checkpoint)

@@ -1,6 +1,8 @@
 """Enroll repositories from the deployment's private Codex capture queue."""
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import anyio
@@ -8,6 +10,7 @@ import structlog
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 from app.domain.architecture import ArchitectureLink, Project, Repository, architecture_key
+from app.domain.capture_checkpoint import CaptureCheckpoint
 from app.domain.capture_paths import is_persistent_git_directory
 from app.domain.knowledge_capture import CommitCapture
 from app.domain.models import MemoryKey
@@ -54,11 +57,43 @@ class AutomaticCapture:
         self.spool = spool
         self.capture = capture
 
+    def bindings(self) -> dict[str, Binding]:
+        path = self.spool / "bindings.json"
+        return BindingMap.validate_json(path.read_bytes()) if path.exists() else {}
+
+    def status(self, project: str) -> CaptureCheckpoint | None:
+        bindings = self.bindings()
+        enabled = any(binding.project == project for binding in bindings.values())
+        if not enabled:
+            enabled = project in self.capture.graph.automatic_project_keys()
+        jobs = []
+        failed = 0
+        for path in self.spool.iterdir() if self.spool.exists() else ():
+            identity = path.stem.split("-", 1)[0]
+            if not re.fullmatch(r"[a-f0-9]{64}", identity):
+                continue
+            binding = bindings.get(identity)
+            owner = binding.project if binding else architecture_key("codex-project", identity)
+            if owner != project or path.is_symlink():
+                continue
+            if path.suffix == ".invalid":
+                failed += 1
+            if path.suffix == ".enrollment":
+                try:
+                    jobs.append(path.stat().st_mtime)
+                except FileNotFoundError:
+                    continue
+                failed += int(path.with_suffix(".failed").is_file())
+        if not enabled and not jobs and not failed:
+            return None
+        return CaptureCheckpoint(
+            stream="codex", active=enabled, pending_count=len(jobs), failed_count=failed,
+            oldest_pending=datetime.fromtimestamp(min(jobs), UTC) if jobs else None,
+        )
+
     def process(self, item: Enrollment) -> None:
         graph = self.capture.graph
-        path = self.spool / "bindings.json"
-        bindings = BindingMap.validate_json(path.read_bytes()) if path.exists() else {}
-        binding = bindings.get(item.identity)
+        binding = self.bindings().get(item.identity)
         if binding is None:
             project = architecture_key("codex-project", item.identity)
             repository = architecture_key("codex-repository", item.identity)
@@ -94,14 +129,17 @@ class AutomaticCapture:
                 continue
             except ValueError:
                 path.rename(path.with_suffix(".invalid"))
+                path.with_suffix(".failed").unlink(missing_ok=True)
                 logger.warning("codex_capture_invalid_envelope")
                 continue
             try:
                 self.process(item)
             except Exception as exc:
+                path.with_suffix(".failed").touch()
                 logger.warning("codex_capture_pending", error_type=type(exc).__name__)
                 continue
             path.unlink(missing_ok=True)
+            path.with_suffix(".failed").unlink(missing_ok=True)
 
     async def run(self, interval: int) -> None:
         while True:

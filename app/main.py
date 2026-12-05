@@ -194,7 +194,9 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ))
     if workspace:
         app.include_router(build_agent_settings_router(REVIEW_API_PREFIX, agent_registry))
-        app.include_router(build_workspace_router(REVIEW_API_PREFIX, workspace, executor, capture))
+        app.include_router(build_workspace_router(
+            REVIEW_API_PREFIX, workspace, executor, capture, automatic_capture,
+        ))
     app.include_router(build_test_run_router(settings, graph_repository))
     app.mount(settings.mcp_mount_path, mcp_app)
     instrument_fastapi(app)

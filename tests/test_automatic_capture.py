@@ -122,3 +122,30 @@ def test_worker_rejects_temporary_or_missing_git_directory(directory):
         payload["git_directory"] = directory
     with pytest.raises(ValidationError):
         Enrollment.model_validate(payload)
+
+
+def test_bound_project_status_counts_pending_and_failed_items(tmp_path):
+    identity = "a" * 64
+    (tmp_path / "bindings.json").write_text(json.dumps({
+        identity: {"project": "sextant", "repository": "sextant-repo"},
+    }))
+    for filename in (
+        f"{identity}.enrollment", f"{identity}.failed",
+        f"{identity}-other.invalid", f"{'b' * 64}.enrollment",
+    ):
+        (tmp_path / filename).touch()
+
+    class Graph:
+        def automatic_project_keys(self):
+            return []
+
+    class Capture:
+        graph = Graph()
+
+    worker = AutomaticCapture(tmp_path, Capture())
+    status = worker.status("sextant")
+    assert status.active and status.stream == "codex"
+    assert status.pending_count == 1
+    assert status.failed_count == 2
+    assert status.oldest_pending is not None
+    assert worker.status("other") is None
