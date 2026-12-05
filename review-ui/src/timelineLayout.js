@@ -25,11 +25,16 @@ function advanceUnit(timestamp, scale, count) {
   return date.getTime();
 }
 
-export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = []) {
+export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = [], testDates = []) {
   const { days, visible, bucket } = SCALES[scale];
-  const pixelsPerMs = Math.max(90, (viewport - EDGE * 2) / visible) / (days * DAY);
+  const edge = testDates.length ? 80 : EDGE;
+  const pixelsPerMs = Math.max(90, (viewport - edge * 2) / visible) / (days * DAY);
   const times = entries.map((entry) => Date.parse(entry.timestamp));
-  const allTimes = [...times, ...code.flatMap((file) => file.events.map((event) => Date.parse(event.timestamp)))];
+  const allTimes = [
+    ...times,
+    ...code.flatMap((file) => file.events.map((event) => Date.parse(event.timestamp))),
+    ...testDates.map((date) => Date.parse(date + 'T12:00:00Z')),
+  ];
   const earliest = allTimes.reduce((min, time) => Math.min(min, time), Infinity);
   const latest = allTimes.reduce((max, time) => Math.max(max, time), -Infinity);
   const first = unitStart(earliest, scale);
@@ -37,8 +42,8 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, 
   const start = anchor === null ? first : Math.min(first, anchor - halfWindow);
   const end = anchor === null ? latest : Math.max(latest, anchor + halfWindow);
   const span = Number.isFinite(start) ? (end - start) * pixelsPerMs : 0;
-  const inset = Math.max(EDGE, viewport - span - EDGE);
-  const width = Math.ceil(Math.max(viewport, span + EDGE * 2));
+  const inset = Math.max(edge, viewport - span - edge);
+  const width = Math.ceil(Math.max(viewport, span + edge * 2));
   const x = (timestamp) => inset + (timestamp - start) * pixelsPerMs;
   const groups = new Map();
   entries.forEach((entry, index) => {
@@ -61,7 +66,7 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, 
   const tickStart = unitStart(start, scale);
   const tickStride = Math.max(1, Math.ceil((end - tickStart) / (DAY * days) / 150));
   for (let time = tickStart; time <= end; time = advanceUnit(time, scale, tickStride)) {
-    if (x(time) >= 0 && x(time) <= width - EDGE) ticks.push({ time, left: x(time) });
+    if (x(time) >= 0 && x(time) <= width - edge) ticks.push({ time, left: x(time) });
   }
   return { markers, ticks, lanes: lanes.length, width, start, inset, pixelsPerMs, viewport, position: x };
 }

@@ -28,6 +28,10 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path, monkeypatc
     git("config", "user.name", "Capture test")
     git("config", "remote.origin.url", "git@github.com:Example/New-Project.git")
     git("commit", "--allow-empty", "-m", "Before enrollment")
+    baseline = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-m", "Preexisting remote commit")
+    remote_head = git("rev-parse", "HEAD")
+    git("reset", "--hard", baseline)
     hook = repo / ".git/hooks/post-commit"
     original = "#!/bin/sh\nexit 0\n"
     hook.write_text(original)
@@ -64,6 +68,10 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path, monkeypatc
     assert architecture_key("codex-project", identity) in output
     assert hook.read_text() == original
     assert "commit" not in json.loads(request.read_text())
+
+    git("merge", "--ff-only", remote_head)
+    event("Stop")
+    assert list(spool.glob("*.enrollment")) == [request]
 
     git("commit", "--allow-empty", "-m", "After enrollment")
     event("Stop")

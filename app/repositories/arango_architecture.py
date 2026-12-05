@@ -46,7 +46,7 @@ from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup
-from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery
+from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery, TimelineTestDay
 from app.domain.project_guidance import (
     GuidanceDraft,
     GuidanceScope,
@@ -1466,16 +1466,22 @@ class ArangoArchitectureRepository:
             """
             LET repositories = (FOR node IN @@nodes FILTER @include_health AND node._key IN @allowed
               FILTER node.entity_type == "Repository" AND node.role == "source" RETURN KEEP(node, ["_key", "name"]))
-            LET latest_test = FIRST(
+            LET ci_days = (
               FOR event IN @@events
                 FILTER @include_health AND event.project_key == @project
                 FILTER event.event_type == "test.run.finished"
                 LET day = LEFT(DATE_ISO8601(event.payload.finished_at), 10)
                 FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
-                SORT event.occurred_at_us DESC, event._key DESC
-                LIMIT 1
-                RETURN event.payload
+                COLLECT date = day INTO runs = {payload:event.payload, time:event.occurred_at_us, key:event._key}
+                LET latest = FIRST(
+                  FOR run IN runs
+                    SORT run.time DESC, run.key DESC
+                    LIMIT 1
+                    RETURN run.payload
+                )
+                RETURN {day:date, ci_runs:LENGTH(runs), latest_run:latest}
             )
+            LET latest_test = FIRST(FOR day IN ci_days SORT day.day DESC LIMIT 1 RETURN day.latest_run)
             LET graph_items = (
               FOR node IN @@nodes
                 FILTER !@health_only OR @include_health
@@ -1604,6 +1610,12 @@ class ArangoArchitectureRepository:
                 SORT time DESC, node._key ASC
                 RETURN {key:node._key, timestamp:time, checks}
             )
+            LET check_days = (
+              FOR report IN check_reports
+                FILTER @include_health
+                COLLECT day = LEFT(report.timestamp, 10) INTO reports = report
+                RETURN {day, reports}
+            )
             LET check_items = (
               FOR report IN check_reports
                 FOR i IN 0..LENGTH(report.checks)-1
@@ -1674,7 +1686,7 @@ class ArangoArchitectureRepository:
                 LIMIT @offset, @fetch
                 RETURN item
             )
-            RETURN {rows, latest_test, counts, code,
+            RETURN {rows, latest_test, counts, code, ci_days, check_days,
                     check_report:@include_health ? FIRST(check_reports) : null}
             """,
             bind_vars={
@@ -1694,8 +1706,16 @@ class ArangoArchitectureRepository:
         )
         rows = result["rows"]
         latest = TestRunSummary.model_validate(result["latest_test"]) if result["latest_test"] else None
+        checks = {row["day"]: row["reports"] for row in result["check_days"]}
+        days = {}
+        for item in result["ci_days"]:
+            run = TestRunSummary.model_validate(item["latest_run"])
+            days[item["day"]] = TimelineTestDay(
+                **item, reports=checks.pop(item["day"], []), health=ci_run_health(run),
+            )
+        days.update({day: TimelineTestDay(day=day, ci_runs=0, reports=reports) for day, reports in checks.items()})
         return ProjectTimeline(
-            entries=rows[:query.limit],
+            entries=rows[:query.limit], test_days=[days[day] for day in sorted(days)],
             counts=result["counts"], code=result["code"], check_report=result["check_report"],
             test_result=latest, test_health=ci_run_health(latest),
             next_offset=query.offset + query.limit if len(rows) > query.limit else None,

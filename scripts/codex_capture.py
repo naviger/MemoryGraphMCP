@@ -142,20 +142,27 @@ def queue_commits(
     previous = json.loads(state.read_text())["head"] if state.exists() else None
     if previous is None or starting:
         write_envelope(spool, f"{identity}.enrollment", item)
-    if head and (post_commit or previous is not None and previous != head):
-        if previous:
-            merge_base = subprocess.run(["git", "merge-base", "--is-ancestor", previous, head],
-                                        capture_output=True, timeout=10, check=False)
-            if merge_base.returncode == 0:
-                revisions = git("rev-list", "--reverse", "--first-parent", head, "^" + previous).decode().splitlines()
-            else:
-                # A checkout or rebase can move HEAD to another history.
-                revisions = [head] if post_commit else []
+    revisions = []
+    if head and post_commit:
+        # The native hook sees exactly the commit Git just created.
+        revisions = [head]
+    elif head and previous and previous != head:
+        # Codex fallback for repositories with custom hooks. A fetch, merge
+        # fast-forward or checkout can advance HEAD without creating a commit.
+        # Only replay local commit operations newer than the saved checkpoint.
+        entries = git("reflog", "--format=%H%x00%gs", "HEAD").decode(errors="replace").splitlines()
+        for entry in entries:
+            revision, _, operation = entry.partition("\0")
+            if revision == previous:
+                break
+            if operation.startswith(("commit:", "commit (", "cherry-pick:")):
+                revisions.append(revision)
         else:
-            revisions = [head] if post_commit else git("rev-list", "--reverse", head).decode().splitlines()
-        for revision in revisions:
-            commit = envelope(revision)["commit"]
-            write_envelope(spool, f"{identity}-{revision}.enrollment", {**item, "commit": commit})
+            revisions.clear()
+        revisions.reverse()
+    for revision in dict.fromkeys(revisions):
+        commit = envelope(revision)["commit"]
+        write_envelope(spool, f"{identity}-{revision}.enrollment", {**item, "commit": commit})
     if previous != head:
         # Git gives each linked worktree its own checkpoint.
         write_envelope(state.parent, state.name, {"head": head})

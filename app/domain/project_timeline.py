@@ -88,11 +88,20 @@ class TimelineCheckReport(BaseModel):
     checks: list[VerificationCheck]
 
 
+class TimelineTestDay(BaseModel):
+    day: date
+    ci_runs: int
+    latest_run: TestRunSummary | None = None
+    health: Literal["red", "yellow", "green", "unknown"] = "unknown"
+    reports: list[TimelineCheckReport] = Field(default_factory=list)
+
+
 class ProjectTimeline(BaseModel):
     entries: list[TimelineEntry]
     next_offset: int | None = None
     counts: dict[TimelineKind, int] = Field(default_factory=dict)
     code: list[CodeLifecycle] = Field(default_factory=list)
+    test_days: list[TimelineTestDay] = Field(default_factory=list)
     check_report: TimelineCheckReport | None = None
     test_result: TestRunSummary | None = None
     test_health: Literal["red", "yellow", "green", "unknown"] = "unknown"
