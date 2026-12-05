@@ -80,6 +80,8 @@ const DELIVERY = [
   ['Average task completion', 'average_task_completion_hours', ' h', 'timed_tasks'],
 ];
 const ARCHITECTURE = [
+  ['ADRs linked to code', 'adrs_with_code'], ['ADRs linked to tests', 'adrs_with_tests'],
+  ['ADR-to-code links', 'adr_code_links'], ['ADR-to-test links', 'adr_test_links'],
   ['ADR conflicts detected', 'adr_conflicts_detected'], ['Unresolved conflicts', 'unresolved_adr_conflicts'],
   ['ADR conflicts resolved', 'adr_conflicts_resolved'], ['Reported constraint violations', 'constraint_violations'],
   ['Active constraint coverage', 'constraint_coverage'], ['Services linked to ADRs', 'services_linked_to_adrs'],
@@ -152,7 +154,7 @@ function MetricsTable({ title, reports, rows, render }) {
   </section>;
 }
 
-export function EffectivenessPage({ projectKey, projects, token, onUnauthorized, embedded = false }) {
+export function EffectivenessPage({ projectKey, projects, token, onUnauthorized, embedded = false, section }) {
   const [primary, setPrimary] = useState(() => emptyScope(projectKey || projects[0]?.key));
   const [comparison, setComparison] = useState(null);
   const [price, setPrice] = useState('');
@@ -179,6 +181,10 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
     return () => remote.abort();
   }, [submitted, token, onUnauthorized]);
 
+  const showDelivery = !section || section === 'effectiveness';
+  const showCosts = !section || section === 'costs';
+  const showKnowledge = !section || section === 'knowledge';
+  const heading = section === 'costs' ? 'Costs' : section === 'knowledge' ? 'Knowledge health' : 'Engineering effectiveness';
   const report = reports?.[0];
   const insights = report && [
     report.delivery.first_pass_samples
@@ -196,9 +202,9 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
 
   return <>
     <header className="page-heading"><div><div className="heading-with-help">
-      {embedded ? <h2>Engineering effectiveness</h2> : <h1>Engineering effectiveness</h1>}
+      {embedded ? <h2>{heading}</h2> : <h1>{heading}</h1>}
       <ContextHelp topic="effectiveness" /></div>
-      <p>Compare delivery outcomes, architectural coverage, and estimated cost avoidance.</p></div></header>
+      </div></header>
     <form className="detail effectiveness-filters" onSubmit={(event) => {
       event.preventDefault();
       setSubmitted({ primary, comparison, price });
@@ -207,10 +213,10 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
       {comparison && <ScopeFields title="Comparison" pinned={embedded} scope={comparison} change={setComparison}
         {...{ projects, token, onUnauthorized }} />}
       <div className="toolbar">
-        <label>Input price (USD per million tokens)
+        {showCosts && <label>Input price (USD per million tokens)
           <input type="number" min="0" max="10000" step="any" value={price} placeholder="Optional"
             onChange={(event) => setPrice(event.target.value)} />
-        </label>
+        </label>}
         <button type="button" className="button outlined"
           onClick={() => setComparison(comparison ? null : { ...primary })}>
           {comparison ? 'Remove comparison' : 'Add comparison'}
@@ -221,7 +227,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
     {error ? <p role="alert" className="status error">{error}</p> : !reports ? (
       <p role="status">{submitted.primary.project_key ? 'Loading engineering evidence…' : 'Choose a project to view its metrics.'}</p>
     ) : <>
-      <MetricSummary metrics={[
+      {showDelivery && <><MetricSummary metrics={[
         ['Completed tasks', count(report.delivery.tasks_completed)],
         ['Agent first-pass success', count(report.delivery.first_pass_percent, '%')],
         ['Traceability', count(report.health.traceability_score.percent, '%')],
@@ -237,10 +243,6 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
           <MetricChart compact title="Weekly delivery" description="Latest weeks with recorded delivery events. Weeks start Monday, UTC."
             rows={(report.delivery_trend ?? []).map((week) => ({ label: shortDay(week.week_start), value: week[trendMetric] }))} />
         </section>
-        <MetricChart title="Current graph health" unit="%" limit={100}
-          description="A blank score means this scope has no eligible evidence."
-          rows={[['Memory', 'memory_score'], ['Traceability', 'traceability_score'], ['Validation', 'validation_score']]
-            .map(([label, key]) => ({ label, value: report.health[key].percent }))} />
       </div>
       {reports.length > 1 && <div className="metric-grid">
         <MetricChart title="First-pass success by scope" unit="%" limit={100}
@@ -248,22 +250,25 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
         <MetricChart title="Completed tasks by scope"
           rows={reports.map((scope, index) => ({ key: index, label: scopeLabel(scope, index), value: scope.delivery.tasks_completed }))} />
       </div>}
-      <details className="detail metric-section"><summary>Detailed metrics and methodology</summary>
-      <MetricsTable title="Health" reports={reports}
-        rows={[[ 'Memory score', 'memory_score' ], [ 'Traceability score', 'traceability_score' ], [ 'Validation score', 'validation_score' ]]}
-        render={(report, key) => <HealthScore score={report.health[key]} />} />
       <MetricsTable title="Agent effectiveness and delivery" reports={reports} rows={DELIVERY}
         render={(report, key, suffix, samples) => <>
           <strong>{amount(report.delivery[key], suffix)}</strong>
           {samples && <p className="muted">{report.delivery[samples]} reported outcomes</p>}
-        </>} />
-      <MetricsTable title="Cost avoidance estimates" reports={reports} rows={ECONOMICS}
-        render={(report, key, format) => <EstimateCell estimate={report.economics[key]} format={format} />} />
+        </>} /></>}
+      {showCosts && <MetricsTable title="Cost avoidance estimates" reports={reports} rows={ECONOMICS}
+        render={(report, key, format) => <EstimateCell estimate={report.economics[key]} format={format} />} />}
+      {showKnowledge && <>
+      <MetricsTable title="Health" reports={reports}
+        rows={[[ 'Memory score', 'memory_score' ], [ 'Traceability score', 'traceability_score' ], [ 'Validation score', 'validation_score' ]]}
+        render={(report, key) => <HealthScore score={report.health[key]} />} />
       <MetricsTable title="Memory usage" reports={reports} rows={INVENTORY} render={(report, key) => amount(report.inventory[key])} />
       <MetricsTable title="Architecture evidence" reports={reports} rows={ARCHITECTURE}
-        render={(report, key) => key === 'constraint_coverage' ? <HealthScore score={report.architecture[key]} />
-          : amount(report.architecture[key])} />
-      <MetricsTable title="Knowledge capture" reports={reports} rows={CAPTURE} render={(report, key) => amount(report.capture[key])} />
+        render={(report, key) => {
+          const value = report.architecture[key];
+          if (key === 'constraint_coverage' && value?.denominator === 0) return 'No active constraints recorded';
+          return typeof value === 'object' && value ? <HealthScore score={value} /> : amount(value);
+        }} />
+      <MetricsTable title="Knowledge capture" reports={reports} rows={CAPTURE} render={(report, key) => amount(report.capture[key])} /></>}
       <details className="detail effectiveness-metrics">
         <summary>Methodology and evidence limits</summary>
         <dl className="effectiveness-methodology">
@@ -271,7 +276,6 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
             <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
           {ECONOMICS.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{reports[0].economics[key].methodology}</dd></div>)}
         </dl>
-      </details>
       </details>
     </>}
   </>;

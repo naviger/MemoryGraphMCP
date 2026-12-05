@@ -46,6 +46,7 @@ from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery, TimelineEntry
 from app.domain.project_guidance import (
     GuidanceDraft,
     GuidanceScope,
@@ -1455,6 +1456,101 @@ class ArangoArchitectureRepository:
             },
         )
         return next(iter(rows))
+
+    def project_timeline(
+        self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
+    ) -> ProjectTimeline:
+        rows = list(self._database().aql.execute(
+            """
+            LET graph_items = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed
+                FILTER node.metadata.capture_project == null OR node.metadata.capture_project == @project
+                FILTER node.metadata.workspace_project == null OR node.metadata.workspace_project == @project
+                LET observation_kind = node.source IN ["commit", "pull_request", "index"] ? node.source : "observation"
+                LET milestones = (
+                  node.entity_type == "Task" ? [
+                    {kind:"task", action:"Created", time:node.created_at, basis:"recorded"},
+                    {kind:"task", action:"Started", time:node.started_at, basis:"occurred"},
+                    {kind:"task", action:node.status == "cancelled" ? "Cancelled" : "Completed", time:node.ended_at, basis:"occurred"}
+                  ] :
+                  node.entity_type == "Observation" && node.source != "ci" ? [
+                    {kind:observation_kind, action:"Captured", time:node.timestamp, basis:"occurred"}
+                  ] :
+                  node.entity_type IN ["Constraint", "Goal", "Risk"] ? [
+                    {kind:LOWER(node.entity_type), action:"Recorded", time:node.created_at, basis:"recorded"},
+                    {kind:LOWER(node.entity_type), action:"Updated", time:node.updated_at != node.created_at ? node.updated_at : null, basis:"recorded"}
+                  ] : []
+                )
+                FOR item IN milestones
+                  FILTER item.time != null AND (@kind == null OR item.kind == @kind)
+                  RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
+                          action:item.action, timestamp:item.time, basis:item.basis,
+                          source:node.source, destination:"entities", key:node._key}
+            )
+            LET deliveries = (
+              FOR node IN @@nodes
+                FILTER @kind == null OR @kind == "deployment"
+                FILTER node._key IN @allowed AND node.entity_type == "Observation"
+                FILTER node.metadata.workspace_project == @project
+                FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
+                  FILTER commit.delivery == "deployed" AND commit.delivery_url != null
+                  RETURN {id:CONCAT(node._key, ":deployment:", commit.repository_key, ":", commit.sha),
+                          kind:"deployment", title:node.name, action:"Deployment reported", timestamp:node.timestamp,
+                          basis:"recorded", source:"Task completion evidence", destination:"entities", key:node._key}
+            )
+            LET journal_items = (
+              FOR event IN @@events
+                FILTER event.project_key == @project
+                LET item = (
+                  event.event_type == "test.run.finished" ? {
+                    kind:"test_run", title:CONCAT("CI run ", event.payload.run_id), action:event.payload.status,
+                    time:event.payload.finished_at, basis:"occurred", destination:"Testing", source:event.payload.source
+                  } :
+                  event.event_type == "project.guidance.published" ? {
+                    kind:"guidance", title:CONCAT("Project guidance v", event.version), action:"Published",
+                    time:event.published_at, basis:"recorded", destination:"Guidance", source:"Project guidance"
+                  } :
+                  event.event_type IN ["task.completed", "task.upserted"] && event.outcome == "applied"
+                    && event.task_key IN @allowed ? {
+                    kind:"task", title:NOT_NULL(event.payload.name, DOCUMENT(@nodes_name, event.task_key).name),
+                    action:event.event_type == "task.completed" ? "Tracker completion" : "Tracker update",
+                    time:event.occurred_at, basis:"occurred", destination:"entities", key:event.task_key, source:event.source
+                  } :
+                  event.event_type == "development.outcome" && event.outcome.memory_evaluation != null ? {
+                    kind:"evaluation", title:event.outcome.memory_evaluation.pair_id,
+                    action:event.outcome.memory_evaluation.condition == "memorygraph" ? "Memory-assisted trial" : "Repository-only trial",
+                    time:event.outcome.occurred_at, basis:"occurred", destination:"Effectiveness", source:"Codex evaluation"
+                  } : null
+                )
+                FILTER item != null AND item.title != null AND item.time != null
+                FILTER @kind == null OR item.kind == @kind
+                RETURN {id:event._key, kind:item.kind, title:item.title, action:item.action,
+                        timestamp:item.time, basis:item.basis, source:item.source,
+                        destination:item.destination, key:item.key}
+            )
+            FOR item IN UNION(graph_items, deliveries, journal_items, @documents)
+                LET millis = DATE_TIMESTAMP(item.timestamp)
+                FILTER millis != null
+                LET timestamp = DATE_ISO8601(millis)
+                LET day = LEFT(timestamp, 10)
+                FILTER (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                SORT millis DESC, item.id ASC
+                LIMIT @offset, @fetch
+                RETURN MERGE(item, {timestamp})
+            """,
+            bind_vars={
+                "@nodes": self._entities, "@events": self._events, "nodes_name": self._entities,
+                "project": project, "allowed": allowed, "kind": query.kind,
+                "start": query.start.isoformat() if query.start else None,
+                "end": query.end.isoformat() if query.end else None,
+                "offset": query.offset, "fetch": query.limit + 1, "documents": document_entries,
+            },
+        ))
+        return ProjectTimeline(
+            entries=[TimelineEntry.model_validate(row) for row in rows[:query.limit]],
+            next_offset=query.offset + query.limit if len(rows) > query.limit else None,
+        )
 
     def effectiveness_events(
         self, project: str, repository: str | None, start: str | None, end: str | None,

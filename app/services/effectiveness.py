@@ -222,9 +222,21 @@ class EffectivenessService:
             node["type"] == "ADR" and not node["memory_key"] for node in nodes
         )
 
+        code = {node["key"] for node in nodes if node["type"] in {
+            "Service", "SourceFile", "Module", "Class", "Function", "ApiEndpoint",
+        }}
+        adr_code_links, adr_test_links = set(), set()
         constraints_with_tests, tests_with_constraints, services_with_adrs = set(), set(), set()
         for link in links:
             source, target = link["source"], link["target"]
+            if link["type"] == "implements" and source in code and target in by_type["ADR"]:
+                adr_code_links.add((target, source))
+            if link["type"] == "implemented_by" and source in by_type["ADR"] and target in code:
+                adr_code_links.add((source, target))
+            if link["type"] == "validated_by" and source in by_type["ADR"] and target in by_type["TestSuite"]:
+                adr_test_links.add((source, target))
+            if link["type"] == "validates" and source in by_type["TestSuite"] and target in by_type["ADR"]:
+                adr_test_links.add((target, source))
             if link["type"] == "validated_by" and source in by_type["Constraint"] and target in by_type["TestSuite"]:
                 if source in active:
                     constraints_with_tests.add(source)
@@ -305,6 +317,9 @@ class EffectivenessService:
                 "adr_conflicts_resolved": resolved, "constraint_violations": sum(len(r.violated_constraints) for r in reports),
                 "constraint_coverage": rate(len(constraints_with_tests), len(active)),
                 "services_linked_to_adrs": len(services_with_adrs), "tests_linked_to_constraints": len(tests_with_constraints),
+                "adr_code_links": len(adr_code_links), "adr_test_links": len(adr_test_links),
+                "adrs_with_code": rate(len({adr for adr, _ in adr_code_links}), adr_count),
+                "adrs_with_tests": rate(len({adr for adr, _ in adr_test_links}), adr_count),
             },
             capture={
                 "automatic_observations": automatic_obs, "manual_observations": types["Observation"] - automatic_obs,
@@ -324,7 +339,7 @@ class EffectivenessService:
             methodology={
                 "inventory": "Current graph snapshot. Repository scope includes indexed entities and directly linked evidence. Historical selectors apply to dated activity.",
                 "delivery": "Unique changes explicitly reported as agent or human. Agent first-pass and retry rates use reported outcomes or the earliest imported CI run with a first attempt for the exact commit and repository. CI retries count imported non-cancelled reruns. Task finishes combine applied tracker events and reported task outcomes; duration requires an explicit start.",
-                "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test.",
+                "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test. ADR evidence counts unique ADR-to-code or ADR-to-test pairs; summary rates use all scoped ADRs.",
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
                 "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",
                 "memory_quality": "Reviewer-scored pairs require the same repository, case ID, model, setup, base revision, and expected evidence. Decision and revision rates count a missing citation as incorrect. Corrections are compared only when both runs completed and both counts are recorded. Evaluation trials are excluded from delivery totals.",

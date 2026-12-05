@@ -41,6 +41,7 @@ from app.domain.test_runs import (
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
 from app.repositories.project_workspace import ProjectWorkspaceRepository
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
 
 _LINK_TYPES: list[EntityType] = ["ADR", "Service", "SourceFile", "TestSuite"]
 
@@ -232,6 +233,31 @@ class ReviewDetailService:
             ),
             last_index_date=scope.last_index_date,
         )
+
+    async def get_project_timeline(self, key: str, query: ProjectTimelineQuery) -> ProjectTimeline | None:
+        return await anyio.to_thread.run_sync(self._get_project_timeline, key, query)
+
+    def _get_project_timeline(self, key: str, query: ProjectTimelineQuery) -> ProjectTimeline | None:
+        if not self.architecture or not isinstance(self.architecture.read_entity(key), Project):
+            return None
+        scope = self.architecture.project_scope(key, include_details=False)
+        entries = []
+        if query.kind in (None, "adr"):
+            linked = sorted({node.memory_key for node in scope.entities if node.memory_key})
+            for doc in self.memory.project_documents(key, scope.repository_names, linked, "", None):
+                if doc.kind != "adr":
+                    continue
+                for action, basis, stamp in (
+                    ("Recorded", "recorded", doc.recorded_date),
+                    ("Effective", "effective", doc.effective_date),
+                ):
+                    if stamp:
+                        entries.append({
+                            "id": f"adr:{doc.key}:{basis}", "kind": "adr", "title": doc.title,
+                            "action": action, "timestamp": stamp.isoformat(), "basis": basis,
+                            "source": doc.source, "destination": "records", "key": doc.key,
+                        })
+        return self.architecture.project_timeline(key, [node.key for node in scope.entities], query, entries)
 
     def _get_project(
         self, key: str, query: str, as_of: date | None

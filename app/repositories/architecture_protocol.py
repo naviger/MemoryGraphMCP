@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Protocol
 
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
 from app.domain.architecture import (
     ArchitectureEntity,
     ArchitectureIndex,
@@ -118,6 +119,10 @@ class ArchitectureRepository(Protocol):
     def replace_index(
         self, index: ArchitectureIndex, *, capture_order: str | None = None,
     ) -> int: ...
+
+    def project_timeline(
+        self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
+    ) -> ProjectTimeline: ...
 
     def read_entity(self, key: str) -> ArchitectureEntity | None: ...
 

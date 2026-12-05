@@ -8,6 +8,7 @@ import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
 import { ProjectHealth, ProjectTesting } from './ProjectTesting.jsx';
+import { ProjectTimeline } from './ProjectTimeline.jsx';
 import { Network, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
@@ -122,13 +123,41 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
   );
 }
 
-const TABS = ['Overview', 'Guidance', 'Decisions', 'Code', 'Testing', 'Source Control', 'Memory', 'Review', 'Token usage', 'Effectiveness'];
-
+const GROUPS = {
+  Overview: ['Overview'],
+  Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
+  Engineering: ['Code', 'Source Control', 'Testing'],
+  Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health'],
+  Timeline: ['Timeline'],
+  Review: ['Review'],
+};
+const TABS = Object.keys(GROUPS);
+const LEAVES = Object.values(GROUPS).flat();
 const tabSlug = (name) => name.toLowerCase().replaceAll(' ', '-');
 
 function projectTab(requested) {
-  const tab = requested === 'Changes' ? 'Source Control' : requested;
-  return TABS.includes(tab) ? tab : 'Overview';
+  const value = tabSlug(requested ?? '');
+  if (value === 'changes') return 'Source Control';
+  if (value === 'memory') return 'Memory documents';
+  const group = TABS.find((item) => tabSlug(item) === value);
+  return group ? GROUPS[group][0] : LEAVES.find((item) => tabSlug(item) === value) ?? 'Overview';
+}
+
+function ProjectTabBar({ options, active, label, prefix, select }) {
+  return <div role="tablist" aria-label={label} className={`project-tabs ${prefix}`}
+    onKeyDown={(event) => {
+      const index = options.indexOf(active);
+      const next = { ArrowRight: (index + 1) % options.length,
+        ArrowLeft: (index + options.length - 1) % options.length, Home: 0, End: options.length - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(options[next]);
+      event.currentTarget.querySelectorAll('[role="tab"]')[next].focus();
+    }}>
+    {options.map((name) => <button type="button" key={name} role="tab" id={`${prefix}-tab-${tabSlug(name)}`}
+      aria-controls={`${prefix}-panel-${tabSlug(name)}`} aria-selected={active === name}
+      tabIndex={active === name ? 0 : -1} onClick={() => select(name)}>{name}</button>)}
+  </div>;
 }
 
 function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthorized, active }) {
@@ -248,28 +277,16 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
     <PreviewLink entityKey={doc.key} navigate={navigate}>{doc.title}</PreviewLink>
   );
   const code = project.entities.filter((item) => CODE_TYPES.has(item.entity_type));
-  return <>
-    <div role="tablist" aria-label="Project sections" className="project-tabs"
-      onKeyDown={(event) => {
-        const index = TABS.indexOf(tab);
-        const next = { ArrowRight: (index + 1) % TABS.length,
-          ArrowLeft: (index + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 }[event.key];
-        if (next === undefined) return;
-        event.preventDefault();
-        setTab(TABS[next]);
-        event.currentTarget.querySelectorAll('[role="tab"]')[next].focus();
-      }}>
-      {TABS.map((name) => (
-        <button type="button" key={name} role="tab" id={`project-tab-${tabSlug(name)}`}
-          aria-controls={`project-panel-${tabSlug(name)}`} aria-selected={tab === name}
-          tabIndex={tab === name ? 0 : -1} onClick={() => setTab(name)}>{name}</button>
-      ))}
-    </div>
-    {[
+  const group = TABS.find((name) => GROUPS[name].includes(tab));
+  const subtabs = GROUPS[group];
+  const panels = [
       ['Token usage', tab === 'Token usage' && <TokenUsagePage projectKey={project.key}
         token={token} onUnauthorized={onUnauthorized} embedded />],
-      ['Effectiveness', tab === 'Effectiveness' && <EffectivenessPage projectKey={project.key}
-        projects={[project]} token={token} onUnauthorized={onUnauthorized} embedded />],
+      ...[['Effectiveness', 'effectiveness'], ['Costs', 'costs'], ['Knowledge health', 'knowledge']].map(([name, section]) =>
+        [name, tab === name && <EffectivenessPage key={section} projectKey={project.key} projects={[project]}
+          token={token} onUnauthorized={onUnauthorized} embedded section={section} />]),
+      ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} token={token}
+        navigate={navigate} onUnauthorized={onUnauthorized} />],
       ['Overview', tab === 'Overview' && <>
         <ProjectWorkspace projectKey={project.key} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
         <CaptureStatus projectKey={project.key} token={token} />
@@ -294,7 +311,7 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
         onUnauthorized={onUnauthorized} active={tab === 'Testing'} />],
       ['Source Control', <ProjectChanges projectKey={project.key} token={token}
         onUnauthorized={onUnauthorized} active={tab === 'Source Control'} />],
-      ['Memory', <InventoryGroup title="Memory documents" items={project.documents} open renderItem={(doc) => (
+      ['Memory documents', <InventoryGroup title="Memory documents" items={project.documents} open renderItem={(doc) => (
         <>
           <PreviewLink entityKey={doc.key} navigate={navigate}>{doc.title}</PreviewLink>
           <p className="muted">{[doc.kind, doc.status, doc.reason, doc.source].filter(Boolean).join(' · ')}</p>
@@ -304,10 +321,20 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
       )} />],
       ['Review', <ProjectReview projectKey={project.key} entities={project.entities} asOf={asOf} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} active={tab === 'Review'} />],
-    ].map(([name, panel]) => (
-      <section key={name} role="tabpanel" id={`project-panel-${tabSlug(name)}`} aria-labelledby={`project-tab-${tabSlug(name)}`}
-        hidden={tab !== name} className="project-tab-panel">{panel}</section>
-    ))}
+  ];
+  const panel = panels.find(([name]) => name === tab)?.[1];
+  return <>
+    <ProjectTabBar options={TABS} active={group} label="Project sections" prefix="project-section"
+      select={(name) => setTab(GROUPS[name][0])} />
+    <section role="tabpanel" id={`project-section-panel-${tabSlug(group)}`}
+      aria-labelledby={`project-section-tab-${tabSlug(group)}`} className="project-tab-panel">
+      {subtabs.length > 1 ? <>
+        <ProjectTabBar options={subtabs} active={tab} label={`${group} sections`} prefix="project-subsection"
+          select={setTab} />
+        <div role="tabpanel" id={`project-subsection-panel-${tabSlug(tab)}`}
+          aria-labelledby={`project-subsection-tab-${tabSlug(tab)}`}>{panel}</div>
+      </> : panel}
+    </section>
   </>;
 }
 
@@ -350,8 +377,6 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
     <InspectorView token={token} navigate={navigate} onUnauthorized={onUnauthorized}>
       <section className="project-page">
         <header className="page-heading"><div><div className="heading-with-help"><h1>Project Overview</h1><ContextHelp topic={projectHelpTopics[tab]} /></div>
-          <p>Browse graph entities and memory documents associated with a project.</p></div></header>
-        <header className="page-heading"><div><h1>Project Overview</h1>
           <p>Manage project work and explore its architectural memory.</p></div></header>
         {!projectKey && <p className="muted">Choose a project in the top bar to browse its inventory.</p>}
         <form className="detail ask-form" onSubmit={(event) => {

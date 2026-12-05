@@ -46,6 +46,7 @@ from app.domain.models import (
     ReviewQueue,
     ReviewQueueQuery,
 )
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
 from app.domain.project_changes import ChangeView, ProjectChanges
 from app.domain.project_guidance import GuidanceApproval, GuidanceDraftInput, GuidanceEditor
 from app.domain.review_details import (
@@ -328,6 +329,16 @@ def build_review_router(
         await measure(request, response, actual, query.query, matches,
                       project=query.project_key, baseline=document_baseline(hit.document for hit in hits),
                       entities=len(matches), path=f"{query.mode} → {actual.lower()} excerpts")
+        return result
+
+    @router.get("/projects/{key}/timeline")
+    async def get_project_timeline(
+        key: MemoryKey, query: Annotated[ProjectTimelineQuery, Query()], response: Response,
+    ) -> ProjectTimeline:
+        result = await details.get_project_timeline(key, query)
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/projects/{key}")

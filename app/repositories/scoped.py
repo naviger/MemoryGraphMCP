@@ -229,6 +229,12 @@ class ScopedGraph(_Scoped):
             scope = operation(*args, **kwargs)
             return scope.model_copy(update={"entity_keys": _filtered(keys, scope.entity_keys),
                                             "adr_keys": _filtered(docs, scope.adr_keys)})
+        if name == "project_timeline":
+            project, allowed, query, documents = args
+            access.require(project)
+            _, entities, records = auth.project_scope(access, project)
+            return operation(project, _filtered(entities, allowed), query,
+                             [item for item in documents if item["key"] in records])
         if name in {"effectiveness_graph", "effectiveness_events"}:
             access.require(args[0])
             if name == "effectiveness_graph":
