@@ -6,6 +6,7 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
+import { GitHubHistoryTrack } from './GitHubHistoryTrack.jsx';
 import { fetchRelatedTimeline } from './timelineEvidence.js';
 import { codeLifetimes, layoutTimeline, preservedScrollLeft, timelineCenter } from './timelineLayout.js';
 
@@ -320,6 +321,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const [collapsed, setCollapsed] = useState({});
   const [codeSource, setCodeSource] = useState('github');
   const [codeLimit, setCodeLimit] = useState(8);
+  const [githubHistory, setGitHubHistory] = useState(null);
   const [anchor, setAnchor] = useState(null);
   const [connections, setConnections] = useState(null);
   const scroller = useRef(null);
@@ -330,6 +332,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const invalidDates = Boolean(start && end && start > end);
   const filter = JSON.stringify([selected, start, end]);
   const base = `/projects/${encodeURIComponent(projectKey)}/timeline`;
+  const githubEndpoint = `/projects/${encodeURIComponent(projectKey)}/github-history`;
+  const githubFilter = JSON.stringify([projectKey, start, end]);
+  const showGitHub = codeSource !== 'local';
+  const history = showGitHub && githubHistory?.filter === githubFilter ? githubHistory : null;
+  const historyEvents = history?.data?.events ?? NO_ENTRIES;
   const visibleConnections = connections?.anchor === anchor && connections?.filter === filter ? connections : null;
   const entries = useMemo(() => {
     const combined = new Map(page.entries.map((entry) => [entry.id, entry]));
@@ -342,7 +349,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const allCode = page.filter === filter ? page.code ?? NO_ENTRIES : NO_ENTRIES;
   const code = useMemo(() => allCode.flatMap((file) => {
     const events = file.events.filter((event) => CODE_ACTIONS[event.action] &&
-      (codeSource === 'all' || event.source === codeSource));
+      (codeSource === 'all' ? event.source !== 'github' : codeSource === 'local' && event.source === 'local'));
     return events.length ? [{ ...file, events }] : [];
   }), [allCode, codeSource]);
   const testDays = page.filter === filter ? page.testDays ?? NO_ENTRIES : NO_ENTRIES;
@@ -351,8 +358,8 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const testDates = useMemo(() => testDays.filter((day) =>
     (showCI && day.latest_run) || (showChecks && day.reports.length)).map((day) => day.day),
   [showCI, showChecks, testDays]);
-  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates, GROUP_BY_KIND),
-    [entries, viewport, zoom.scale, zoomAnchor, code, testDates]);
+  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates, GROUP_BY_KIND, historyEvents),
+    [entries, viewport, zoom.scale, zoomAnchor, code, testDates, historyEvents]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -410,6 +417,25 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     if (enabled) fetchPage(0, controller, true);
     return () => controller.abort();
   }, [filter, projectKey, token, onUnauthorized]); // filter contains selected types and both dates
+
+  useEffect(() => {
+    if (!showGitHub || invalidDates) return;
+    const controller = new AbortController();
+    setGitHubHistory(null);
+    const params = new URLSearchParams();
+    if (start) params.set('start', start);
+    if (end) params.set('end', end);
+    reviewRequest(`${githubEndpoint}?${params}`, { token, signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) setGitHubHistory({ filter: githubFilter, data });
+      })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) onUnauthorized();
+        else setGitHubHistory({ filter: githubFilter, error: error.message });
+      });
+    return () => controller.abort();
+  }, [end, githubEndpoint, githubFilter, invalidDates, onUnauthorized, showGitHub, start, token]);
 
   useEffect(() => {
     if (!anchor) return;
@@ -528,14 +554,26 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
             {label}
           </button>)}
         </div>
-        <span className="timeline-code timeline-code-key"><i data-action="created" /> Added
-          <i data-action="changed" /> Changed <i data-action="deleted" /> Removed</span>
-        <span className="muted">{code.length ? `${code.length} files` : codeSource === 'github' ? 'No GitHub commit changes captured in these dates.' : 'No matching file changes in these dates.'}</span>
+        {showGitHub && !invalidDates && <>
+          {!history && <span role="status">Loading GitHub history…</span>}
+          {history?.error && <span role="status">{history.error}</span>}
+          {history?.data && <span className="muted">
+            {historyEvents.length ? `GitHub · ${history.data.branch}` : 'No GitHub changes in these dates.'}
+            {history.data.truncated && ' · Showing recent history'}
+          </span>}
+        </>}
+        {codeSource !== 'github' && <span className="muted">{code.length ? `${code.length} local files` : 'No local file changes in these dates.'}</span>}
         {code.length > codeLimit && <button type="button" className="button outlined" onClick={() => setCodeLimit(codeLimit + 20)}>
           Show more files
         </button>}
       </div>,
     },
+    ...(historyEvents.length ? [
+      { id: 'pulls', label: <strong>Merged PRs</strong>, content: <GitHubHistoryTrack kind="pull"
+        events={historyEvents} layout={layout} endpoint={githubEndpoint} token={token} onUnauthorized={onUnauthorized} /> },
+      { id: 'branch-commits', label: <strong>Other commits</strong>, content: <GitHubHistoryTrack kind="commit"
+        events={historyEvents} layout={layout} endpoint={githubEndpoint} token={token} onUnauthorized={onUnauthorized} /> },
+    ] : []),
     ...code.slice(0, codeLimit).map((file) => {
       const id = JSON.stringify([file.repository_key, file.path]);
       return {

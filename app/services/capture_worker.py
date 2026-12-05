@@ -305,15 +305,18 @@ class CaptureWorker:
             ))
         return {"snapshot_fingerprints": fingerprints} if self.since else None
 
-    async def read_github(self, checkpoint: CaptureCheckpoint) -> dict:
+    def github_client(self) -> httpx.AsyncClient:
         headers = {"Accept": "application/vnd.github+json"}
         token = self.settings.ci_github_read_token
         if token:
             headers["Authorization"] = f"Bearer {token.get_secret_value()}"
-        async with httpx.AsyncClient(
+        return httpx.AsyncClient(
             base_url=f"https://api.github.com/repos/{self.settings.capture_github_repository}/",
             headers=headers, timeout=10,
-        ) as github:
+        )
+
+    async def read_github(self, checkpoint: CaptureCheckpoint) -> dict:
+        async with self.github_client() as github:
             return await self.scan_github(github, checkpoint)
 
     async def scan_github(self, github: httpx.AsyncClient, checkpoint: CaptureCheckpoint) -> dict:

@@ -1,11 +1,12 @@
 """Project-granted task and knowledge capture endpoints."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
+import re
 
 import anyio
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import ValidationError
 
 from app.auth.permissions import WRITER_REQUIRED, writer_subject
@@ -14,6 +15,7 @@ from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureHistoryInput
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import SuggestionDecision
 from app.domain.models import MemoryKey
+from app.services.github_history import GitHubFiles, GitHubHistory, HistoryKind, read_files, read_history
 from app.domain.project_workspace import (
     AssistDraft,
     RecommendAgent,
@@ -186,6 +188,49 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def resolve_suggestion(project: MemoryKey, observation: MemoryKey, data: SuggestionDecision, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.graph.resolve_suggestion, project, observation, data, actor)
+
+    def github_source(project, request):
+        authorize(project, request)
+        worker = (capture_workers or {}).get(project)
+        if not worker or not worker.settings.capture_github_repository:
+            raise HTTPException(404, "GitHub history is not configured for this project")
+        return worker
+
+    @router.get("/{project}/github-history")
+    async def github_history(
+        project: MemoryKey, request: Request, response: Response,
+        start: date | None = None, end: date | None = None,
+    ) -> GitHubHistory:
+        worker = github_source(project, request)
+        if start and end and start > end:
+            raise HTTPException(422, "Start date must not be after end date")
+        try:
+            async with worker.github_client() as client:
+                history = await read_history(client, worker.settings.capture_github_repository,
+                                             worker.settings.ci_github_branch, start, end)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "GitHub history is temporarily unavailable") from exc
+        response.headers["Cache-Control"] = "private, max-age=60"
+        return history
+
+    @router.get("/{project}/github-history/{kind}/{ref}/files")
+    async def github_history_files(
+        project: MemoryKey, kind: HistoryKind, ref: str, request: Request, response: Response,
+    ) -> GitHubFiles:
+        worker = github_source(project, request)
+        pattern = r"[1-9][0-9]{0,9}" if kind == "pull" else r"[0-9a-f]{40}"
+        if not re.fullmatch(pattern, ref):
+            raise HTTPException(422, "Invalid GitHub reference")
+        try:
+            async with worker.github_client() as client:
+                files = await read_files(client, kind, ref)
+        except httpx.HTTPStatusError as exc:
+            code = 404 if exc.response.status_code == 404 else 502
+            raise HTTPException(code, "GitHub file changes are unavailable") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "GitHub file changes are temporarily unavailable") from exc
+        response.headers["Cache-Control"] = "private, max-age=60"
+        return files
 
     @router.get("/{project}/capture")
     async def capture_status(project: MemoryKey, request: Request) -> CaptureStatus:

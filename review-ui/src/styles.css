@@ -790,3 +790,9 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .timeline-test-detail dl, .timeline-test-detail dl div { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0; }
 .timeline-test-detail dl { gap: .7rem; }
 .timeline-test-detail dd { margin: 0; font-weight: 700; }
+.timeline-github-detail {
+  position: sticky; left: 0; width: max-content; max-width: min(60vw, 44rem);
+  padding: .55rem .75rem; overflow-wrap: anywhere;
+}
+.timeline-github-detail ul { max-height: 14rem; overflow-y: auto; margin: .4rem 0; padding-inline-start: 1.15rem; }
+.timeline-github-detail label { margin-bottom: .5rem; }

@@ -25,7 +25,7 @@ function advanceUnit(timestamp, scale, count) {
   return date.getTime();
 }
 
-export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = [], testDates = [], groupByKind = {}) {
+export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, code = [], testDates = [], groupByKind = {}, historyEvents = []) {
   const { days, visible, bucket } = SCALES[scale];
   const edge = testDates.length ? 80 : EDGE;
   const pixelsPerMs = Math.max(90, (viewport - edge * 2) / visible) / (days * DAY);
@@ -33,6 +33,7 @@ export function layoutTimeline(entries, viewport, scale = 'day', anchor = null, 
   const allTimes = [
     ...times,
     ...code.flatMap((file) => file.events.map((event) => Date.parse(event.timestamp))),
+    ...historyEvents.map((event) => Date.parse(event.timestamp)),
     ...testDates.map((date) => Date.parse(date + 'T12:00:00Z')),
   ];
   const earliest = allTimes.reduce((min, time) => Math.min(min, time), Infinity);
