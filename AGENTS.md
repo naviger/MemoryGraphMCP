@@ -25,3 +25,7 @@ past agent executions available as read-only history.
 - Reuse one feature worktree for a change and its follow-ups. Before pruning worktrees or deleting branches, check for local edits and unique commits. Account for squash merges and cherry-picks, and preserve any uncertain work.
 - When the requested outcome includes merge and deployment, verify the GitHub merge, fast-forward local `main` when authorized, and deploy via `python scripts/local_deploy.py deploy`. Use `python scripts/local_deploy.py status` to confirm local HEAD, remote main, and both running image revisions agree. Report any pending step explicitly.
 - Use Git, GitHub, and the running stack to verify live state. Record the exact implementation, merge, and deployment SHAs and actual checks in MemoryGraphMCP.
+
+## References in responses
+
+- Always name the type of object you reference and include a direct link when one is available. For example, identify a Git commit, pull request, task, or file before giving its SHA, number, or name.
