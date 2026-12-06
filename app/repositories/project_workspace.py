@@ -19,6 +19,7 @@ from app.domain.architecture import (
     Task,
     architecture_key,
 )
+from app.domain.audit_export import build_audit_bundle
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.execution_usage import ExecutionAttempt, ExecutionUsage
 from app.domain.project_workspace import (
@@ -42,6 +43,10 @@ class ProjectWorkspaceRepository:
 
     def entities(self, project):
         return self.graph.project_scope(project, strict_scope=True).entities
+
+    def audit_export(self, project, window):
+        events = self.graph.project_audit_events(project, window.start, window.end)
+        return build_audit_bundle(project, window, events), len(events)
 
     def task(self, project, key):
         if not any(

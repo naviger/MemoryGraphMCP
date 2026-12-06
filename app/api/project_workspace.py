@@ -7,11 +7,13 @@ import re
 
 import anyio
 import httpx
+import structlog
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 
-from app.auth.permissions import WRITER_REQUIRED, writer_subject
+from app.auth.permissions import WRITER_REQUIRED, access_role, writer_subject
 from app.auth.project_access import current_project_access
+from app.domain.audit_export import AuditExportWindow
 from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureHistoryInput, CaptureStatus
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import SuggestionDecision
@@ -63,6 +65,24 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             "agents": executor.modes(),
             "draft_available": bool(executor.local.url),
         }
+
+    @router.get("/{project}/audit-export")
+    async def audit_export(project: MemoryKey, window: Annotated[AuditExportWindow, Query()],
+                           request: Request):
+        claims = getattr(request.state, "auth_claims", {})
+        actor = writer_subject(claims)
+        if actor is None or access_role(claims) != "admin":
+            raise HTTPException(403, "An administrator must export project audit events")
+        authorize(project, request)
+        archive, count = await invoke(workspace.audit_export, project, window)
+        structlog.get_logger().info(
+            "project_audit_exported", project_key=project, actor=actor,
+            start=window.start.isoformat(), end=window.end.isoformat(), records=count,
+        )
+        return Response(archive, media_type="application/zip", headers={
+            "Content-Disposition": 'attachment; filename="project-audit.zip"',
+            "Cache-Control": "no-store",
+        })
 
     @router.post("/{project}/workspace")
     async def create(project: MemoryKey, draft: WorkDraft, request: Request):

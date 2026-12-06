@@ -590,6 +590,22 @@ Snapshots cover current approved project knowledge. The database retains
 guidance drafts, earlier publications, global guidance, supersession links,
 and search embeddings.
 
+### Project audit export
+
+Authenticated administrators can download one project's audit events from
+`GET /api/review/projects/{project}/audit-export?start=2026-01-01&end=2026-02-01`.
+Dates are UTC, the end is exclusive, and a request may span at most 31 days and
+10,000 events. Use shorter, adjacent windows if the export exceeds the limit.
+The ZIP contains a manifest with the schema version, coverage, count and SHA-256
+checksum, plus the ordered `events.jsonl` file. Tracker and CI events use their
+recorded time; guidance uses its publication time.
+
+The export covers tracker task events, CI outcomes and project guidance
+publications. It excludes local workspace-only task changes, identity-provider
+activity, unattributed events, raw payloads and guidance text. Successful bundle
+generation is logged. The endpoint does not write a bundle to server storage or
+modify the database.
+
 ### Automated knowledge capture
 
 The capture worker creates project-linked observations from commits, pull
