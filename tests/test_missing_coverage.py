@@ -201,7 +201,10 @@ def test_settings_effective_jwt_audience_uses_default() -> None:
 def test_settings_effective_jwt_issuer_uses_oidc_issuer() -> None:
     """Test that effective_jwt_issuer returns oidc_issuer when set."""
     settings = Settings(
+        _env_file=None,
         auth_required=True,
+        oidc_audience="memorygraphmcp",
+        oidc_jwks_uri="https://issuer.example/jwks",
         oidc_issuer="http://localhost:8080/realms/naviger"
     )
     assert settings.effective_jwt_issuer == "http://localhost:8080/realms/naviger"
@@ -248,10 +251,10 @@ def test_memory_document_round_trips_source_and_provenance() -> None:
 
 def test_settings_normalize_mcp_mount_path() -> None:
     """Test that mcp_mount_path is normalized to start with /."""
-    settings1 = Settings(mcp_mount_path="/mcp")
+    settings1 = Settings(_env_file=None, auth_required=False, mcp_mount_path="/mcp")
     assert settings1.mcp_mount_path == "/mcp"
 
-    settings2 = Settings(mcp_mount_path="mcp")
+    settings2 = Settings(_env_file=None, auth_required=False, mcp_mount_path="mcp")
     assert settings2.mcp_mount_path == "/mcp"
 
 

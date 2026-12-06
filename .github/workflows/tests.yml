@@ -27,17 +27,6 @@ jobs:
       - name: Run pytest
         id: pytest
         run: |
-          # Supply the non-secret local settings exercised by the coverage tests.
-          test ! -e .env
-          trap 'rm -f .env' EXIT
-          cat > .env <<'ENV'
-          ARANGO_HOST=http://localhost:8530
-          ARANGO_DATABASE=architecture
-          ARANGO_USERNAME=architect
-          MGMCP_OIDC_ISSUER=http://localhost:8080/realms/naviger
-          MGMCP_OIDC_AUDIENCE=memorygraphmcp
-          MGMCP_OIDC_JWKS_URI=http://localhost:8080/realms/naviger/protocol/openid-connect/certs
-          ENV
           result=0
           python -m pytest -p scripts.publish_test_run -o junit_family=xunit1 --junitxml=test-results.xml || result=$?
           echo "finished_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
