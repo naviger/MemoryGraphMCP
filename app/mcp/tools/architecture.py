@@ -47,8 +47,9 @@ def register_architecture_tools(
         """Read published global and project guidance separately, with accepted ADRs and active constraints.
 
         When working in a checkout, supply its linked repository key and exact commit SHA together.
-        Only decisions supported at that revision appear in decisions. Unknown decisions require
-        verification in the pinned checkout. Published prose and constraints remain current guidance.
+        Only decisions supported at that revision appear in decisions. Do not use unknown_decisions
+        as governing ADRs for the pin. If decisions is empty, find and cite the policy in the
+        pinned checkout. Published prose and constraints remain current guidance.
         """
         try:
             return await service.get_project_guidance(project_key, repository_key, commit)

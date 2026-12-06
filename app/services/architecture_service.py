@@ -69,7 +69,7 @@ class ArchitectureService:
                     decisions.append(decision.model_copy(update={"revision_evidence": evidence}))
                 else:
                     unknown.append(UnknownGuidanceDecision(
-                        record_key=decision.record_key, title=decision.title, status=decision.status,
+                        record_key=decision.record_key, title=decision.title,
                     ))
         else:
             decisions = self.memory.read_guidance_decisions(scope.adr_keys, as_of)
@@ -91,9 +91,11 @@ class ArchitectureService:
             decisions=decisions, constraints=constraints,
             revision=revision, unknown_decisions=unknown,
             revision_note=(
-                "Decisions require a direct, confidence-1 implementation link citing this exact repository and commit. "
-                "Unknown decisions lack exact proof. Verify them in the pinned checkout before applying them. "
-                "Constraints and published prose describe current policy and are not verified for this revision."
+                "Only entries in decisions are confirmed at the requested revision. "
+                "Do not cite entries in unknown_decisions as governing this commit, even if they are current policy. "
+                "If decisions is empty, use and cite the pinned checkout to establish which policy it implements. "
+                "Confirmation requires a direct, confidence-1 implementation link citing this repository and SHA. "
+                "Constraints and published prose are current and unverified for this revision."
                 if revision else None
             ),
             global_guidance=self.repository.read_guidance_state(None).published,

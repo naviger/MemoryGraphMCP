@@ -23,7 +23,7 @@ class GuidanceRevisionEvidence(BaseModel):
 class UnknownGuidanceDecision(BaseModel):
     record_key: MemoryKey
     title: str
-    status: ADRStatus | None = None
+    applicability: Literal["unknown"] = "unknown"
     reason: Literal["no_exact_implementation_evidence"] = "no_exact_implementation_evidence"
 
 
@@ -95,10 +95,10 @@ class ProjectGuidance(BaseModel):
     project_key: MemoryKey
     project_name: str
     as_of: date
-    decisions: list[GuidanceDecision]
     revision: GuidanceRevision | None = None
-    unknown_decisions: list[UnknownGuidanceDecision] = Field(default_factory=list)
     revision_note: str | None = None
+    decisions: list[GuidanceDecision]
+    unknown_decisions: list[UnknownGuidanceDecision] = Field(default_factory=list)
     constraints: list[GuidanceConstraint]
     global_guidance: PublishedGuidance | None = None
     published_guidance: PublishedGuidance | None = Field(default=None, description="Published project guidance")

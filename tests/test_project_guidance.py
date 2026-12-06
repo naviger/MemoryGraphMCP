@@ -130,6 +130,8 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
     assert [(decision.record_key, decision.reason) for decision in result.unknown_decisions] == [
         ("older", "no_exact_implementation_evidence"), ("newer", "no_exact_implementation_evidence"),
     ]
+    assert all(decision.applicability == "unknown" for decision in result.unknown_decisions)
+    assert all("status" not in decision.model_dump() for decision in result.unknown_decisions)
     with pytest.raises(ArchitectureGraphError, match="both repository_key and commit"):
         await service.get_project_guidance("example", "repo")
     with pytest.raises(ArchitectureGraphError, match="not a source repository"):
