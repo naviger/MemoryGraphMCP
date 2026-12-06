@@ -4,7 +4,10 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, Field
 
-CaptureStream = Literal["spool", "graph", "commits", "pulls", "index"]
+from app.domain.architecture import GitCommit
+from app.domain.models import MemoryKey
+
+CaptureStream = Literal["spool", "graph", "commits", "pulls", "index", "codex"]
 
 
 class CaptureCheckpoint(BaseModel):
@@ -15,6 +18,10 @@ class CaptureCheckpoint(BaseModel):
     observed_timestamp: AwareDatetime | None = None
     last_history_action: Literal["replay", "backfill"] | None = None
     last_history_completed: AwareDatetime | None = None
+    active: bool = True
+    failed_count: int | None = None
+    excluded_count: int | None = None
+    snapshot_fingerprints: dict[str, str] | None = Field(default=None, exclude=True)
     pending_count: int | None = None
     oldest_pending: AwareDatetime | None = None
     source_timestamp: AwareDatetime | None = None
@@ -34,7 +41,21 @@ class CaptureHistoryInput(BaseModel):
     since: AwareDatetime
 
 
+class CaptureRevision(BaseModel):
+    sha: GitCommit
+    timestamp: AwareDatetime | None = None
+    branch: str | None = None
+
+
+class RepositoryCaptureStatus(BaseModel):
+    key: MemoryKey
+    name: str
+    captured: CaptureRevision | None = None
+    indexed: CaptureRevision | None = None
+
+
 class CaptureStatus(BaseModel):
     configured: bool
     interval_seconds: int
     streams: list[CaptureCheckpoint] = Field(default_factory=list)
+    repositories: list[RepositoryCaptureStatus] = Field(default_factory=list)

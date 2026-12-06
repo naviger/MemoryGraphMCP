@@ -39,7 +39,9 @@ class MemoryRepository(Protocol):
     def list_adr_supersession_links(self, key: str) -> list[ReviewEntityLink]:
         ...
 
-    def create_adr(self, record: ArchitecturalDecisionRecord) -> ADRWriteResult:
+    def create_adr(
+        self, record: ArchitecturalDecisionRecord, *, project_key: str | None = None,
+    ) -> ADRWriteResult:
         ...
 
     def read_adr(self, key: str) -> ArchitecturalDecisionRecord:
@@ -89,7 +91,7 @@ class MemoryRepository(Protocol):
     ) -> MemoryRevalidationResult:
         ...
 
-    def read_guidance_decisions(self, keys: list[str], as_of: date) -> list[GuidanceDecision]: ...
+    def read_guidance_decisions(self, keys: list[str], as_of: date | None) -> list[GuidanceDecision]: ...
 
     def project_documents(
         self, project_key: str, repository_names: list[str], linked_keys: list[str],

@@ -99,3 +99,41 @@ def test_delivery_trend_uses_utc_mondays_and_deduplicated_task_finishes():
     assert [week.week_start.isoformat() for week in trend] == ["2026-11-09", "2026-11-16"]
     assert trend[0].human_changes == 1
     assert trend[1].agent_changes == 1 and trend[1].tasks_completed == 1
+
+
+def test_memory_quality_requires_matched_controls_and_completed_correction_pairs():
+    from app.domain.effectiveness import DevelopmentOutcome, MemoryEvaluation
+    from app.services.effectiveness import memory_quality
+
+    expected_sha, wrong_sha = "a" * 40, "b" * 40
+
+    def trial(pair, condition, *, good=True, completed=True, corrections=None, setup="same"):
+        return DevelopmentOutcome(
+            project_key="project", repository_key="repo", change_id=f"{pair}:{condition}",
+            actor="agent", occurred_at=datetime.fromisoformat("2026-01-01T00:00:00+00:00"),
+            evidence="Reviewed pinned run",
+            memory_evaluation=MemoryEvaluation(
+                pair_id=pair, condition=condition, model="codex-model", setup=setup,
+                base_commit=expected_sha, expected_decision="adr-1", expected_revision=expected_sha,
+                found_decision="adr-1" if good else None, cited_revision=expected_sha if good else wrong_sha,
+                completed=completed, corrections=corrections,
+            ),
+        )
+
+    results = memory_quality([
+        trial("one", "repository", good=False, corrections=2),
+        trial("one", "memorygraph", corrections=1),
+        trial("two", "repository", completed=False, corrections=0),
+        trial("two", "memorygraph", corrections=0),
+        trial("three", "repository"),
+        trial("three", "memorygraph", setup="different"),
+        trial("four", "memorygraph"),
+    ])
+    assert results.matched_pairs == 2 and results.unmatched_trials == 3
+    assert results.repository.decision_accuracy.percent == 50
+    assert results.repository.revision_accuracy.percent == 50
+    assert results.memorygraph.completed.percent == 100
+    assert results.repository.completed.percent == 50
+    assert results.correction_pairs == 1
+    assert results.corrections_per_task_saved == 1
+    assert memory_quality([]).repository.decision_accuracy.percent is None

@@ -3,8 +3,28 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
 
-from app.domain.architecture import EnforcementStatus
-from app.domain.models import EvidenceCitation, MemoryKey
+from app.domain.architecture import EnforcementStatus, GitCommit
+from app.domain.models import ADRStatus, EvidenceCitation, MemoryKey
+
+
+class GuidanceRevision(BaseModel):
+    repository_key: MemoryKey
+    commit: GitCommit
+
+
+class GuidanceRevisionEvidence(BaseModel):
+    entity_key: MemoryKey
+    name: str
+    source: str
+    path: str | None = None
+    url: str | None = None
+
+
+class UnknownGuidanceDecision(BaseModel):
+    record_key: MemoryKey
+    title: str
+    applicability: Literal["unknown"] = "unknown"
+    reason: Literal["no_exact_implementation_evidence"] = "no_exact_implementation_evidence"
 
 
 class GuidanceDecision(BaseModel):
@@ -12,6 +32,8 @@ class GuidanceDecision(BaseModel):
     title: str
     decision: str
     rationale: str
+    status: ADRStatus | None = None
+    revision_evidence: list[GuidanceRevisionEvidence] = Field(default_factory=list)
     effective_date: date | None = None
     expiration_date: date | None = None
     last_validated: date | None = None
@@ -73,7 +95,12 @@ class ProjectGuidance(BaseModel):
     project_key: MemoryKey
     project_name: str
     as_of: date
+    revision: GuidanceRevision | None = None
+    revision_note: str | None = None
+    answer_basis: Literal["pinned_checkout", "revision_confirmed_adrs"] | None = None
+    unknown_decision_count: int = 0
     decisions: list[GuidanceDecision]
+    unknown_decisions: list[UnknownGuidanceDecision] = Field(default_factory=list)
     constraints: list[GuidanceConstraint]
     global_guidance: PublishedGuidance | None = None
     published_guidance: PublishedGuidance | None = Field(default=None, description="Published project guidance")

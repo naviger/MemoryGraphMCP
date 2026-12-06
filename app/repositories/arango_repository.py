@@ -534,14 +534,21 @@ class ArangoMemoryRepository:
                     raise ArchitectureGraphError("Imported knowledge changed an unchanged snapshot")
             return all_drift, True
 
-    def create_adr(self, record: ArchitecturalDecisionRecord) -> ADRWriteResult:
+    def create_adr(
+        self, record: ArchitecturalDecisionRecord, *, project_key: str | None = None,
+        allowed_document_keys: list[str] | None = None,
+    ) -> ADRWriteResult:
         if record.status == "superseded":
             raise ADRError("Set superseded status by linking an accepted replacement")
         payload = self._document_payload(record)
         payload["next_review_due"] = next_review_due(
             record, record.last_validated or record.date,
         ).isoformat()
-        with self._memory_transaction() as transaction:
+        with self._memory_transaction(with_architecture=project_key is not None) as transaction:
+            if project_key is not None:
+                architecture = self._snapshot_architecture(transaction)
+                nodes = transaction.collection(self._config.architecture_entities_collection)
+                architecture._require_entity_type(nodes, project_key, "Project")
             documents = transaction.collection(self._config.documents_collection)
             try:
                 result = documents.insert(payload, return_new=True)
@@ -553,7 +560,27 @@ class ArangoMemoryRepository:
                 vectors = transaction.collection(self._config.vectors_collection)
                 vectors.insert(payload, overwrite_mode="replace")
             stored = ArchitecturalDecisionRecord.model_validate(result["new"])
-            return self._adr_write_result(transaction, stored)
+            graph_key = None
+            if project_key is not None:
+                node = ArchitectureADR(
+                    key=architecture_key("memory", "adr", stored.key),
+                    memory_key=stored.key, name=stored.title, description=stored.content,
+                )
+                nodes.insert(architecture._entity_payload(node))
+                edge = ArchitectureLink(
+                    source_key=project_key, target_key=node.key,
+                    relationship_type="defines", source="project-adr",
+                )
+                transaction.collection(self._config.architecture_edges_collection).insert(
+                    architecture._edge_payload(edge, datetime.now(UTC).isoformat())
+                )
+                graph_key = node.key
+            return self._adr_write_result(
+                transaction, stored,
+                allowed_document_keys=(
+                    [*allowed_document_keys, stored.key] if allowed_document_keys is not None else None
+                ),
+            ).model_copy(update={"architecture_entity_key": graph_key})
 
     def read_adr(self, key: str) -> ArchitecturalDecisionRecord:
         return self._require_adr(self.read_document(key), key)
@@ -576,6 +603,7 @@ class ArangoMemoryRepository:
 
     def _adr_write_result(
         self, transaction: TransactionDatabase, record: ArchitecturalDecisionRecord,
+        *, allowed_document_keys: list[str] | None = None,
     ) -> ADRWriteResult:
         check = None
         if record.status == "accepted":
@@ -583,7 +611,10 @@ class ArangoMemoryRepository:
                 check = ADRAcceptanceConflictCheck(status="missing_scope")
             else:
                 limit = 20
-                possible = self._find_adr_conflicts(transaction, record, as_of=None, limit=limit + 1)
+                possible = self._find_adr_conflicts(
+                    transaction, record, as_of=None, limit=limit + 1,
+                    allowed_document_keys=allowed_document_keys,
+                )
                 check = ADRAcceptanceConflictCheck(
                     status="checked", conflicts=possible[:limit], has_more=len(possible) > limit,
                 )
@@ -1071,16 +1102,16 @@ class ArangoMemoryRepository:
         )
         return next(iter(rows), 0)
 
-    def read_guidance_decisions(self, keys: list[str], as_of: date) -> list[GuidanceDecision]:
+    def read_guidance_decisions(self, keys: list[str], as_of: date | None) -> list[GuidanceDecision]:
         if not keys:
             return []
         rows = self.database.aql.execute(
             """
             FOR doc IN @@documents
-                FILTER doc._key IN @keys AND doc.kind == "adr" AND doc.status == "accepted"
+                FILTER doc._key IN @keys AND doc.kind == "adr" AND doc.status IN (@as_of == null ? ["accepted", "superseded"] : ["accepted"])
                 FILTER IS_STRING(doc.decision) AND IS_STRING(doc.rationale)
-                FILTER doc.effective_date == null OR doc.effective_date <= @as_of
-                FILTER doc.expiration_date == null OR @as_of < doc.expiration_date
+                FILTER @as_of == null OR doc.effective_date == null OR doc.effective_date <= @as_of
+                FILTER @as_of == null OR doc.expiration_date == null OR @as_of < doc.expiration_date
                 LET validation = FIRST(
                     FOR item IN NOT_NULL(doc.validation_history, [])
                         SORT DATE_TIMESTAMP(item.checked_at) DESC
@@ -1089,13 +1120,13 @@ class ArangoMemoryRepository:
                 )
                 SORT doc._key
                 RETURN MERGE(KEEP(doc, ["title", "decision", "rationale", "effective_date",
-                    "expiration_date", "last_validated", "source", "source_id"]), {
+                    "expiration_date", "last_validated", "source", "source_id", "status"]), {
                     record_key: doc._key, evidence: NOT_NULL(validation.evidence, [])
                 })
             """,
             bind_vars={
                 "@documents": self._config.documents_collection, "keys": keys,
-                "as_of": as_of.isoformat(),
+                "as_of": as_of.isoformat() if as_of else None,
             },
         )
         return [GuidanceDecision.model_validate(row) for row in rows]

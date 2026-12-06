@@ -1,5 +1,7 @@
+from datetime import datetime
 from typing import Protocol
 
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
 from app.domain.architecture import (
     ArchitectureEntity,
     ArchitectureIndex,
@@ -19,7 +21,9 @@ from app.domain.architecture import (
 from app.domain.architecture_events import GraphEvent, GraphEventReceipt, TrackerActivity
 from app.domain.knowledge_capture import CaptureReviewItem
 from app.domain.project_changes import BranchCleanup
-from app.domain.project_guidance import GuidanceScope, GuidanceState, PublishedGuidance
+from app.domain.project_guidance import (
+    GuidanceRevision, GuidanceRevisionEvidence, GuidanceScope, GuidanceState, PublishedGuidance,
+)
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
 from app.domain.test_runs import RecurringTestFailures, TestRun, TestRunDetail, TestRunHistory
@@ -52,6 +56,10 @@ class ArchitectureRepository(Protocol):
 
     def guidance_scope(self, project_key: str) -> GuidanceScope: ...
 
+    def task_adr_revision_evidence(
+        self, project: str, adr_key: str, revision: GuidanceRevision,
+    ) -> list[GuidanceRevisionEvidence]: ...
+
     def guidance_constraints(self, scoped_keys: list[str]) -> list[Constraint]: ...
 
     def put_entity(self, entity: ArchitectureEntity) -> ArchitectureEntity: ...
@@ -60,11 +68,13 @@ class ArchitectureRepository(Protocol):
 
     def last_index_revision(self, repository_key: str) -> str | None: ...
 
+    def confirm_github_commit(self, project: str, key: str, url: str) -> None: ...
+
     def capture_goal_support(self, changed_keys: list[str], goal_keys: list[str]) -> dict[str, list[str]]: ...
 
     def capture_conversations(self, entity_keys: list[str]) -> list[ConversationSummary]: ...
 
-    def capture_journal(self, project_key: str, limit: int) -> list[dict]: ...
+    def capture_journal(self, project_key: str, limit: int, since: datetime | None = None) -> list[dict]: ...
 
     def capture_review(
         self, project_key: str | None, limit: int, as_of: str | None,
@@ -117,6 +127,10 @@ class ArchitectureRepository(Protocol):
     def replace_index(
         self, index: ArchitectureIndex, *, capture_order: str | None = None,
     ) -> int: ...
+
+    def project_timeline(
+        self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
+    ) -> ProjectTimeline: ...
 
     def read_entity(self, key: str) -> ArchitectureEntity | None: ...
 

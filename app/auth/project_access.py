@@ -53,9 +53,14 @@ def access_for_claims(claims: Mapping, claim_name: str) -> ProjectAccess:
     return ProjectAccess(grants=grants)
 
 
-async def serve_with_project_access(app, scope, receive, send, claim_name: str):
+async def serve_with_project_access(
+    app, scope, receive, send, claim_name: str, enrolled_projects: tuple[str, ...] = (),
+):
     claims = scope.get("state", {}).get("auth_claims", {})
-    access = current_project_access.set(access_for_claims(claims, claim_name))
+    project_access = access_for_claims(claims, claim_name)
+    for project in enrolled_projects:
+        project_access.grants[project] = "write"
+    access = current_project_access.set(project_access)
     try:
         await app(scope, receive, send)
     finally:

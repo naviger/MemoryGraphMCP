@@ -8,6 +8,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from app.auth.project_access import ProjectAccessDenied, current_project_access
 from app.domain.exceptions import ADRError
 from app.domain.models import (
     ADRConflict,
@@ -38,12 +39,21 @@ def register_adr_tools(
     review = ReviewQueueService(repository)
 
     @mcp.tool
-    async def create_adr(record: ADRCreate) -> ADRWriteResult:
-        """Create an ADR. An accepted ADR includes an automatic conflict report for the writer."""
+    async def create_adr(record: ADRCreate, project_key: MemoryKey | None = None) -> ADRWriteResult:
+        """Create an ADR and return its graph entity key when linked to a project.
+
+        Project-scoped writers must supply a project_key they can write. An accepted ADR
+        includes an automatic conflict report within the caller's scope.
+        """
         if auth_required:
             require_writer()
+        access = current_project_access.get()
+        if access is not None and not access.unrestricted:
+            if project_key is None:
+                raise ProjectAccessDenied()
+            access.require(project_key, write=True)
         try:
-            return await ingestion.ingest_adr(record)
+            return await ingestion.ingest_adr(record, project_key=project_key)
         except ADRError as exc:
             raise ToolError(str(exc)) from exc
 

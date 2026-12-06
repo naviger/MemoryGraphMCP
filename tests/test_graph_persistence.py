@@ -566,6 +566,8 @@ async def test_post_commit_capture_links_entities_and_preserves_inferences_for_r
     assert commit.sha == git("rev-parse", "HEAD").stdout.strip()
     assert commit.changed_files == ["service.py"]
 
+    linked_commits = []
+    graph.link_task_commit_evidence = lambda *args: linked_commits.append(args)
     capture = KnowledgeCaptureService(graph, repository)
     worker = CaptureWorker(Settings(
         _env_file=None, auth_required=False, capture_project_key="project", capture_repository_key="repo",
@@ -573,7 +575,12 @@ async def test_post_commit_capture_links_entities_and_preserves_inferences_for_r
     ), capture)
     worker.read_spool()
     assert not envelope.exists()
+    assert len(linked_commits) == 1
     observation = capture.commit("project", "repo", commit)
+    assert observation.metadata["change_details"]["revision"] == commit.sha
+    assert observation.metadata["change_details"]["branch"] == commit.branch
+    assert observation.metadata["change_details"]["changed_files"] == ["service.py"]
+    assert linked_commits[-1] == ("project", "repo", commit.sha, observation.key)
     assert "Detected additions: service, ADR reference." in observation.summary
     assert set(observation.related_entity_keys) == {"project", "repo", "service", "file"}
     assert ("service", "decision", "implements") in {

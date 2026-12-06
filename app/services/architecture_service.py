@@ -11,6 +11,8 @@ from app.domain.architecture import (
     ArchitectureIndexResult,
     CodeRevision,
     ArchitectureSearch,
+    ArchitectureTrace,
+    GitCommit,
     Constraint,
     ConstraintInput,
     ConversationSummary,
@@ -25,7 +27,10 @@ from app.domain.architecture import (
     architecture_key,
 )
 from app.domain.exceptions import ArchitectureGraphError
-from app.domain.project_guidance import GuidanceConstraint, ProjectGuidance
+from app.domain.project_guidance import (
+    GuidanceConstraint, GuidanceDecision, GuidanceRevision, GuidanceRevisionEvidence,
+    ProjectGuidance, UnknownGuidanceDecision,
+)
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
 from app.services.python_architecture import PythonArchitectureIndexer
@@ -37,15 +42,52 @@ class ArchitectureService:
         self.memory = memory
         self.indexer = PythonArchitectureIndexer()
 
-    async def get_project_guidance(self, project_key: str) -> ProjectGuidance:
-        return await anyio.to_thread.run_sync(self._project_guidance, project_key)
+    async def get_project_guidance(
+        self, project_key: str, repository_key: str | None = None, commit: GitCommit | None = None,
+        include_unknown_details: bool = False,
+    ) -> ProjectGuidance:
+        if (repository_key is None) != (commit is None):
+            raise ArchitectureGraphError("Provide both repository_key and commit for revision-aware guidance")
+        revision = GuidanceRevision(repository_key=repository_key, commit=commit) if repository_key and commit else None
+        return await anyio.to_thread.run_sync(self._project_guidance, project_key, revision, include_unknown_details)
 
-    def _project_guidance(self, project_key: str) -> ProjectGuidance:
+    def _project_guidance(
+        self, project_key: str, revision: GuidanceRevision | None = None, include_unknown_details: bool = False,
+    ) -> ProjectGuidance:
         project = self.repository.read_entity(project_key)
         if not isinstance(project, Project):
             raise ArchitectureGraphError("Project not found")
         as_of = datetime.now(UTC).date()
         scope = self.repository.guidance_scope(project_key)
+        unknown = []
+        if revision:
+            repositories = self.repository.project_source_repositories(project_key)
+            repository = next((repo for repo in repositories if repo.key == revision.repository_key), None)
+            if repository is None:
+                raise ArchitectureGraphError("Repository is not a source repository linked to this project")
+            decisions = []
+            scoped_entities = set(scope.entity_keys)
+            for decision in self.memory.read_guidance_decisions(scope.adr_keys, None):
+                evidence = self._exact_revision_evidence(decision, revision, scoped_entities, project_key, repository)
+                if evidence:
+                    decisions.append(decision.model_copy(update={"revision_evidence": evidence}))
+                else:
+                    unknown.append(UnknownGuidanceDecision(
+                        record_key=decision.record_key, title=decision.title,
+                    ))
+            return ProjectGuidance(
+                project_key=project_key, project_name=project.name, as_of=as_of,
+                revision=revision, decisions=decisions, constraints=[],
+                unknown_decision_count=len(unknown),
+                unknown_decisions=unknown if include_unknown_details else [],
+                answer_basis="revision_confirmed_adrs" if decisions else "pinned_checkout",
+                revision_note=(
+                    "Lead with the policy and behavior supported by the pinned checkout. Cite its paths and SHA. "
+                    "Use only confirmed ADRs from decisions as governing ADRs. If it is empty, say no ADR is confirmed "
+                    "for this revision and establish the answer from the checkout. Do not lead with or substitute "
+                    "current guidance or unknown ADRs. Unknown details, when requested, are diagnostic only."
+                ),
+            )
         decisions = self.memory.read_guidance_decisions(scope.adr_keys, as_of)
         constraints = []
         for constraint in self.repository.guidance_constraints(scope.entity_keys):
@@ -66,6 +108,42 @@ class ArchitectureService:
             global_guidance=self.repository.read_guidance_state(None).published,
             published_guidance=self.repository.read_guidance_state(project_key).published,
         )
+
+    def _exact_revision_evidence(
+        self, decision: GuidanceDecision, revision: GuidanceRevision, scope: set[str],
+        project_key: str, repository: Repository,
+    ) -> list[GuidanceRevisionEvidence]:
+        evidence = {}
+        for node in self.repository.find_memory_entities(decision.record_key):
+            if not isinstance(node, ArchitectureADR) or node.key not in scope:
+                continue
+            for path in self.repository.trace(ArchitectureTrace(
+                key=node.key, depth=1, limit=100, relationship_types=["implemented_by"],
+                entity_types=["Service", "Module", "Class", "Function", "SourceFile", "ApiEndpoint"],
+            )):
+                target = path.entity
+                if target.key not in scope:
+                    continue
+                link, = path.relationships
+                cited = link.source_revision
+                if (link.confidence != 1 or cited is None or cited.repository_key != revision.repository_key
+                        or cited.commit != revision.commit):
+                    continue
+                # Only use the current node's path if it belongs to the same pinned snapshot.
+                source_path = target.source_path if target.source_revision == cited else None
+                evidence[(target.key, link.source)] = GuidanceRevisionEvidence(
+                    entity_key=target.key, name=target.name, source=link.source,
+                    path=source_path, url=cited.url(source_path),
+                )
+            cited = CodeRevision(
+                repository_key=revision.repository_key, commit=revision.commit,
+                github_repository=(
+                    repository.source_revision.github_repository if repository.source_revision else None
+                ),
+            )
+            for outcome in self.repository.task_adr_revision_evidence(project_key, node.key, revision):
+                evidence[(outcome.entity_key, outcome.source)] = outcome.model_copy(update={"url": cited.url()})
+        return list(evidence.values())
 
     async def add_observation(
         self,

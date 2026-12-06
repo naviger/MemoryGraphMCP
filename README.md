@@ -369,6 +369,51 @@ For a shared deployment, run the base Compose file with authentication enabled a
 
 Register `<UI origin>/api/auth/callback` and `<UI origin>/` as the exact login and logout redirect URIs. The provider must issue RS256-signed JWTs. Keycloak's realm roles are also supported. If the provider advertises an end-session endpoint, sign-out ends both the local session and the provider session. Without persistent session storage, run one API worker for browser sign-in. Sessions expire according to the configured idle and absolute limits and the provider token lifetime.
 
+### Direct API access with a key
+
+An optional deployment-managed key authenticates direct MCP and review API requests alongside
+Keycloak. Generate an independent random key and its SHA-256 digest from a private terminal.
+
+```sh
+python3 -c 'import hashlib, secrets; key = "mgmcp_" + secrets.token_urlsafe(32); print(key); print("MGMCP_API_KEY_SHA256=" + hashlib.sha256(key.encode()).hexdigest())'
+```
+
+Store the key in the client's secret store and set `MGMCP_API_KEY_SHA256` in the API deployment
+environment. Set `MGMCP_API_KEY_ROLE=writer` to allow operations available to a Keycloak
+writer. The default role is `reader`. When project authorization is enabled, set
+`MGMCP_API_KEY_PROJECTS` to a JSON array of project keys. For example, to grant write
+access to Sextant, use its project key from its Project Overview URL.
+
+```dotenv
+MGMCP_API_KEY_SHA256=<generated digest>
+MGMCP_API_KEY_ROLE=writer
+MGMCP_API_KEY_PROJECTS=["<sextant-project-key>"]
+```
+
+With project authorization disabled, the key has corpus-wide access at its configured role.
+
+Rebuild and recreate only the API container with the Compose files and project name used to
+start the stack. For the standard local Keycloak profile, run this from the updated deployment
+checkout with its existing `.env`.
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.local-auth.yml \
+  --profile local-auth up -d --build --no-deps memorygraphmcp
+```
+
+Send the original key as `Authorization: Bearer <key>`. For Codex, supply the key as
+`MGMCP_ACCESS_TOKEN` in the environment of the Codex process and start a fresh session.
+
+```toml
+[mcp_servers.memorygraphmcp]
+url = "http://127.0.0.1:3100/mcp"
+bearer_token_env_var = "MGMCP_ACCESS_TOKEN"
+```
+
+The key remains valid until you replace or clear its digest and recreate the API container.
+Use HTTPS for non-loopback connections. Keycloak continues to handle browser sessions and
+OIDC bearer tokens.
+
 ### CI test runs
 
 The project **Testing** tab opens the latest imported GitHub Actions attempt by default. Use **Run history** to open an earlier attempt and see its commit, completion time, totals, and failures. **Load older runs** pages through imported history. **Last passing run** shows when the most recent successful attempt finished and links to that attempt, including when the latest run failed. **Recurring failures** groups by test name and source file across the most recent 20 imported attempts. Open a group to inspect the attempts that reported it. Failed tests use their repository-relative JUnit file path to find the indexed test suite and its current ADR and constraint validation links. CI publishes test names, paths, and exception types when available. Open the linked GitHub Actions attempt for full logs.
@@ -568,6 +613,75 @@ results, optional rationale, and linked entities. The tool records what changed,
 rationale, and related ADRs, goals, and constraints. It uses stored evidence
 and static heuristics, so missing rationale stays unknown.
 
+#### Start capture for another project without backfill
+
+Add an entry to the deployment variable `MGMCP_FORWARD_CAPTURE_TARGETS` as a JSON
+array. Supply the linked `project_key` and `repository_key`, the
+`github_repository` in owner/name form, the `branch` (default `main`), a UTC
+`start_at` timestamp, and the branch's `baseline_commit` SHA at that time.
+Optionally supply a repository-scoped `github_read_token` through private deployment
+configuration. The first poll uses the baseline SHA as a cursor. GitHub capture and Python
+indexing begin when the branch advances. Set `index_github` to false to disable
+indexing. Project activity starts at the cutoff and tracks changes to graph
+snapshots after the first poll. Earlier journal events remain available in the
+journal and appear as excluded in Capture status.
+
+#### Automatic enrollment from Codex desktop
+
+Use the API's private capture spool and a one-time user-level Codex hook. Install
+`scripts/codex_capture.py` and `scripts/capture_commit.py` together on the desktop
+host, alongside `app/domain/capture_paths.py`. Set both `SessionStart` and `Stop` command hooks to run the first script with
+the host-side spool's `codex` subdirectory as its argument. The API processes this
+subdirectory when `MGMCP_CAPTURE_SPOOL` is configured. Keep the directory writable
+only by the trusted local account. Queue access can enroll projects and capture
+source diffs.
+
+The first session establishes a starting commit and queues enrollment. The hook
+uses the normalized origin to recognize clones and uses the Git common directory
+for repositories without an origin. Repositories whose shared Git directory is
+in temporary storage are skipped, even if they have a remote. A temporary linked
+worktree of a persistent repository still uses the existing project identity.
+The worker also rejects queued envelopes with a temporary or missing Git directory.
+It installs
+a post-commit hook where one is absent and checks for additional commits at later
+Codex lifecycle events. Existing projects can be bound by adding a
+`bindings.json` file to the `codex` directory. Key it by the SHA-256 of the normalized
+repository identity and set each entry's `project` and `repository` to the existing
+graph keys. The repository must be linked as a source repository.
+
+Codex receives the project key on session start, plus an instruction to read
+guidance and record task progress and evidence. Automatically created projects
+get starter guidance once. Existing bindings retain their current guidance.
+On the local desktop, pass `--credential-helper /path/to/helper` to the startup
+hook to check guidance access against the local API.
+
+Set `MGMCP_API_KEY_ALLOW_AUTOMATIC_PROJECTS=true` on a deployment with project
+authorization and a writer API key to grant that key access to projects created
+by automatic enrollment. This is an opt-in for trusted local queue owners.
+Existing bound projects still need their explicit grants.
+
+### Task completion evidence
+
+Use the MCP tool `complete_project_task` or the project workspace task-update API
+to record an outcome with optional `commits` and `checks`. Each implementation
+commit specifies its linked source `repository_key`, full `sha`, optional `branch`,
+and reported delivery status. A merged or deployed status requires an evidence
+URL. Each check records the command and result, with optional tested commit,
+details, and a CI or other evidence URL. Local checks are reported by the caller.
+If MemoryGraphMCP has already imported a CI run for the exact project,
+repository, and implementation SHA, its recorded result and run ID are attached
+separately at completion.
+
+Open a completed task to inspect its outcome, commit capture links, reported
+checks, and exact-commit imported CI. The view flags missing evidence and shows
+any reason provided in `evidence_gap`. Codex's default completion workflow
+uses `complete_project_task` and supplies the commits and checks it can verify.
+
+Evidence is saved with the task and its outcome. The outcome links to the
+captured commit by repository and SHA, including when the capture worker
+processes the commit after the task is closed. Existing task updates can still
+supply an outcome alone.
+
 ### Graph context packages and token usage
 
 For assisted answers, call `prepare_context_excerpts` with the project-scoped context
@@ -623,6 +737,23 @@ groups have outcomes. It does not infer success or claim a causal reduction.
 The journal stores metrics, not query text, retrieved text, or model output.
 
 ### Engineering effectiveness
+
+For a controlled quality comparison, report two reviewer-scored
+`memory_evaluation` outcomes with `report_development_outcome` (or the
+Effectiveness outcome API). Use a unique change ID for each arm and the same
+pair ID, model, setup label, pinned base SHA, applicable decision, and expected
+citation SHA. Use fresh sessions and the same task and checks. The only
+planned difference should be access to MemoryGraphMCP. Cite the reviewed answer
+or patch in the outcome evidence. Record the decision and revision actually
+found, whether the task passed its acceptance checks, and the number of
+corrective rounds after the first attempt. Use null for an absent decision or
+revision, and omit corrections when their count is unknown.
+
+The Effectiveness page compares matched pairs and reports corrections only
+where both trials completed and both counts are known. It shows retrieval token
+estimates separately. Evaluation runs do not count as shipped changes or
+production task outcomes. See [the paired pilot](docs/pilot/README.md).
+
 
 Open **Effectiveness** in the sidebar. Compare projects, linked source
 repositories, or inclusive UTC date ranges side by side. Inventory and health

@@ -2,9 +2,9 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
-from app.domain.architecture import EntityName, TaskStatus
+from app.domain.architecture import EntityName, GitCommit, TaskStatus
 from app.domain.execution_usage import ExecutionUsage
 from app.domain.models import MemoryKey
 from app.domain.repair_contract import RegressionProof, RepairContract, RepairVerification
@@ -53,9 +53,81 @@ class StartExecution(BaseModel):
     additional_review_tokens: int | None = Field(default=None, ge=1, le=20_000_000)
 
 
+class TaskCommit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    repository_key: MemoryKey
+    sha: GitCommit
+    implemented_adr_keys: list[MemoryKey] = Field(default_factory=list, max_length=30)
+    branch: EntityName | None = None
+    delivery: Literal["local", "merged", "deployed"] = "local"
+    delivery_url: HttpUrl | None = None
+
+    @model_validator(mode="after")
+    def require_delivery_source(self):
+        if self.delivery != "local" and self.delivery_url is None:
+            raise ValueError("Merged or deployed status requires an evidence URL")
+        return self
+
+
+class VerificationCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    command: EntityName
+    result: Literal["passed", "failed", "skipped", "blocked"]
+    tested_commit: GitCommit | None = None
+    details: WorkText | None = None
+    evidence_url: HttpUrl | None = None
+
+
+class TaskCommitEvidence(TaskCommit):
+    repository_name: str
+    capture_status: Literal["linked", "awaiting_capture", "unlinked"]
+    capture_key: MemoryKey | None = None
+
+
+class TaskCIEvidence(BaseModel):
+    repository_key: MemoryKey
+    commit: GitCommit
+    run_id: str
+    source: str
+    status: str
+    passed: int
+    failed: int
+    skipped: int
+    counts_reported: bool = True
+
+
+class TaskCompletionEvidence(BaseModel):
+    outcome_key: MemoryKey | None = None
+    outcome: str | None = None
+    evidence_gap: str | None = None
+    commits: list[TaskCommitEvidence] = Field(default_factory=list)
+    checks: list[VerificationCheck] = Field(default_factory=list)
+    ci_runs: list[TaskCIEvidence] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+
+
 class TaskUpdate(BaseModel):
     status: TaskStatus
     outcome: WorkText | None = None
+    commits: list[TaskCommit] = Field(default_factory=list, max_length=20)
+    checks: list[VerificationCheck] = Field(default_factory=list, max_length=30)
+    evidence_gap: EntityName | None = None
+
+    @model_validator(mode="after")
+    def validate_completion(self):
+        if self.status != "done" and (self.commits or self.checks or self.evidence_gap):
+            raise ValueError("Commit and check evidence belongs to task completion")
+        if len({(commit.repository_key, commit.sha) for commit in self.commits}) != len(self.commits):
+            raise ValueError("List each implementation commit only once per repository")
+        return self
+
+
+class TaskEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: EntityName
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)]
 
 
 class TaskMove(BaseModel):

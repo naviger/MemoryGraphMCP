@@ -53,6 +53,7 @@ def scoped():
             ProjectDocument(key="shared", title="shared", kind="memory", reason="project"),
         ] if not names else [],
         search_documents=Mock(return_value=[]), read_document=Mock(), revalidate_memory=Mock(),
+        create_adr=Mock(),
     )
     return ScopedRepositories(memory)
 
@@ -83,3 +84,21 @@ def test_scoped_repositories_filter_before_query_and_default_to_deny(scoped):
     finally:
         current_project_access.reset(token)
     assert scoped.graph.read_entity("alpha") is None
+
+
+def test_scoped_adr_creation_requires_project_write_and_scopes_conflicts(scoped):
+    access = access_for_claims(claims("writer", {"alpha": "write", "beta": "read"}), "mgmcp_projects")
+    token = current_project_access.set(access)
+    try:
+        record = object()
+        for project in (None, "beta", "unknown"):
+            with pytest.raises(ProjectAccessDenied):
+                scoped.memory.create_adr(record, project_key=project)
+        scoped.memory_store.create_adr.assert_not_called()
+        scoped.memory.create_adr(record, project_key="alpha")
+        scoped.memory_store.create_adr.assert_called_once_with(
+            record, project_key="alpha", allowed_document_keys=["alpha-record", "shared"],
+        )
+        assert not access.cache
+    finally:
+        current_project_access.reset(token)

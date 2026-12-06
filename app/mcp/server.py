@@ -16,6 +16,8 @@ from app.mcp.tools.effectiveness import register_effectiveness_tools
 from app.mcp.tools.revalidation import register_revalidation_tool
 from app.mcp.tools.review_queue import register_review_queue_tool
 from app.mcp.tools.search import register_search_tools
+from app.mcp.tools.task_completion import register_task_completion
+from app.repositories.project_workspace import ProjectWorkspaceRepository
 from app.services.architecture_service import ArchitectureService
 from app.services.context_package import ContextPackageService
 from app.services.effectiveness import EffectivenessService
@@ -42,20 +44,30 @@ def build_mcp_server(
     knowledge_base: StaticKnowledgeBase,
     architecture_service: ArchitectureService | None = None,
     ingestion_service: MemoryIngestionService | None = None,
+    workspace: ProjectWorkspaceRepository | None = None,
 ) -> FastMCP:
     server = FastMCP(
         settings.app_name,
         instructions=(
             "Secure engineering memory retrieval for MCP clients. "
-            "Use the provided resources for architecture, security, and domain guidance. "
+            "Use the provided resources for architecture, design language, security, and domain guidance. "
             + (
                 "Resolve the project key with search_architecture_entities, then call "
-                "get_project_guidance for its current ADRs and constraints. "
-                "Use build_context_package for compact, question-specific graph evidence. "
-                "Follow the repository's own instructions."
+                "get_project_guidance with the linked repository key and exact checkout SHA when available. "
+                "Use search_architecture_entities and trace_architecture to connect decisions, code, and tests. "
+                "Review applicable constraints and their validating tests. Treat observations as sourced findings "
+                "with confidence. Link goals to supporting work and conversation summaries to recorded outcomes. "
+                "Follow the repository's own instructions. "
                 if architecture_service is not None else ""
             )
             + (
+                "Close verified project tasks with complete_project_task, supplying the implementation "
+                "commits, implemented ADR graph keys, and actual checks. Record an evidence gap when any "
+                "evidence is unavailable or does not apply. "
+                if workspace is not None else ""
+            )
+            + (
+                "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts and select supporting "
                 "excerpt IDs. Call finalize_context_excerpts with the context ID and same query before returning "
                 "findings. Display flagged claims and unknown selections as evidence gaps. "
@@ -64,8 +76,11 @@ def build_mcp_server(
             )
             + (
                 "Use as_of for time-scoped search and cite relevant records. "
-                "Check ADR conflicts before treating a decision as authoritative. "
-                "Report uncertainty when records are undated, stale, or conflicting. "
+                "Use find_adr_conflicts with the same as_of date before treating a decision as authoritative. "
+                "On ADR acceptance, show the conflict report, both decisions, overlap dates, and citations. "
+                "Disclose missing conflict scope. When decisions conflict, let the writer choose the resolution. "
+                "Use list_adr_conflicts and list_resolved_adr_conflicts for open and resolved conflicts, "
+                "and get_review_queue for overdue validations. Report uncertainty when records are undated, stale, or conflicting. "
                 if ingestion_service is not None else ""
             )
         ),
@@ -100,5 +115,7 @@ def build_mcp_server(
         register_adr_tools(server, ingestion_service, auth_required=settings.auth_required)
         register_revalidation_tool(server, ingestion_service.repository)
         register_review_queue_tool(server, ReviewQueueService(ingestion_service.repository))
+    if workspace is not None:
+        register_task_completion(server, workspace)
     register_prompts(server)
     return server

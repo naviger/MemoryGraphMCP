@@ -189,6 +189,7 @@ class ADRAcceptanceConflictCheck(BaseModel):
 
 
 class ADRWriteResult(ArchitecturalDecisionRecord):
+    architecture_entity_key: MemoryKey | None = None
     conflict_check: ADRAcceptanceConflictCheck | None = None
 
 

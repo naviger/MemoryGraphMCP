@@ -137,6 +137,7 @@ def test_arango_recovery_and_workspace():
         AgentArtifact,
         AgentResult,
         StartExecution,
+        TaskEdit,
         TaskMove,
         TaskUpdate,
         WorkDraft,
@@ -650,7 +651,18 @@ def test_arango_recovery_and_workspace():
     assert graph.read_entity(foreign.key).position is None
     assert first.created_at is not None
     assert first.started_at is None and first.ended_at is None
+    edit = TaskEdit(name="Revised title", description="Revised details")
+    edited = workspace.edit_task("alpha", first.key, edit)
+    assert (edited.name, edited.description) == (edit.name, edit.description)
+    assert edited.created_at == first.created_at and edited.position == positions[first.key]
+    assert edited.status == "open" and edited.updated_at is not None
+    assert workspace.task_edit_project(first.key) == "alpha"
+    with pytest.raises(ArchitectureGraphError, match="outside this project"):
+        workspace.edit_task("alpha", foreign.key, edit)
     started = workspace.task_update("alpha", first.key, TaskUpdate(status="in_progress"), "writer")
+    assert workspace.task_edit_project(first.key) is None
+    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
+        workspace.edit_task("alpha", first.key, edit)
     finished = workspace.task_update(
         "alpha", first.key, TaskUpdate(status="done", outcome="Verified"), "writer",
     )
@@ -659,6 +671,8 @@ def test_arango_recovery_and_workspace():
     assert finished.position == positions[first.key]
     with pytest.raises(ArchitectureGraphError, match="read-only"):
         workspace.task_update("alpha", first.key, TaskUpdate(status="open"), "writer")
+    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
+        workspace.edit_task("alpha", first.key, edit)
     assert graph.read_entity(first.key) == finished
     summary = next(node for node in workspace.entities("alpha") if node.key == first.key)
     assert datetime.fromisoformat(summary.created_at) == first.created_at
@@ -891,3 +905,108 @@ def test_resolution_requires_replacement_only_for_replace():
             "source_key": "other", "target_key": "adr", "relationship_type": "validates",
         })
     assert SuggestionDecision(**base, action="accept").replacement is None
+
+
+@pytest.mark.anyio
+async def test_forward_capture_skips_baseline_and_reads_new_head(monkeypatch):
+    from app.domain.capture_checkpoint import CaptureCheckpoint
+
+    previous, new = record(1), record(2)
+    current = previous
+    comparisons = []
+    indexed = []
+
+    class Capture:
+        graph = object()
+
+    worker = CaptureWorker(Settings(
+        _env_file=None, auth_required=False, capture_project_key="sextant",
+        capture_repository_key="repo", capture_github_repository="naviger/Sextant",
+    ), Capture(), since=STAMP, baseline_commit=previous["sha"])
+
+    async def compare(_github, base, head):
+        comparisons.append((base, head))
+
+    async def index(_github, head):
+        indexed.append(head["sha"])
+
+    monkeypatch.setattr(worker, "compare_commits", compare)
+    monkeypatch.setattr(worker, "index_github_head", index)
+    async with httpx.AsyncClient(
+        base_url="https://example.test/",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[current])),
+    ) as github:
+        for stream in ("commits", "index"):
+            response = await worker.scan_github(github, CaptureCheckpoint(stream=stream))
+            assert response["cursor"] == previous["sha"]
+        assert not comparisons and not indexed
+        current = new
+        for stream in ("commits", "index"):
+            await worker.scan_github(github, CaptureCheckpoint(stream=stream, cursor=previous["sha"]))
+    assert comparisons == [(previous["sha"], new["sha"])]
+    assert indexed == [new["sha"]]
+
+
+def test_forward_project_activity_baselines_existing_snapshots():
+    from types import SimpleNamespace
+
+    from app.domain.architecture import Task
+    from app.domain.capture_checkpoint import CaptureCheckpoint
+
+    before = Task(key="task", name="Example", description="Before")
+    current = before
+    observations = []
+
+    class Graph:
+        def capture_journal(self, project, limit, since):
+            assert (project, limit, since) == ("sextant", 100, STAMP)
+            return []
+
+        def project_scope(self, project):
+            return SimpleNamespace(entities=[current])
+
+        def capture_conversations(self, keys):
+            return []
+
+        def read_entity(self, key):
+            return current
+
+    class Capture:
+        graph = Graph()
+
+        def store(self, event, **kwargs):
+            observations.append(event)
+
+    worker = CaptureWorker(Settings(_env_file=None, auth_required=False,
+                                    capture_project_key="sextant"), Capture(), since=STAMP)
+    baseline = worker.read_graph(CaptureCheckpoint(stream="graph"))
+    assert not observations
+    assert baseline["snapshot_fingerprints"]["task"]
+    current = before.model_copy(update={"status": "done"})
+    worker.read_graph(CaptureCheckpoint(stream="graph", **baseline))
+    assert len(observations) == 1 and "recorded as done" in observations[0].summary
+
+
+@pytest.mark.anyio
+async def test_github_confirms_existing_local_commit_without_recapturing():
+    from unittest.mock import Mock
+
+    from app.domain.architecture import Observation, architecture_key
+
+    project, repository = "project", "repo"
+    row = record(1)
+    row["html_url"] = f"https://github.com/example/sextant/commit/{row['sha']}"
+    key = architecture_key("capture", project, "commit", f"{repository}:{row['sha']}")
+    existing = Observation(key=key, name="Local commit", source="commit", timestamp=STAMP,
+                           summary="Local commit", confidence=1, related_entity_keys=[project],
+                           evidence=[f"git commit {row['sha']}"])
+    graph = Mock()
+    graph.read_entity.return_value = existing
+    capture = Mock(graph=graph)
+    worker = CaptureWorker(Settings(_env_file=None, auth_required=False,
+                                    capture_project_key=project, capture_repository_key=repository), capture)
+
+    await worker.read_github_change(None, row, pull=False)
+
+    graph.confirm_github_commit.assert_called_once_with(project, key, row["html_url"])
+    capture.change.assert_not_called()

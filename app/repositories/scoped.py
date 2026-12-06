@@ -111,6 +111,15 @@ class ScopedMemory(_Scoped):
         return self._authorization.graph
 
     def _dispatch(self, name, operation, access, args, kwargs):
+        if name == "create_adr":
+            project = kwargs.get("project_key")
+            if project is None:
+                raise ProjectAccessDenied()
+            access.require(project, write=True)
+            scoped = self._authorization.project_scope(access, project)[2]
+            result = operation(*args, project_key=project, allowed_document_keys=sorted(scoped))
+            access.cache.clear()
+            return result
         docs = self._authorization.keys(access, 2)
         if name in {"search_documents", "semantic_search", "hybrid_search"}:
             request, = args
@@ -222,6 +231,13 @@ class ScopedGraph(_Scoped):
                     "repository_key": node.repository_key if node.repository_key in keys else None,
                 }) for node in scope.entities
             ]})
+        if name == "task_adr_revision_evidence":
+            project, adr_key, revision = args
+            access.require(project)
+            _, entities, _ = auth.project_scope(access, project)
+            if not {adr_key, revision.repository_key} <= entities:
+                raise ProjectAccessDenied()
+            return operation(*args)
         if name == "guidance_scope":
             project = args[0]
             access.require(project)
@@ -229,6 +245,12 @@ class ScopedGraph(_Scoped):
             scope = operation(*args, **kwargs)
             return scope.model_copy(update={"entity_keys": _filtered(keys, scope.entity_keys),
                                             "adr_keys": _filtered(docs, scope.adr_keys)})
+        if name == "project_timeline":
+            project, allowed, query, documents = args
+            access.require(project)
+            _, entities, records = auth.project_scope(access, project)
+            return operation(project, _filtered(entities, allowed), query,
+                             [item for item in documents if item["key"] in records])
         if name in {"effectiveness_graph", "effectiveness_events"}:
             access.require(args[0])
             if name == "effectiveness_graph":

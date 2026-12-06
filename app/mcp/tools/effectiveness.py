@@ -23,7 +23,10 @@ def register_effectiveness_tools(mcp: FastMCP, service: EffectivenessService) ->
 
     @mcp.tool
     async def report_development_outcome(outcome: DevelopmentOutcome) -> OutcomeReceipt:
-        """Record one cited change and its delivery outcomes. Use a stable change ID for retries."""
+        """Record a cited delivery outcome or one reviewer-scored memory evaluation trial.
+        For an evaluation use a distinct stable change ID per condition and the same pair ID
+        and controls on both trials. Attach a reference to the reviewed answer or patch.
+        """
         writer = require_writer()
         try:
             return await service.report(outcome, writer)

@@ -2,10 +2,22 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
+from pydantic import AliasChoices, AwareDatetime, BaseModel, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.domain.architecture import GitCommit, GitHubRepository
 from app.domain.models import MemoryKey
+
+
+class ForwardCaptureTarget(BaseModel):
+    project_key: MemoryKey
+    repository_key: MemoryKey
+    github_repository: GitHubRepository
+    github_read_token: SecretStr | None = None
+    branch: str = Field(default="main", min_length=1, max_length=255)
+    start_at: AwareDatetime
+    baseline_commit: GitCommit
+    index_github: bool = True
 
 
 class Settings(BaseSettings):
@@ -21,6 +33,10 @@ class Settings(BaseSettings):
     mcp_mount_path: str = Field(default="/mcp")
 
     auth_required: bool = True
+    api_key_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    api_key_allow_automatic_projects: bool = False
+    api_key_role: Literal["reader", "writer"] = "reader"
+    api_key_projects: list[MemoryKey] = Field(default_factory=list, max_length=100)
     project_authorization_required: bool = False
     project_grants_claim: str = Field(default="mgmcp_projects", min_length=1)
     arango_provision_storage: bool = True
@@ -81,6 +97,7 @@ class Settings(BaseSettings):
     capture_project_key: MemoryKey | None = None
     capture_repository_key: MemoryKey | None = None
     capture_spool: str = ""
+    forward_capture_targets: list[ForwardCaptureTarget] = Field(default_factory=list, max_length=50)
     capture_interval: int = Field(default=60, ge=5, le=3600)
     capture_index_github: bool = False
     capture_github_repository: str = Field(default="", pattern=r"^(?:[\w.-]+/[\w.-]+)?$")
@@ -89,6 +106,9 @@ class Settings(BaseSettings):
     ci_repository_key: str = ""
     ci_github_repository: str = Field(default="", pattern=r"^(?:[\w.-]+/[\w.-]+)?$")
     ci_github_branch: str = "main"
+    ci_github_workflow: str = "tests.yml"
+    ci_import_workflow_results: bool = False
+    ci_github_evidence_branches: list[str] = Field(default_factory=list)
     ci_github_read_token: SecretStr | None = None
     github_change_repositories: str = ""
     ci_github_publish_token: SecretStr | None = None
@@ -175,8 +195,25 @@ class Settings(BaseSettings):
             f"{issuer.rstrip('/')}/protocol/openid-connect/certs" if issuer else None
         )
 
+    @field_validator("api_key_sha256", mode="before")
+    @classmethod
+    def empty_api_key_digest(cls, value: object) -> object:
+        return None if value == "" else value
+
     @model_validator(mode="after")
     def validate_auth_configuration(self) -> "Settings":
+        targets = [target.project_key for target in self.forward_capture_targets]
+        if len(set(targets)) != len(targets) or self.capture_project_key in targets:
+            raise ValueError("A project can have only one capture worker")
+        if self.api_key_allow_automatic_projects and not (
+            self.project_authorization_required and self.api_key_sha256 and self.api_key_role == "writer"
+        ):
+            raise ValueError("Automatic project grants require a scoped writer API key")
+        if self.api_key_sha256 and not self.auth_required:
+            raise ValueError("API key authentication requires authentication to be enabled")
+        if (self.project_authorization_required and self.api_key_sha256
+                and not (self.api_key_projects or self.api_key_allow_automatic_projects)):
+            raise ValueError("A scoped API key requires at least one project grant")
         if self.project_authorization_required and not self.auth_required:
             raise ValueError("Project authorization requires authentication")
         if self.project_authorization_required and self.arango_username == "root":

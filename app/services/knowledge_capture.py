@@ -13,6 +13,7 @@ from app.domain.knowledge_capture import (
     CaptureSuggestion,
     ChangeReflectionInput,
     CommitCapture,
+    FileChange,
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
@@ -44,6 +45,25 @@ def diff_additions(diff: str) -> dict[str, str]:
     return {path: "\n".join(lines) for path, lines in chunks.items()}
 
 
+def diff_file_changes(diff: str) -> dict[str, FileChange]:
+    """Recover explicit text file additions/deletions from older local capture envelopes."""
+    changes: dict[str, FileChange] = {}
+    previous = None
+    for line in diff.splitlines():
+        if line.startswith("diff --git "):
+            previous = None
+        elif line.startswith("--- "):
+            previous = line[4:].split("\t", 1)[0]
+        elif line.startswith("+++ ") and previous is not None:
+            current = line[4:].split("\t", 1)[0]
+            if previous == "/dev/null" and current.startswith("b/"):
+                changes[current[2:]] = "created"
+            elif current == "/dev/null" and previous.startswith("a/"):
+                changes[previous[2:]] = "deleted"
+            previous = None
+    return changes
+
+
 def _fingerprint(*values: object) -> str:
     payload = json.dumps(values, sort_keys=True, default=str).encode()
     return hashlib.sha256(payload).hexdigest()
@@ -70,7 +90,10 @@ class KnowledgeCaptureService:
             confidence=0.9 if event.evidence else 0.7, timestamp=event.timestamp,
             related_entity_keys=related, recorded_by=actor,
             evidence=event.evidence, suggestions=event.suggestions,
-            metadata={"capture_project": event.project_key, "event_id": event.event_id},
+            metadata={
+                "capture_project": event.project_key, "event_id": event.event_id,
+                **({"change_details": event.change_details} if event.change_details else {}),
+            },
         ), replay=True)
 
     def commit(self, project: str, repository: str, commit: CommitCapture) -> Observation:
@@ -78,7 +101,8 @@ class KnowledgeCaptureService:
             project, "commit", f"{repository}:{commit.sha}", commit.timestamp, commit.diff,
             explicit=[repository], paths=commit.changed_files, repository_key=repository,
             why=commit.subject, evidence=[f"git commit {commit.sha}"],
-            partial=commit.truncated,
+            partial=commit.truncated, revision=commit.sha, branch=commit.branch,
+            file_changes={**diff_file_changes(commit.diff), **commit.file_changes},
         )
 
     def reflect(self, request: ChangeReflectionInput, actor: str | None) -> Observation:
@@ -93,13 +117,16 @@ class KnowledgeCaptureService:
         self, project: str, source: str, event_id: str, timestamp: datetime, diff: str, *,
         explicit: list[str], paths: list[str] | None = None, repository_key: str | None = None,
         why: str = "", evidence: list[str] | None = None, test_results: str = "",
-        actor: str | None = None, partial: bool = False,
+        actor: str | None = None, partial: bool = False, revision: str | None = None,
+        branch: str | None = None, merged_commit: str | None = None,
+        file_changes: dict[str, FileChange] | None = None,
     ) -> Observation:
         if not isinstance(self.graph.read_entity(project), Project):
             raise ArchitectureGraphError("Capture requires an existing project")
         observation_key = architecture_key("capture", project, source, event_id)
         existing = self.graph.read_entity(observation_key)
         if isinstance(existing, Observation):
+            self._link_task_commit(project, repository_key, revision, existing.key)
             return existing
 
         scope = self.graph.project_scope(project)
@@ -228,9 +255,22 @@ class KnowledgeCaptureService:
             summary.append(f"Test results supplied: {test_results[:650]}")
         if partial:
             summary.append("The change evidence was truncated.")
-        return self.store(CaptureEvent(
+        observation = self.store(CaptureEvent(
             source=source, event_id=event_id, project_key=project, timestamp=timestamp,
+            change_details={
+                "repository_key": repository_key, "revision": revision, "branch": branch,
+                "changed_files": sorted(changed), "truncated": partial,
+                "merged_commit": merged_commit,
+                **({"file_changes": {path: status for path, status in file_changes.items() if path in changed}}
+                   if file_changes else {}),
+            } if repository_key else None,
             summary="\n".join(summary), related_keys=[*explicit, *[node.key for node in matched]],
             evidence=[*(evidence or []), *[f"Changed file: {path[:1100]}" for path in sorted(changed)[:20]]],
             suggestions=list(suggestions.values()),
         ), key=observation_key, actor=actor)
+        self._link_task_commit(project, repository_key, revision, observation.key)
+        return observation
+
+    def _link_task_commit(self, project, repository, revision, observation):
+        if repository and revision and hasattr(self.graph, "link_task_commit_evidence"):
+            self.graph.link_task_commit_evidence(project, repository, revision, observation)

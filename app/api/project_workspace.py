@@ -1,30 +1,34 @@
 """Project-granted task and knowledge capture endpoints."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import partial
+from typing import Annotated
+import re
 
 import anyio
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 
 from app.auth.permissions import WRITER_REQUIRED, writer_subject
 from app.auth.project_access import current_project_access
-from app.domain.capture_checkpoint import CaptureHistoryInput, CaptureStatus
+from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureHistoryInput, CaptureStatus
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import SuggestionDecision
 from app.domain.models import MemoryKey
+from app.services.github_history import GitHubFiles, GitHubHistory, HistoryKind, read_files, read_history
 from app.domain.project_workspace import (
     AssistDraft,
     RecommendAgent,
     StartExecution,
+    TaskEdit,
     TaskMove,
     TaskUpdate,
     WorkDraft,
 )
 
 
-def build_workspace_router(prefix, workspace, executor, capture):
+def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None):
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -89,6 +93,11 @@ def build_workspace_router(prefix, workspace, executor, capture):
     async def update(project: MemoryKey, task: MemoryKey, data: TaskUpdate, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.task_update, project, task, data, actor)
+
+    @router.post("/{project}/workspace/tasks/{task}/edit")
+    async def edit(project: MemoryKey, task: MemoryKey, data: TaskEdit, request: Request):
+        authorize(project, request, write=True)
+        return await invoke(workspace.edit_task, project, task, data)
 
     @router.post("/{project}/workspace/tasks/{task}/recommend-agent")
     async def recommend(
@@ -187,17 +196,87 @@ def build_workspace_router(prefix, workspace, executor, capture):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.graph.resolve_suggestion, project, observation, data, actor)
 
+    def github_source(project, request):
+        authorize(project, request)
+        worker = (capture_workers or {}).get(project)
+        if not worker or not worker.settings.capture_github_repository:
+            raise HTTPException(404, "GitHub history is not configured for this project")
+        return worker
+
+    @router.get("/{project}/github-history")
+    async def github_history(
+        project: MemoryKey, request: Request, response: Response,
+        start: date | None = None, end: date | None = None,
+    ) -> GitHubHistory:
+        worker = github_source(project, request)
+        if start and end and start > end:
+            raise HTTPException(422, "Start date must not be after end date")
+        try:
+            async with worker.github_client() as client:
+                history = await read_history(client, worker.settings.capture_github_repository,
+                                             worker.settings.ci_github_branch, start, end)
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "GitHub history is temporarily unavailable") from exc
+        response.headers["Cache-Control"] = "private, max-age=60"
+        return history
+
+    @router.get("/{project}/github-change-evidence")
+    async def github_change_evidence(
+        project: MemoryKey, request: Request, response: Response,
+        shas: Annotated[list[str] | None, Query(max_length=4)] = None,
+        paths: Annotated[list[str] | None, Query(max_length=150)] = None,
+    ) -> dict:
+        worker = github_source(project, request)
+        if any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in shas or []):
+            raise HTTPException(422, "Invalid GitHub commit SHA")
+        response.headers["Cache-Control"] = "no-store"
+        return await invoke(workspace.graph.timeline_change_evidence, project, worker.repository, shas or [], paths or [])
+
+    @router.get("/{project}/github-history/{kind}/{ref}/files")
+    async def github_history_files(
+        project: MemoryKey, kind: HistoryKind, ref: str, request: Request, response: Response,
+    ) -> GitHubFiles:
+        worker = github_source(project, request)
+        pattern = r"[1-9][0-9]{0,9}" if kind == "pull" else r"[0-9a-f]{40}"
+        if not re.fullmatch(pattern, ref):
+            raise HTTPException(422, "Invalid GitHub reference")
+        try:
+            async with worker.github_client() as client:
+                files = await read_files(client, kind, ref)
+        except httpx.HTTPStatusError as exc:
+            code = 404 if exc.response.status_code == 404 else 502
+            raise HTTPException(code, "GitHub file changes are unavailable") from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(502, "GitHub file changes are temporarily unavailable") from exc
+        response.headers["Cache-Control"] = "private, max-age=60"
+        return files
+
     @router.get("/{project}/capture")
     async def capture_status(project: MemoryKey, request: Request) -> CaptureStatus:
         authorize(project, request)
-        if not capture or project != capture.project:
-            return CaptureStatus(configured=False, interval_seconds=0)
-        return await invoke(capture.status)
+        capture = (capture_workers or {}).get(project)
+        if capture:
+            status = await invoke(capture.status)
+        else:
+            status = CaptureStatus(configured=False, interval_seconds=0)
+            count, oldest = await invoke(workspace.graph.capture_journal_lag, project)
+            if count:
+                status.streams.append(CaptureCheckpoint(
+                    stream="graph", active=False, pending_count=count, oldest_pending=oldest,
+                ))
+        if automatic_capture:
+            source = await invoke(automatic_capture.status, project)
+            if source:
+                status.streams.append(source)
+                status.configured = status.configured or source.active
+        status.repositories = await invoke(workspace.graph.capture_repository_status, project)
+        return status
 
     @router.post("/{project}/capture")
     async def schedule(project: MemoryKey, data: CaptureHistoryInput, request: Request):
         actor = authorize(project, request, write=True)
-        if not capture or project != capture.project or data.stream not in capture.streams():
+        capture = (capture_workers or {}).get(project)
+        if not capture or data.stream not in capture.streams():
             raise HTTPException(404, "Capture stream is not configured for this project")
         if data.since >= datetime.now(UTC):
             raise HTTPException(422, "Choose a date in the past")

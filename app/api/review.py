@@ -46,6 +46,7 @@ from app.domain.models import (
     ReviewQueue,
     ReviewQueueQuery,
 )
+from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
 from app.domain.project_changes import ChangeView, ProjectChanges
 from app.domain.project_guidance import GuidanceApproval, GuidanceDraftInput, GuidanceEditor
 from app.domain.review_details import (
@@ -147,6 +148,7 @@ def build_review_router(
     changes: ProjectChangesService | None = None,
     context_packages: ContextPackageService | None = None,
     usage: TokenUsageService | None = None,
+    workspace=None,
 ) -> APIRouter:
     async def authorize_project_route(request: Request):
         access = current_project_access.get()
@@ -328,6 +330,16 @@ def build_review_router(
         await measure(request, response, actual, query.query, matches,
                       project=query.project_key, baseline=document_baseline(hit.document for hit in hits),
                       entities=len(matches), path=f"{query.mode} → {actual.lower()} excerpts")
+        return result
+
+    @router.get("/projects/{key}/timeline")
+    async def get_project_timeline(
+        key: MemoryKey, query: Annotated[ProjectTimelineQuery, Query()], response: Response,
+    ) -> ProjectTimeline:
+        result = await details.get_project_timeline(key, query)
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/projects/{key}")
@@ -857,18 +869,25 @@ def build_review_router(
         return result
 
     @router.get("/records/{key}")
-    async def get_record(key: MemoryKey, response: Response) -> ReviewEntityDetail:
-        result = await details.get_record(key)
+    async def get_record(key: MemoryKey, response: Response, direct_links: bool = False) -> ReviewEntityDetail:
+        result = await details.get_record(key, direct_links=True) if direct_links else await details.get_record(key)
         if result is None:
             raise HTTPException(status_code=404, detail="Memory record not found")
         response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/entities/{key}")
-    async def get_entity(key: MemoryKey, response: Response) -> ReviewEntityDetail:
-        result = await details.get_entity(key)
+    async def get_entity(key: MemoryKey, response: Response, request: Request, direct_links: bool = False) -> ReviewEntityDetail:
+        result = await details.get_entity(key, direct_links=True) if direct_links else await details.get_entity(key)
         if result is None:
             raise HTTPException(status_code=404, detail="Architecture entity not found")
+        entity = result.entity
+        if (workspace and entity and entity.entity_type == "Task" and entity.status == "open"
+                and writer_subject(getattr(request.state, "auth_claims", {}))):
+            project = await anyio.to_thread.run_sync(workspace.task_edit_project, key)
+            access = current_project_access.get()
+            if project and (access is None or access.unrestricted or access.grants.get(project) == "write"):
+                result.task_edit_project_key = project
         response.headers["Cache-Control"] = "no-store"
         return result
 

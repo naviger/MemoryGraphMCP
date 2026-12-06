@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.domain.architecture import ArchitectureEntity, CodeLocation, EntityType, RelationshipType
 from app.domain.models import MemoryKey, MemoryKind, MemoryValidation, MemoryValidity
+from app.domain.project_workspace import TaskCompletionEvidence
 
 
 class ReviewRecord(MemoryValidity):
@@ -69,11 +70,13 @@ class RecordEmbeddingDiagnostics(SearchEmbeddingDiagnostics):
 
 
 class ReviewEntityDetail(BaseModel):
+    task_edit_project_key: MemoryKey | None = None
     record: ReviewRecord | None = None
     entity: ArchitectureEntity | None = None
     code_location: CodeLocation | None = None
     links: list[ReviewEntityLink] = Field(default_factory=list)
     embedding: RecordEmbeddingDiagnostics | None = None
+    task_completion: TaskCompletionEvidence | None = None
 
 
 class ReviewSearchResults(BaseModel):

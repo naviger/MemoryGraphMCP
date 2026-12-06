@@ -17,6 +17,7 @@ from app.domain.architecture import (
     CodeRevision,
     Constraint,
     ConversationSummary,
+    Observation,
     Repository,
     Task,
     architecture_key,
@@ -39,12 +40,17 @@ _UNREACHABLE_HEAD = "Previous branch head is no longer reachable. Request a back
 
 
 class CaptureWorker:
-    def __init__(self, settings: Settings, capture: KnowledgeCaptureService):
+    def __init__(
+        self, settings: Settings, capture: KnowledgeCaptureService, *,
+        since: datetime | None = None, baseline_commit: str | None = None,
+    ):
         self.settings = settings
         self.capture = capture
         self.graph = capture.graph
         self.project = settings.capture_project_key
         self.repository = settings.capture_repository_key
+        self.since = since
+        self.baseline_commit = baseline_commit
 
     def streams(self) -> list[CaptureStream]:
         streams: list[CaptureStream] = ["graph"]
@@ -78,6 +84,10 @@ class CaptureWorker:
             checkpoint = self.checkpoint(stream)
             if stream == "graph":
                 count, oldest = self.graph.capture_journal_lag(self.project)
+                if self.since:
+                    pending, oldest = self.graph.capture_journal_lag(self.project, self.since)
+                    checkpoint.excluded_count = max(0, count - pending)
+                    count = pending
                 checkpoint.pending_count = count
                 checkpoint.oldest_pending = oldest
             if stream == "spool":
@@ -85,6 +95,9 @@ class CaptureWorker:
                 for path in Path(self.settings.capture_spool).glob("*.capture"):
                     with suppress(FileNotFoundError):
                         pending.append(path.lstat().st_mtime)
+                checkpoint.failed_count = sum(
+                    1 for path in Path(self.settings.capture_spool).glob("*.invalid") if path.is_file()
+                )
                 checkpoint.pending_count = len(pending)
                 checkpoint.oldest_pending = datetime.fromtimestamp(min(pending), UTC) if pending else None
             checkpoints.append(checkpoint)
@@ -133,7 +146,9 @@ class CaptureWorker:
         while True:
             for stream in self.streams():
                 if stream == "graph":
-                    await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(self.read_graph))
+                    await self.poll_stream(
+                        stream, lambda checkpoint: anyio.to_thread.run_sync(self.read_graph, checkpoint),
+                    )
                 elif stream == "spool":
                     await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(self.read_spool))
                 else:
@@ -190,8 +205,12 @@ class CaptureWorker:
             summary=f"Indexed {len(index.entities)} architecture entities in {root.name}.",
         ), key=index_key)
 
-    def read_graph(self) -> None:
-        for row in self.graph.capture_journal(self.project, 100):
+    def read_graph(self, checkpoint: CaptureCheckpoint | None = None) -> dict | None:
+        rows = (
+            self.graph.capture_journal(self.project, 100, self.since)
+            if self.since else self.graph.capture_journal(self.project, 100)
+        )
+        for row in rows:
             if row["event_type"] == "test.run.finished":
                 run = TestRun.model_validate(row["payload"])
                 source = "ci"
@@ -226,6 +245,8 @@ class CaptureWorker:
         scope = self.graph.project_scope(self.project).entities
         scoped_keys = {node.key for node in scope}
         for conversation in self.graph.capture_conversations(sorted(scoped_keys)):
+            if self.since and conversation.timestamp < self.since:
+                continue
             self.capture.store(CaptureEvent(
                 source="conversation", event_id=conversation.key, project_key=self.project,
                 timestamp=conversation.timestamp, summary=conversation.summary,
@@ -233,6 +254,8 @@ class CaptureWorker:
                 evidence=[f"Conversation summary {conversation.key}"],
             ))
 
+        previous = checkpoint.snapshot_fingerprints if checkpoint else None
+        fingerprints = {}
         for node in scope:
             if node.entity_type not in {"ADR", "Task", "Constraint", "ConversationSummary", "Repository"}:
                 continue
@@ -267,21 +290,33 @@ class CaptureWorker:
                 fields = {"index": version}
             else:
                 continue
+            fingerprint = _fingerprint(fields)
+            if self.since:
+                fingerprints[node.key] = fingerprint
+                if source == "conversation":
+                    if entity.timestamp < self.since:
+                        continue
+                elif previous is None or previous.get(node.key) == fingerprint:
+                    continue
             self.capture.store(CaptureEvent(
-                source=source, event_id=node.key if source == "conversation" else f"{node.key}:{_fingerprint(fields)}",
+                source=source, event_id=node.key if source == "conversation" else f"{node.key}:{fingerprint}",
                 project_key=self.project, timestamp=now, summary=summary[:4000],
                 related_keys=related, evidence=[f"Graph entity {node.key}"],
             ))
+        return {"snapshot_fingerprints": fingerprints} if self.since else None
 
-    async def read_github(self, checkpoint: CaptureCheckpoint) -> dict:
+    def github_client(self) -> httpx.AsyncClient:
         headers = {"Accept": "application/vnd.github+json"}
         token = self.settings.ci_github_read_token
         if token:
             headers["Authorization"] = f"Bearer {token.get_secret_value()}"
-        async with httpx.AsyncClient(
+        return httpx.AsyncClient(
             base_url=f"https://api.github.com/repos/{self.settings.capture_github_repository}/",
             headers=headers, timeout=10,
-        ) as github:
+        )
+
+    async def read_github(self, checkpoint: CaptureCheckpoint) -> dict:
+        async with self.github_client() as github:
             return await self.scan_github(github, checkpoint)
 
     async def scan_github(self, github: httpx.AsyncClient, checkpoint: CaptureCheckpoint) -> dict:
@@ -310,19 +345,24 @@ class CaptureWorker:
         checkpoint.observed_head = identity
         checkpoint.observed_timestamp = stamp
         progress = {"cursor": identity, "source_timestamp": stamp}
+        cursor = checkpoint.cursor or self.baseline_commit
         if stream == "index":
-            await self.index_github_head(github, head)
+            if not self.baseline_commit or identity != cursor:
+                await self.index_github_head(github, head)
             return progress
-        if not pull and checkpoint.cursor and not checkpoint.history:
-            if identity != checkpoint.cursor:
-                await self.compare_commits(github, checkpoint.cursor, identity)
+        if not pull and cursor and not checkpoint.history:
+            if identity != cursor:
+                await self.compare_commits(github, cursor, identity)
             return progress
 
         baseline = not checkpoint.cursor and not checkpoint.history
-        per_page = 25 if baseline else 100
+        per_page = 25 if baseline and not self.since else 100
         floor = checkpoint.history_since
-        if pull and not floor and checkpoint.source_timestamp:
-            floor = checkpoint.source_timestamp - timedelta(minutes=5)
+        if pull and not floor:
+            floor = self.since
+            if checkpoint.source_timestamp:
+                rewind = checkpoint.source_timestamp - timedelta(minutes=5)
+                floor = max(floor, rewind) if floor else rewind
         if not pull:
             params["sha"] = identity
         pending = []
@@ -330,7 +370,7 @@ class CaptureWorker:
             rows = await page_rows(page, per_page)
             eligible = [row for row in rows if not floor or _github_time(row, pull) >= floor]
             pending.extend(eligible)
-            if len(rows) < per_page or (pull and len(eligible) < len(rows)) or baseline:
+            if len(rows) < per_page or (pull and len(eligible) < len(rows)) or (baseline and not self.since):
                 break
         else:
             raise CaptureHistoryError("History scan exceeded 10,000 items. Request a narrower backfill.")
@@ -389,7 +429,12 @@ class CaptureWorker:
         )
 
     async def read_github_change(self, github: httpx.AsyncClient, row: dict, *, pull: bool) -> None:
+        revision = None
+        branch = self.settings.ci_github_branch
+        merged_commit = None
         if pull:
+            branch = row["head"].get("ref")
+            merged_commit = row.get("merge_commit_sha") if row.get("merged_at") else None
             number = int(row["number"])
             event_id = f"{self.repository}:{number}:{row['head']['sha']}:{row['state']}:{row['updated_at']}"
             path, source = f"pulls/{number}/files", "pull_request"
@@ -397,6 +442,7 @@ class CaptureWorker:
             why = f"{row['title']} ({'merged' if row.get('merged_at') else row['state']})"
         else:
             sha = row["sha"]
+            revision = sha
             if len(sha) != 40 or any(letter not in "0123456789abcdef" for letter in sha):
                 raise ValueError("Invalid GitHub commit identity")
             event_id = f"{self.repository}:{sha}"
@@ -404,19 +450,41 @@ class CaptureWorker:
             timestamp = datetime.fromisoformat(row["commit"]["committer"]["date"])
             why = row["commit"]["message"].split("\n", 1)[0]
         key = architecture_key("capture", self.project, source, event_id)
-        if await anyio.to_thread.run_sync(self.graph.read_entity, key):
+        existing = await anyio.to_thread.run_sync(self.graph.read_entity, key)
+        if existing:
+            if not pull:
+                await self.confirm_commit_origin(existing, row["html_url"])
             return
         response = await github.get(path, params={"per_page": 100})
         response.raise_for_status()
         payload = response.json()
         files = payload if pull else payload["files"]
         paths = [file["filename"] for file in files[:100]]
+        file_changes = {}
+        if not pull:
+            for file in files[:100]:
+                path_status = file.get("status")
+                if path_status == "renamed" and file.get("previous_filename"):
+                    file_changes[file["previous_filename"]] = "deleted"
+                    paths.append(file["previous_filename"])
+                file_changes[file["filename"]] = {
+                    "added": "created", "copied": "created", "removed": "deleted", "renamed": "created",
+                }.get(path_status, "changed")
         diff = "\n".join(f"+++ b/{file['filename']}\n{file.get('patch', '')}" for file in files[:100])
-        await anyio.to_thread.run_sync(partial(
+        captured = await anyio.to_thread.run_sync(partial(
             self.capture.change, self.project, source, event_id, timestamp, diff[:250_000],
             explicit=[self.repository], paths=paths, repository_key=self.repository, why=why,
             evidence=[row["html_url"]], partial=len(diff) > 250_000 or len(files) >= 100,
+            revision=revision, branch=branch, merged_commit=merged_commit, file_changes=file_changes,
         ))
+        if not pull:
+            await self.confirm_commit_origin(captured, row["html_url"])
+
+    async def confirm_commit_origin(self, observation: Observation, url: str) -> None:
+        if isinstance(observation, Observation) and not (
+            observation.metadata.get("github_commit_url") == url or url in observation.evidence
+        ):
+            await anyio.to_thread.run_sync(self.graph.confirm_github_commit, self.project, observation.key, url)
 
 
 class CaptureHistoryError(RuntimeError):

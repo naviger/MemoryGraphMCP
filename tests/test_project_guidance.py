@@ -76,3 +76,83 @@ async def test_project_guidance_is_read_only_and_uses_project_sources():
         assert result["constraints"][0]["validating_test_keys"] == ["test-service"]
         with pytest.raises(ToolError, match="Project not found"):
             await client.call_tool(tool.name, {"project_key": "missing"})
+
+
+async def test_revision_guidance_requires_exact_scoped_implementation_evidence():
+    from types import SimpleNamespace
+
+    from app.domain.architecture import ArchitectureADR, ArchitectureLink, CodeRevision, Repository, SourceFile
+    from app.domain.exceptions import ArchitectureGraphError
+
+    target_sha = "a" * 40
+    revision = CodeRevision(repository_key="repo", commit=target_sha, github_repository="org/example")
+    target = SourceFile(key="file", name="routes.py", source_path="api/routes.py", source_revision=revision)
+
+    class Graph:
+        def read_entity(self, key):
+            return Project(key=key, name="Example")
+
+        def project_source_repositories(self, key):
+            return [Repository(key="repo", name="Example", role="source")]
+
+        def guidance_scope(self, key):
+            return GuidanceScope(entity_keys=["adr", "older", "newer", "file", "outcome"], adr_keys=["adr", "older", "newer"])
+
+        def guidance_constraints(self, keys):
+            return []
+
+        def read_guidance_state(self, key):
+            return GuidanceState()
+
+        def find_memory_entities(self, key):
+            return [ArchitectureADR(key=key, name=key, memory_key=key)]
+
+        def task_adr_revision_evidence(self, project, adr_key, revision):
+            from app.domain.project_guidance import GuidanceRevisionEvidence
+
+            if (project, adr_key, revision.repository_key, revision.commit) != ("example", "newer", "repo", "b" * 40):
+                return []
+            return [GuidanceRevisionEvidence(
+                entity_key="outcome", name="Task outcome", source="project-workspace",
+            )]
+
+        def trace(self, request):
+            assert request.relationship_types == ["implemented_by"]
+            sha = target_sha if request.key in {"adr", "older"} else "b" * 40
+            confidence = 0.8 if request.key == "older" else 1
+            return [SimpleNamespace(entity=target, relationships=[ArchitectureLink(
+                source_key=request.key, target_key=target.key, relationship_type="implemented_by",
+                source="reviewed", confidence=confidence, source_revision=revision.model_copy(update={"commit": sha}),
+            )])]
+
+    class Memory:
+        def read_guidance_decisions(self, keys, as_of):
+            assert as_of is None
+            return [GuidanceDecision(record_key=key, title=key, decision="Rule", rationale="Rationale",
+                                     evidence=[], status="superseded" if key == "adr" else "accepted") for key in keys]
+
+    service = ArchitectureService(Graph(), Memory())
+    result = await service.get_project_guidance("example", "repo", target_sha)
+    assert result.revision.commit == target_sha
+    assert [decision.record_key for decision in result.decisions] == ["adr"]
+    assert result.decisions[0].revision_evidence[0].url == f"https://github.com/org/example/blob/{target_sha}/api/routes.py"
+    assert result.answer_basis == "revision_confirmed_adrs"
+    assert result.unknown_decision_count == 2 and not result.unknown_decisions
+    assert result.global_guidance is None and result.published_guidance is None and not result.constraints
+    result = await service.get_project_guidance("example", "repo", target_sha, include_unknown_details=True)
+    assert [(decision.record_key, decision.reason) for decision in result.unknown_decisions] == [
+        ("older", "no_exact_implementation_evidence"), ("newer", "no_exact_implementation_evidence"),
+    ]
+    assert all(decision.applicability == "unknown" for decision in result.unknown_decisions)
+    assert all("status" not in decision.model_dump() for decision in result.unknown_decisions)
+    implemented = await service.get_project_guidance("example", "repo", "b" * 40)
+    newer, = implemented.decisions
+    assert newer.record_key == "newer"
+    assert {e.entity_key for e in newer.revision_evidence} == {"file", "outcome"}
+    unmatched = await service.get_project_guidance("example", "repo", "c" * 40)
+    assert unmatched.answer_basis == "pinned_checkout" and not unmatched.decisions
+    assert unmatched.unknown_decision_count == 3 and not unmatched.unknown_decisions
+    with pytest.raises(ArchitectureGraphError, match="both repository_key and commit"):
+        await service.get_project_guidance("example", "repo")
+    with pytest.raises(ArchitectureGraphError, match="not a source repository"):
+        await service.get_project_guidance("example", "other-repo", target_sha)

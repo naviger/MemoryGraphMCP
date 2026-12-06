@@ -38,14 +38,17 @@ from app.domain.architecture_events import (
     TaskUpserted,
     TrackerActivity,
 )
-from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureStream
+from app.domain.capture_checkpoint import (
+    CaptureCheckpoint, CaptureRevision, CaptureStream, RepositoryCaptureStatus,
+)
 from app.domain.context_usage import UsageOutcome, UsageReceipt, UsageScope
 from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup
+from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery, TimelineTestDay
 from app.domain.project_guidance import (
-    GuidanceDraft,
+    GuidanceDraft, GuidanceRevision, GuidanceRevisionEvidence,
     GuidanceScope,
     GuidanceState,
     PublishedGuidance,
@@ -60,6 +63,8 @@ from app.domain.test_runs import (
     TestRun,
     TestRunDetail,
     TestRunHistory,
+    TestRunSummary,
+    ci_run_health,
     TestValidationLink,
 )
 
@@ -238,6 +243,50 @@ class ArangoArchitectureRepository:
                 edges.insert(self._edge_payload(link, observation.timestamp.isoformat()))
             return Observation.model_validate(result["new"])
 
+    def confirm_github_commit(self, project: str, key: str, url: str) -> None:
+        # Local capture can win the race. Add upstream evidence to that event.
+        list(self._database().aql.execute(
+            """
+            FOR node IN @@nodes
+                FILTER node._key == @key AND node.entity_type == "Observation" AND node.source == "commit"
+                FILTER node.metadata.capture_project == @project AND node.metadata.github_commit_url != @url
+                UPDATE node WITH { metadata: { github_commit_url: @url } } IN @@nodes
+            """,
+            bind_vars={"@nodes": self._entities, "project": project, "key": key, "url": url},
+        ))
+
+    def capture_repository_status(self, project_key: str) -> list[RepositoryCaptureStatus]:
+        results = []
+        for repository in self.project_source_repositories(project_key):
+            rows = self._database().aql.execute(
+                """
+                FOR item IN @@nodes
+                    FILTER item.entity_type == "Observation" AND item.source == "commit"
+                    FILTER item.metadata.capture_project == @project
+                    LET details = item.metadata.change_details
+                    LET legacy = item.metadata.event_id
+                    FILTER details.repository_key == @repo OR STARTS_WITH(legacy || "", @prefix)
+                    LET sha = details.revision || SPLIT(legacy || "", ":")[-1]
+                    FILTER REGEX_TEST(sha || "", "^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+                    SORT DATE_TIMESTAMP(item.timestamp) DESC, item._key DESC
+                    LIMIT 1
+                    RETURN {sha, timestamp: item.timestamp, branch: details.branch}
+                """,
+                bind_vars={
+                    "@nodes": self._entities, "project": project_key, "repo": repository.key,
+                    "prefix": f"{repository.key}:",
+                },
+            )
+            row = next(iter(rows), None)
+            indexed = repository.source_revision
+            results.append(RepositoryCaptureStatus(
+                key=repository.key, name=repository.name,
+                captured=CaptureRevision.model_validate(row) if row else None,
+                indexed=CaptureRevision(sha=indexed.commit, timestamp=repository.last_indexed_at)
+                if indexed and indexed.repository_key == repository.key else None,
+            ))
+        return results
+
     def last_index_revision(self, repository_key: str) -> str | None:
         row = self._database().collection(self._entities).get(repository_key)
         return row.get("last_indexed_at") if row else None
@@ -291,31 +340,37 @@ class ArangoArchitectureRepository:
             updated = checkpoint.model_copy(update={"revision": revision + 1})
             events.insert({
                 "_key": key, "event_type": "capture.checkpoint", "project_key": project,
-                "payload": updated.model_dump(mode="json"),
+                "payload": {
+                    **updated.model_dump(mode="json"),
+                    "snapshot_fingerprints": updated.snapshot_fingerprints,
+                },
             }, overwrite_mode="replace")
         return updated
 
-    def capture_journal_lag(self, project_key: str) -> tuple[int, datetime | None]:
+    def capture_journal_lag(self, project_key: str, since: datetime | None = None) -> tuple[int, datetime | None]:
         rows = self._database().aql.execute(
             """
             FOR event IN @@events
                 FILTER event.project_key == @project
                 FILTER event.event_type == "test.run.finished" OR event.outcome == "applied"
+                FILTER @since == null OR DATE_TIMESTAMP(event.recorded_at) >= DATE_TIMESTAMP(@since)
                 FILTER DOCUMENT(@entities, CONCAT("capture-", event._key)) == null
                 COLLECT AGGREGATE count = LENGTH(1), oldest = MIN(event.recorded_at)
                 RETURN {count, oldest}
             """,
-            bind_vars={"@events": self._events, "entities": self._entities, "project": project_key},
+            bind_vars={"@events": self._events, "entities": self._entities, "project": project_key,
+                       "since": since.isoformat() if since else None},
         )
         row = next(iter(rows), {"count": 0, "oldest": None})
         return row["count"], datetime.fromisoformat(row["oldest"]) if row["oldest"] else None
 
-    def capture_journal(self, project_key: str, limit: int) -> list[dict]:
+    def capture_journal(self, project_key: str, limit: int, since: datetime | None = None) -> list[dict]:
         return list(self._database().aql.execute(
             """
             FOR event IN @@events
                 FILTER event.project_key == @project
                 FILTER event.event_type == "test.run.finished" OR event.outcome == "applied"
+                FILTER @since == null OR DATE_TIMESTAMP(event.recorded_at) >= DATE_TIMESTAMP(@since)
                 FILTER DOCUMENT(@entities, CONCAT("capture-", event._key)) == null
                 SORT event.recorded_at, event._key
                 LIMIT @limit
@@ -324,6 +379,7 @@ class ArangoArchitectureRepository:
             bind_vars={
                 "@events": self._events, "entities": self._entities,
                 "project": project_key, "limit": limit,
+                "since": since.isoformat() if since else None,
             },
         ))
 
@@ -862,7 +918,7 @@ class ArangoArchitectureRepository:
                 LIMIT @limit
                 RETURN {cursor: event._key, run: KEEP(event.payload, [
                     "run_id", "commit", "finished_at", "status", "passed", "failed", "skipped",
-                    "warning_count", "build_status"
+                    "warning_count", "build_status", "counts_reported", "revision_basis"
                 ])}
             """,
             bind_vars={
@@ -1204,6 +1260,64 @@ class ArangoArchitectureRepository:
         )
         return [Repository.model_validate({**row, "key": row["_key"]}) for row in rows]
 
+    def timeline_change_evidence(self, project: str, repository: str, shas: list[str], paths: list[str]) -> dict:
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        allowed = [entity.key for entity in scope.entities]
+        if repository not in allowed:
+            return {"tasks": [], "decisions": [], "runs": [], "captures": []}
+        rows = self._database().aql.execute(
+            """
+            LET code = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.source_path IN @paths
+                FILTER node.repository_key == @repository OR (node.repository_key == null AND node.repository == @name)
+                RETURN node._id
+            )
+            LET decisions = (
+              FOR edge IN @@edges
+                FILTER edge.relationship_type IN ["implements", "implemented_by", "validates", "validated_by"]
+                FILTER edge._from IN code OR edge._to IN code
+                LET adr = DOCUMENT(edge._from IN code ? edge._to : edge._from)
+                FILTER adr._key IN @allowed AND adr.entity_type == "ADR"
+                COLLECT key = adr._key, name = adr.name
+                SORT name
+                RETURN {key, name}
+            )
+            LET tasks = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.entity_type == "Task"
+                LET revisions = (
+                  FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
+                    FILTER commit.repository_key == @repository AND commit.sha IN @shas
+                    RETURN DISTINCT commit.sha
+                )
+                FILTER LENGTH(revisions) > 0
+                RETURN {key:node._key, name:node.name, revisions}
+            )
+            LET captures = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.source == "commit" AND node.metadata.capture_project == @project
+                LET item = node.metadata.change_details
+                FILTER item.repository_key == @repository AND item.revision IN @shas
+                RETURN {key:node._key, sha:item.revision}
+            )
+            LET runs = (
+              FOR event IN @@events
+                FILTER event.project_key == @project AND event.event_type == "test.run.finished"
+                LET run = event.payload
+                FILTER run.repository_key == @repository AND run.commit IN @shas
+                SORT event.occurred_at_us DESC, event._key DESC
+                RETURN KEEP(run, ["run_id", "commit", "status", "counts_reported", "revision_basis", "passed", "failed", "skipped"])
+            )
+            RETURN {tasks, decisions, runs, captures}
+            """,
+            bind_vars={"@nodes": self._entities, "@events": self._events, "@edges": self._edges,
+                       "project": project, "repository": repository, "shas": shas, "paths": paths,
+                       "allowed": allowed, "name": next((entity.name for entity in scope.entities
+                                                        if entity.key == repository), "")},
+        )
+        return next(iter(rows))
+
     def change_test_runs(
         self, project: str, repository: str, commits: list[str],
     ) -> dict[str, TestRun]:
@@ -1212,6 +1326,7 @@ class ArangoArchitectureRepository:
             FOR event IN @@events
                 FILTER event.event_type == "test.run.finished" AND event.project_key == @project
                 FILTER event.payload.repository_key == @repository AND event.payload.commit IN @shas
+                FILTER event.payload.revision_basis != "pr_head"
                 SORT event.occurred_at_us DESC, event._key DESC
                 RETURN event.payload
             """,
@@ -1415,6 +1530,258 @@ class ArangoArchitectureRepository:
         )
         return next(iter(rows))
 
+    def project_timeline(
+        self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
+    ) -> ProjectTimeline:
+        result, = self._database().aql.execute(
+            """
+            LET ci_days = (
+              FOR event IN @@events
+                FILTER @include_health AND event.project_key == @project
+                FILTER event.event_type == "test.run.finished"
+                LET day = LEFT(DATE_ISO8601(event.payload.finished_at), 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                COLLECT date = day INTO runs = {payload:event.payload, time:event.occurred_at_us, key:event._key}
+                LET latest = FIRST(
+                  FOR run IN runs
+                    SORT run.time DESC, run.key DESC
+                    LIMIT 1
+                    RETURN run.payload
+                )
+                RETURN {day:date, ci_runs:LENGTH(runs), latest_run:latest}
+            )
+            LET latest_test = FIRST(FOR day IN ci_days SORT day.day DESC LIMIT 1 RETURN day.latest_run)
+            LET graph_items = (
+              FOR node IN @@nodes
+                FILTER !@health_only OR @include_health
+                FILTER node._key IN @allowed
+                FILTER node.metadata.capture_project == null OR node.metadata.capture_project == @project
+                FILTER node.metadata.workspace_project == null OR node.metadata.workspace_project == @project
+                LET observation_kind = node.source IN ["commit", "pull_request", "index"] ? node.source : "observation"
+                LET architecture_kind = node.entity_type == "ADR" AND node.memory_key IN @dated_records
+                  ? null : @architecture[node.entity_type]
+                LET revision = node.source == "commit" ? node.metadata.event_id : null
+                FILTER !@related_only OR node._key IN @related_keys OR revision IN @related_revisions
+                FILTER @include_health OR architecture_kind == null OR LENGTH(@kinds) == 0 OR architecture_kind IN @kinds
+                LET repository_indexed_at = architecture_kind != null AND node.index_state == "current"
+                  ? (node.entity_type == "Repository" ? node.last_indexed_at
+                     : node.repository_key IN @allowed ? DOCUMENT(@nodes_name, node.repository_key).last_indexed_at
+                     : null) : null
+                LET indexed_at = repository_indexed_at != null ? repository_indexed_at
+                  : architecture_kind != null AND node.index_state == "current" ? MAX(
+                    FOR edge IN @@edges
+                      FILTER edge._from == node._id OR edge._to == node._id
+                      FILTER edge.source == @static AND IS_STRING(edge.updated_at)
+                      LET other = edge._from == node._id ? edge.target_key : edge.source_key
+                      FILTER other IN @allowed
+                      RETURN edge.updated_at
+                  ) : null
+                LET ownership = architecture_kind != null AND indexed_at == null AND node.created_at == null
+                  ? FIRST(
+                    FOR edge IN @@edges
+                      FILTER edge._from == node._id OR edge._to == node._id
+                      FILTER IS_STRING(edge.created_at)
+                      LET other = edge._from == node._id ? edge._to : edge._from
+                      LET from_project = other == @project_id
+                      LET owner = from_project ? null : DOCUMENT(other)
+                      FILTER from_project OR (edge._to == node._id AND edge.relationship_type == "defines"
+                        AND owner.entity_type == "Repository" AND owner._key IN @allowed)
+                      SORT DATE_TIMESTAMP(edge.created_at)
+                      LIMIT 1
+                      RETURN {date:edge.created_at, from_project}
+                  ) : null
+                LET milestones = (
+                  node.entity_type == "Task" ? [
+                    {kind:"task", action:"Created", time:node.created_at, basis:"recorded"},
+                    {kind:"task", action:"Started", time:node.started_at, basis:"occurred"},
+                    {kind:"task", action:node.status == "cancelled" ? "Cancelled" : "Completed", time:node.ended_at, basis:"occurred"}
+                  ] :
+                  node.entity_type == "Observation" && node.source != "ci" ? [
+                    {kind:observation_kind, action:"Captured", time:node.timestamp, basis:"occurred"}
+                  ] :
+                  node.entity_type IN ["Constraint", "Goal", "Risk"] ? [
+                    {kind:LOWER(node.entity_type), action:"Recorded", time:node.created_at, basis:"recorded"},
+                    {kind:LOWER(node.entity_type), action:"Updated", time:node.updated_at != node.created_at ? node.updated_at : null, basis:"recorded"}
+                  ] : architecture_kind != null ? [{
+                    kind:architecture_kind, action:indexed_at != null ? "Indexed"
+                      : node.created_at != null ? "Recorded"
+                      : ownership.from_project ? "Linked to project" : "Linked to repository",
+                    time:NOT_NULL(indexed_at, node.created_at, ownership.date), basis:"recorded"
+                  }] : []
+                )
+                FOR item IN milestones
+                  FILTER item.time != null AND (@include_health OR LENGTH(@kinds) == 0 OR item.kind IN @kinds)
+                  RETURN {id:CONCAT(node._key, ":", item.action), kind:item.kind, title:node.name,
+                          action:item.action, timestamp:item.time, basis:item.basis,
+                          source:node.source, destination:"entities", key:node._key,
+                          revision_match:revision IN @related_revisions}
+            )
+            LET deliveries = (
+              FOR node IN @@nodes
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR "deployment" IN @kinds
+                FILTER node._key IN @allowed AND node.entity_type == "Observation"
+                FILTER node.metadata.workspace_project == @project
+                FILTER !@related_only OR node._key IN @related_keys
+                FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
+                  FILTER commit.delivery == "deployed" AND commit.delivery_url != null
+                  RETURN {id:CONCAT(node._key, ":deployment:", commit.repository_key, ":", commit.sha),
+                          kind:"deployment", title:node.name, action:"Deployment reported", timestamp:node.timestamp,
+                          basis:"recorded", source:"Task completion evidence", destination:"entities", key:node._key}
+            )
+            LET journal_items = (
+              FOR event IN @@events
+                FILTER event.project_key == @project
+                LET item = (
+                  event.event_type == "test.run.finished" ? {
+                    kind:"test_run", title:CONCAT("CI run ", event.payload.run_id), action:event.payload.status,
+                    time:event.payload.finished_at, basis:"occurred", destination:"Testing", source:event.source,
+                    run_id:event.payload.run_id, revision:CONCAT(event.payload.repository_key, ":", event.payload.commit)
+                  } :
+                  event.event_type == "project.guidance.published" ? {
+                    kind:"guidance", title:CONCAT("Project guidance v", event.version), action:"Published",
+                    time:event.published_at, basis:"recorded", destination:"Guidance", source:"Project guidance"
+                  } :
+                  event.event_type IN ["task.completed", "task.upserted"] && event.outcome == "applied"
+                    && event.task_key IN @allowed ? {
+                    kind:"task", title:NOT_NULL(event.payload.name, DOCUMENT(@nodes_name, event.task_key).name),
+                    action:event.event_type == "task.completed" ? "Tracker completion" : "Tracker update",
+                    time:event.occurred_at, basis:"occurred", destination:"entities", key:event.task_key, source:event.source
+                  } :
+                  event.event_type == "development.outcome" && event.outcome.memory_evaluation != null ? {
+                    kind:"evaluation", title:event.outcome.memory_evaluation.pair_id,
+                    action:event.outcome.memory_evaluation.condition == "memorygraph" ? "Memory-assisted trial" : "Repository-only trial",
+                    time:event.outcome.occurred_at, basis:"occurred", destination:"Effectiveness", source:"Codex evaluation"
+                  } : null
+                )
+                FILTER item != null AND item.title != null AND item.time != null
+                FILTER !@related_only OR item.key IN @related_keys OR item.run_id IN @related_runs
+                  OR item.revision IN @related_revisions
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR item.kind IN @kinds
+                RETURN {id:event._key, kind:item.kind, title:item.title, action:item.action,
+                        timestamp:item.time, basis:item.basis, source:item.source,
+                        destination:item.destination, key:item.key, run_id:item.run_id,
+                        revision_match:item.revision IN @related_revisions}
+            )
+            LET check_reports = (
+              FOR node IN @@nodes
+                FILTER @include_health OR LENGTH(@kinds) == 0 OR "test_check" IN @kinds
+                FILTER node._key IN @allowed AND node.entity_type == "Observation"
+                FILTER node.metadata.workspace_project == @project
+                FILTER !@related_only OR node._key IN @related_keys
+                LET checks = node.metadata.task_completion.checks
+                FILTER IS_ARRAY(checks) AND LENGTH(checks) > 0
+                LET time = DATE_ISO8601(node.timestamp)
+                LET day = LEFT(time, 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                SORT time DESC, node._key ASC
+                RETURN {key:node._key, timestamp:time, checks}
+            )
+            LET check_days = (
+              FOR report IN check_reports
+                FILTER @include_health
+                COLLECT day = LEFT(report.timestamp, 10) INTO reports = report
+                RETURN {day, reports}
+            )
+            LET check_items = (
+              FOR report IN check_reports
+                FOR i IN 0..LENGTH(report.checks)-1
+                  LET check = report.checks[i]
+                  RETURN {id:CONCAT(report.key, ":check:", i), kind:"test_check", title:check.command,
+                          action:check.result, timestamp:report.timestamp, basis:"recorded",
+                          source:"Task completion report", destination:"entities", key:report.key}
+            )
+            LET items = (
+              FOR item IN UNION(graph_items, deliveries, journal_items, @documents, check_items)
+                FILTER !@related_only OR item.destination != "records" OR item.key IN @related_keys
+                LET millis = DATE_TIMESTAMP(item.timestamp)
+                FILTER millis != null
+                LET timestamp = DATE_ISO8601(millis)
+                LET day = LEFT(timestamp, 10)
+                FILTER (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                RETURN MERGE(item, {timestamp})
+            )
+            LET totals = (
+              FOR item IN items
+                FILTER @include_health
+                COLLECT kind = item.kind WITH COUNT INTO total
+                RETURN {kind, total}
+            )
+            LET counts = ZIP(totals[*].kind, totals[*].total)
+            LET commit_files = (
+              FOR node IN @@nodes
+                FILTER @include_health AND node._key IN @allowed
+                FILTER node.entity_type == "Observation" AND node.source == "commit"
+                FILTER node.metadata.capture_project == @project
+                LET details = node.metadata.change_details
+                FILTER details.repository_key IN @allowed AND IS_ARRAY(details.changed_files)
+                LET repo = DOCUMENT(@nodes_name, details.repository_key)
+                LET timestamp = DATE_ISO8601(node.timestamp)
+                LET day = LEFT(timestamp, 10)
+                FILTER day != null AND (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                LET evidence = FIRST(NOT_NULL(node.evidence, []))
+                LET candidate = NOT_NULL(node.metadata.github_commit_url, evidence, "")
+                LET github_url = STARTS_WITH(candidate, "https://github.com/") ? candidate : null
+                LET origin = github_url != null ? "github"
+                  : STARTS_WITH(NOT_NULL(evidence, ""), "git commit ") ? "local" : "unknown"
+                FOR path IN UNIQUE(details.changed_files)
+                  RETURN {path, repository:repo.name, repository_key:repo._key, timestamp, source:origin, source_url:github_url,
+                          action:NOT_NULL(details.file_changes[path], "changed"), key:node._key,
+                          revision:details.revision, branch:details.branch}
+            )
+            LET code = (
+              FOR item IN commit_files
+                COLLECT repository = item.repository, repository_key = item.repository_key, path = item.path INTO events = item
+                LET ordered = (
+                  FOR event IN events
+                    SORT event.timestamp ASC, event.key ASC
+                    RETURN event
+                )
+                LET commit_date = LAST(ordered).timestamp
+                SORT commit_date DESC, repository, path
+                RETURN {repository, repository_key, path, events:ordered}
+            )
+            LET rows = (
+              FOR item IN items
+                FILTER !@health_only AND (LENGTH(@kinds) == 0 OR item.kind IN @kinds)
+                SORT item.timestamp DESC, item.id ASC
+                LIMIT @offset, @fetch
+                RETURN item
+            )
+            RETURN {rows, latest_test, counts, code, ci_days, check_days,
+                    check_report:@include_health ? FIRST(check_reports) : null}
+            """,
+            bind_vars={
+                "@nodes": self._entities, "@events": self._events, "nodes_name": self._entities,
+                "@edges": self._edges, "project_id": f"{self._entities}/{project}",
+                "project": project, "allowed": allowed, "kinds": query.selected_kinds,
+                "start": query.start.isoformat() if query.start else None,
+                "end": query.end.isoformat() if query.end else None,
+                "offset": query.offset, "fetch": query.limit + 1,
+                "architecture": ARCHITECTURE_KINDS, "static": _STATIC_SOURCE,
+                "dated_records": list({entry["key"] for entry in document_entries}),
+                "related_only": query.related_only,
+                "related_keys": query.related_keys, "related_runs": query.related_runs,
+                "related_revisions": query.related_revisions,
+                "include_health": query.offset == 0 and not query.related_only, "health_only": query.health_only, "documents": document_entries,
+            },
+        )
+        rows = result["rows"]
+        latest = TestRunSummary.model_validate(result["latest_test"]) if result["latest_test"] else None
+        checks = {row["day"]: row["reports"] for row in result["check_days"]}
+        days = {}
+        for item in result["ci_days"]:
+            run = TestRunSummary.model_validate(item["latest_run"])
+            days[item["day"]] = TimelineTestDay(
+                **item, reports=checks.pop(item["day"], []), health=ci_run_health(run),
+            )
+        days.update({day: TimelineTestDay(day=day, ci_runs=0, reports=reports) for day, reports in checks.items()})
+        return ProjectTimeline(
+            entries=rows[:query.limit], test_days=[days[day] for day in sorted(days)],
+            counts=result["counts"], code=result["code"], check_report=result["check_report"],
+            test_result=latest, test_health=ci_run_health(latest),
+            next_offset=query.offset + query.limit if len(rows) > query.limit else None,
+        )
+
     def effectiveness_events(
         self, project: str, repository: str | None, start: str | None, end: str | None,
     ) -> list[dict]:
@@ -1464,6 +1831,53 @@ class ArangoArchitectureRepository:
                 "revision": revision + 1, "agents": previous["agents"] | {agent: config},
                 "updated_by": actor, "updated_at": datetime.now(UTC).isoformat(),
             }, overwrite_mode="replace")
+
+    def link_task_commit_evidence(self, project, repository, sha, capture_key):
+        outcomes = list(self._database().aql.execute(
+            """
+            FOR outcome IN @@nodes
+                FILTER outcome.entity_type == "Observation" AND outcome.source == "project-workspace"
+                FILTER outcome.metadata.workspace_project == @project
+                LET commits = NOT_NULL(outcome.metadata.task_completion.commits, [])
+                LET matches = (FOR commit IN commits
+                    FILTER commit.repository_key == @repository AND commit.sha == @sha RETURN 1)
+                FILTER LENGTH(matches) > 0
+                RETURN outcome._key
+            """,
+            bind_vars={"@nodes": self._entities, "project": project, "repository": repository, "sha": sha},
+        ))
+        for outcome in outcomes:
+            self.put_link(ArchitectureLink(
+                source_key=outcome, target_key=capture_key, relationship_type="references",
+                source="project-workspace",
+            ))
+
+    def register_automatic_project(self, project_key: str, text: str) -> None:
+        """Grant enrollment access and seed published guidance together."""
+        registration = architecture_key("codex-enrollment", project_key)
+        with self._transaction(with_events=True) as transaction:
+            self._require_entity_type(transaction.collection(self._entities), project_key, "Project")
+            journal = transaction.collection(self._events)
+            if journal.get(registration):
+                return
+            state = GuidanceState.model_validate(journal.get(_guidance_key(project_key)) or {})
+            if state.revision == 0 and not state.draft and not state.published:
+                now = datetime.now(UTC)
+                state.revision = 1
+                state.published = PublishedGuidance(
+                    text=text, edited_by="codex-enrollment", edited_at=now,
+                    approved_by="codex-enrollment", published_at=now, version=1,
+                )
+                self.insert_guidance_version(journal, project_key, state.published)
+                self.write_guidance_state(journal, project_key, state)
+            journal.insert({"_key": registration, "event_type": "codex.project.enrolled",
+                            "project_key": project_key})
+
+    def automatic_project_keys(self) -> list[str]:
+        return list(self._database().aql.execute(
+            "FOR e IN @@events FILTER e.event_type == 'codex.project.enrolled' RETURN e.project_key",
+            bind_vars={"@events": self._events},
+        ))
 
     def read_guidance_state(self, project_key: str | None) -> GuidanceState:
         key = _guidance_key(project_key)
@@ -1591,6 +2005,34 @@ class ArangoArchitectureRepository:
             },
         )
         return GuidanceScope.model_validate(next(iter(rows)))
+
+    def task_adr_revision_evidence(
+        self, project: str, adr_key: str, revision: GuidanceRevision,
+    ) -> list[GuidanceRevisionEvidence]:
+        rows = self._database().aql.execute(
+            """
+            WITH @@entities
+            FOR outcome, link IN 1..1 INBOUND @adr @@edges
+                FILTER link.relationship_type == "references" AND link.source == "project-workspace"
+                    AND link.confidence == 1
+                FILTER outcome.entity_type == "Observation" AND outcome.source == "project-workspace"
+                    AND outcome.metadata.workspace_project == @project
+                LET matches = FIRST(
+                    FOR commit IN NOT_NULL(outcome.metadata.task_completion.commits, [])
+                        FILTER commit.repository_key == @repository AND commit.sha == @commit
+                            AND @adr_key IN NOT_NULL(commit.implemented_adr_keys, [])
+                        RETURN true
+                )
+                FILTER matches == true
+                RETURN DISTINCT {entity_key: outcome._key, name: outcome.name, source: link.source}
+            """,
+            bind_vars={
+                "@entities": self._entities, "@edges": self._edges, "project": project,
+                "adr": f"{self._entities}/{adr_key}", "adr_key": adr_key,
+                "repository": revision.repository_key, "commit": revision.commit,
+            },
+        )
+        return [GuidanceRevisionEvidence.model_validate(row) for row in rows]
 
     def guidance_constraints(self, scoped_keys: list[str]) -> list[Constraint]:
         rows = self._database().aql.execute(

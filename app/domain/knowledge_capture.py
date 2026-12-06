@@ -60,11 +60,16 @@ class ChangeReflectionInput(BaseModel):
     linked_entities: list[MemoryKey] = Field(default_factory=list, max_length=50)
 
 
+FileChange = Literal["created", "changed", "deleted"]
+
+
 class CommitCapture(BaseModel):
     sha: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40,64}$")]
     timestamp: AwareDatetime
+    branch: str | None = Field(default=None, max_length=500)
     subject: str = Field(max_length=500)
     changed_files: list[str] = Field(max_length=500)
+    file_changes: dict[str, FileChange] = Field(default_factory=dict, max_length=500)
     diff: str = Field(max_length=250_000)
     truncated: bool = False
 
@@ -76,6 +81,7 @@ class CaptureEvent(BaseModel):
     timestamp: AwareDatetime
     summary: str = Field(min_length=1, max_length=4000)
     related_keys: list[MemoryKey] = Field(default_factory=list)
+    change_details: dict | None = None
     evidence: list[Evidence] = Field(default_factory=list, max_length=50)
     suggestions: list[CaptureSuggestion] = Field(default_factory=list, max_length=50)
 

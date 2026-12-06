@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import anyio
 import structlog
@@ -29,6 +30,7 @@ from app.repositories.scoped import ScopedRepositories
 from app.services.agent_settings import AgentRegistry
 from app.services.architecture_service import ArchitectureService
 from app.services.ask_graph import AskGraphService
+from app.services.automatic_capture import AutomaticCapture
 from app.services.capture_worker import CaptureWorker
 from app.services.context_package import ContextPackageService
 from app.services.effectiveness import EffectivenessService
@@ -66,21 +68,43 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     knowledge_base = StaticKnowledgeBase()
     ci_head = GitHubBranchHead()
     architecture_service = ArchitectureService(request_graph, request_memory) if request_graph else None
+    workspace = ProjectWorkspaceRepository(graph_repository) if hasattr(graph_repository, "_transaction") else None
     mcp = build_mcp_server(
         settings=settings,
         service=service,
         knowledge_base=knowledge_base,
         ingestion_service=ingestion_service,
         architecture_service=architecture_service,
+        workspace=workspace,
     )
     # A project-scoped tool call must use the bearer token for that HTTP request.
     mcp_app = mcp.http_app(path="/", stateless_http=True) if scoped else mcp.http_app(path="/")
 
-    workspace = ProjectWorkspaceRepository(graph_repository) if hasattr(graph_repository, "_transaction") else None
     agent_registry = AgentRegistry(settings, graph_repository) if workspace else None
     executor = TaskExecutor(settings, workspace, repository, agent_registry) if workspace else None
-    capture = (CaptureWorker(settings, KnowledgeCaptureService(graph_repository, repository))
-               if graph_repository and settings.capture_project_key else None)
+    capture_workers = {}
+    if graph_repository:
+        capture_service = KnowledgeCaptureService(graph_repository, repository)
+        if settings.capture_project_key:
+            capture_workers[settings.capture_project_key] = CaptureWorker(settings, capture_service)
+        for target in settings.forward_capture_targets:
+            worker_settings = settings.model_copy(update={
+                "capture_project_key": target.project_key,
+                "capture_repository_key": target.repository_key,
+                "capture_github_repository": target.github_repository,
+                "ci_github_read_token": target.github_read_token or settings.ci_github_read_token,
+                "ci_github_branch": target.branch,
+                "capture_index_github": target.index_github,
+                "capture_spool": "",
+            })
+            capture_workers[target.project_key] = CaptureWorker(
+                worker_settings, capture_service, since=target.start_at, baseline_commit=target.baseline_commit,
+            )
+
+    automatic_capture = (
+        AutomaticCapture(Path(settings.capture_spool) / "codex", KnowledgeCaptureService(graph_repository, repository))
+        if graph_repository and settings.capture_spool else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -114,8 +138,10 @@ def create_application(settings: Settings | None = None) -> FastAPI:
                 settings.ci_repository_key,
             )):
                 background.start_soon(poll_test_runs, settings, graph_repository, ci_head)
-            if capture:
-                background.start_soon(capture.run)
+            if automatic_capture:
+                background.start_soon(automatic_capture.run, min(settings.capture_interval, 2))
+            for worker in capture_workers.values():
+                background.start_soon(worker.run)
             if executor:
                 background.start_soon(executor.run)
             try:
@@ -144,6 +170,13 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             additional_prefixes=(REVIEW_API_PREFIX,),
             browser=browser_oidc,
             project_claim=settings.project_grants_claim if scoped else None,
+            api_key_sha256=settings.api_key_sha256,
+            api_key_role=settings.api_key_role,
+            api_key_projects=tuple(settings.api_key_projects),
+            api_key_enrolled_projects=(
+                graph_repository.automatic_project_keys
+                if graph_repository and settings.api_key_allow_automatic_projects else None
+            ),
         )
     provider = embedding_service.primary_provider
     review_details = ReviewDetailService(
@@ -155,6 +188,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
             dimension=provider.dimension,
             version=getattr(provider, "version", None),
         ),
+        workspace=workspace,
     )
     context_packages = ContextPackageService(request_graph, request_memory) if request_graph else None
     app.include_router(build_review_router(
@@ -169,6 +203,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         if graph_repository else None,
         changes=ProjectChangesService(settings, request_graph) if graph_repository else None,
         context_packages=context_packages,
+        workspace=workspace,
         usage=TokenUsageService(request_graph) if graph_repository and hasattr(graph_repository, "record_usage") else None,
     ))
     if graph_repository is not None and hasattr(graph_repository, "effectiveness_graph"):
@@ -177,7 +212,9 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ))
     if workspace:
         app.include_router(build_agent_settings_router(REVIEW_API_PREFIX, agent_registry))
-        app.include_router(build_workspace_router(REVIEW_API_PREFIX, workspace, executor, capture))
+        app.include_router(build_workspace_router(
+            REVIEW_API_PREFIX, workspace, executor, capture_workers, automatic_capture,
+        ))
     app.include_router(build_test_run_router(settings, graph_repository))
     app.mount(settings.mcp_mount_path, mcp_app)
     instrument_fastapi(app)

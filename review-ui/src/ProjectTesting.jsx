@@ -375,7 +375,7 @@ function RunHistory({ endpoint, token, active, onUnauthorized, onSelect, selecte
             <td><code title={run.commit}>{run.commit.slice(0, 12)}</code></td>
             <td>{run.build_status === 'failed' ? 'Build failed' : runStatus[run.status]}</td>
             <td>{buildStatus[run.build_status] ?? '—'}</td>
-            <td>{run.passed}</td><td>{run.failed}</td><td>{run.skipped}</td>
+            <td>{run.counts_reported === false ? "—" : run.passed}</td><td>{run.counts_reported === false ? "—" : run.failed}</td><td>{run.counts_reported === false ? "—" : run.skipped}</td>
             <td>{run.warning_count ?? '—'}</td>
           </tr>
         ))}</tbody>
@@ -435,8 +435,11 @@ function RecurringFailures({ endpoint, token, active, onUnauthorized, onSelect, 
   </section>;
 }
 
-export function ProjectTesting({ projectKey, token, navigate, onUnauthorized, active }) {
+export function ProjectTesting({ projectKey, token, navigate, onUnauthorized, active, requestedRun }) {
   const [selectedRun, setSelectedRun] = useState(null);
+  useEffect(() => {
+    if (active) setSelectedRun(requestedRun);
+  }, [active, requestedRun]);
   const endpoint = `/projects/${encodeURIComponent(projectKey)}/testing`;
 
   return <>
@@ -541,9 +544,9 @@ function RunDetails({ result, latest, projectKey, token, navigate, onUnauthorize
     ['Finished', <time dateTime={run.finished_at}>{timestamp.format(new Date(run.finished_at))}</time>],
     ...(latest ? [['Last passing run', <LastPassing passing={result.last_passing_run}
       latestRunId={run.run_id} onSelectRun={onSelectRun} />]] : []),
-    ['Passed', run.passed],
-    ['Failed', run.failed],
-    ['Skipped', run.skipped],
+    ['Passed', run.counts_reported === false ? 'Unreported' : run.passed],
+    ['Failed', run.counts_reported === false ? 'Unreported' : run.failed],
+    ['Skipped', run.counts_reported === false ? 'Unreported' : run.skipped],
     ['Warnings', run.warning_count ?? 'Unrecorded'],
   ];
 

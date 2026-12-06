@@ -270,3 +270,29 @@ def test_build_warning_summary_omits_raw_output(tmp_path):
         "Vite chunk size warning",
     ]
     assert all("sensitive" not in warning["message"] for warning in warnings)
+
+
+def test_workflow_metadata_preserves_sha_without_inventing_test_counts():
+    from app.services.github_test_runs import _workflow_result
+
+    payload = {
+        "head_sha": "a" * 40, "updated_at": "2026-11-25T12:00:00Z", "conclusion": "success",
+    }
+    push = _workflow_result("42:2", {**payload, "event": "push"})
+    pull = _workflow_result("43:1", {**payload, "event": "pull_request", "conclusion": "failure"})
+    assert (push.run_id, push.commit, push.status, push.revision_basis) == (
+        "42:2", "a" * 40, "passed", "workflow_head",
+    )
+    assert not push.counts_reported
+    assert (pull.status, pull.revision_basis) == ("failed", "pr_head")
+
+
+def test_ci_accepts_only_named_push_branches_in_the_configured_repository():
+    from app.services.github_test_runs import _eligible_run
+
+    branches = {"main", "codex/ci-evidence-sextant"}
+    run = {"event": "push", "head_branch": "codex/ci-evidence-sextant",
+           "head_repository": {"full_name": "naviger/Sextant"}}
+    assert _eligible_run(run, "naviger/Sextant", branches, True)
+    assert not _eligible_run({**run, "head_branch": "unrelated"}, "naviger/Sextant", branches, True)
+    assert not _eligible_run(run, "someone/Sextant", branches, True)
