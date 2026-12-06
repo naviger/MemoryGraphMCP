@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 
 import anyio
 
@@ -24,14 +25,17 @@ class MemoryIngestionService:
     async def ingest_memory(self, document: MemoryDocument) -> MemoryDocument:
         return await self._ingest(document, self.repository.write_document)
 
-    async def ingest_adr(self, draft: ADRCreate) -> ADRWriteResult:
+    async def ingest_adr(self, draft: ADRCreate, *, project_key: str | None = None) -> ADRWriteResult:
         content = (
             f"Decision: {draft.decision}\n\n"
             f"Rationale: {draft.rationale}\n\n"
             f"Consequences: {draft.consequences}"
         )
         record = ArchitecturalDecisionRecord(**draft.model_dump(), content=content)
-        return await self._ingest(record, self.repository.create_adr)
+        store = self.repository.create_adr
+        if project_key is not None:
+            store = partial(store, project_key=project_key)
+        return await self._ingest(record, store)
 
     async def _ingest[DocumentT: MemoryDocument, StoredT: MemoryDocument](
         self, document: DocumentT, store: Callable[[DocumentT], StoredT],

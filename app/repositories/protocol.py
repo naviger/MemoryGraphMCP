@@ -39,7 +39,9 @@ class MemoryRepository(Protocol):
     def list_adr_supersession_links(self, key: str) -> list[ReviewEntityLink]:
         ...
 
-    def create_adr(self, record: ArchitecturalDecisionRecord) -> ADRWriteResult:
+    def create_adr(
+        self, record: ArchitecturalDecisionRecord, *, project_key: str | None = None,
+    ) -> ADRWriteResult:
         ...
 
     def read_adr(self, key: str) -> ArchitecturalDecisionRecord:

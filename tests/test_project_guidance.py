@@ -81,7 +81,7 @@ async def test_project_guidance_is_read_only_and_uses_project_sources():
 async def test_revision_guidance_requires_exact_scoped_implementation_evidence():
     from types import SimpleNamespace
 
-    from app.domain.architecture import ArchitectureADR, ArchitectureLink, CodeRevision, Observation, Repository, SourceFile
+    from app.domain.architecture import ArchitectureADR, ArchitectureLink, CodeRevision, Repository, SourceFile
     from app.domain.exceptions import ArchitectureGraphError
 
     target_sha = "a" * 40
@@ -107,22 +107,16 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
         def find_memory_entities(self, key):
             return [ArchitectureADR(key=key, name=key, memory_key=key)]
 
-        def trace(self, request, *, allowed_entity_keys=None):
-            if request.relationship_types == ["referenced_by"]:
-                if request.key != "newer":
-                    return []
-                outcome = Observation(
-                    key="outcome", name="Task outcome", source="project-workspace",
-                    summary="Implemented the newer decision", confidence=1, related_entity_keys=["newer"],
-                    timestamp="2026-01-01T00:00:00Z",
-                    metadata={"workspace_project": "example", "task_completion": {"commits": [{
-                        "repository_key": "repo", "sha": "b" * 40, "implemented_adr_keys": ["newer"],
-                    }]}},
-                )
-                return [SimpleNamespace(entity=outcome, relationships=[ArchitectureLink(
-                    source_key="newer", target_key="outcome", relationship_type="referenced_by",
-                    source="project-workspace", confidence=1,
-                )])]
+        def task_adr_revision_evidence(self, project, adr_key, revision):
+            from app.domain.project_guidance import GuidanceRevisionEvidence
+
+            if (project, adr_key, revision.repository_key, revision.commit) != ("example", "newer", "repo", "b" * 40):
+                return []
+            return [GuidanceRevisionEvidence(
+                entity_key="outcome", name="Task outcome", source="project-workspace",
+            )]
+
+        def trace(self, request):
             assert request.relationship_types == ["implemented_by"]
             sha = target_sha if request.key in {"adr", "older"} else "b" * 40
             confidence = 0.8 if request.key == "older" else 1

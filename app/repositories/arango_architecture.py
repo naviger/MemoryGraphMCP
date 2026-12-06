@@ -48,7 +48,7 @@ from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, 
 from app.domain.project_changes import BranchCleanup
 from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery, TimelineTestDay
 from app.domain.project_guidance import (
-    GuidanceDraft,
+    GuidanceDraft, GuidanceRevision, GuidanceRevisionEvidence,
     GuidanceScope,
     GuidanceState,
     PublishedGuidance,
@@ -2005,6 +2005,34 @@ class ArangoArchitectureRepository:
             },
         )
         return GuidanceScope.model_validate(next(iter(rows)))
+
+    def task_adr_revision_evidence(
+        self, project: str, adr_key: str, revision: GuidanceRevision,
+    ) -> list[GuidanceRevisionEvidence]:
+        rows = self._database().aql.execute(
+            """
+            WITH @@entities
+            FOR outcome, link IN 1..1 INBOUND @adr @@edges
+                FILTER link.relationship_type == "references" AND link.source == "project-workspace"
+                    AND link.confidence == 1
+                FILTER outcome.entity_type == "Observation" AND outcome.source == "project-workspace"
+                    AND outcome.metadata.workspace_project == @project
+                LET matches = FIRST(
+                    FOR commit IN NOT_NULL(outcome.metadata.task_completion.commits, [])
+                        FILTER commit.repository_key == @repository AND commit.sha == @commit
+                            AND @adr_key IN NOT_NULL(commit.implemented_adr_keys, [])
+                        RETURN true
+                )
+                FILTER matches == true
+                RETURN DISTINCT {entity_key: outcome._key, name: outcome.name, source: link.source}
+            """,
+            bind_vars={
+                "@entities": self._entities, "@edges": self._edges, "project": project,
+                "adr": f"{self._entities}/{adr_key}", "adr_key": adr_key,
+                "repository": revision.repository_key, "commit": revision.commit,
+            },
+        )
+        return [GuidanceRevisionEvidence.model_validate(row) for row in rows]
 
     def guidance_constraints(self, scoped_keys: list[str]) -> list[Constraint]:
         rows = self._database().aql.execute(

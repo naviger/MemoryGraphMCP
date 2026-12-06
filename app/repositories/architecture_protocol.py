@@ -21,7 +21,9 @@ from app.domain.architecture import (
 from app.domain.architecture_events import GraphEvent, GraphEventReceipt, TrackerActivity
 from app.domain.knowledge_capture import CaptureReviewItem
 from app.domain.project_changes import BranchCleanup
-from app.domain.project_guidance import GuidanceScope, GuidanceState, PublishedGuidance
+from app.domain.project_guidance import (
+    GuidanceRevision, GuidanceRevisionEvidence, GuidanceScope, GuidanceState, PublishedGuidance,
+)
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
 from app.domain.test_runs import RecurringTestFailures, TestRun, TestRunDetail, TestRunHistory
@@ -53,6 +55,10 @@ class ArchitectureRepository(Protocol):
     def approve_guidance(self, project_key: str | None, revision: int, actor: str) -> None: ...
 
     def guidance_scope(self, project_key: str) -> GuidanceScope: ...
+
+    def task_adr_revision_evidence(
+        self, project: str, adr_key: str, revision: GuidanceRevision,
+    ) -> list[GuidanceRevisionEvidence]: ...
 
     def guidance_constraints(self, scoped_keys: list[str]) -> list[Constraint]: ...
 
