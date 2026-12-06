@@ -40,7 +40,13 @@ async def test_recovery_restarts_after_partial_store_without_duplicate():
 
             return self.checkpoint or CaptureCheckpoint(stream=stream)
 
-        def save_capture_checkpoint(self, project, scope, checkpoint):
+        def claim_capture_lease(self, key, owner, lifetime_ms, *, renew=False):
+            return True
+
+        def release_capture_lease(self, key, owner):
+            pass
+
+        def save_capture_checkpoint(self, project, scope, checkpoint, *, lease_owner=None):
             self.checkpoint = checkpoint.model_copy(update={"revision": checkpoint.revision + 1})
             return self.checkpoint
 
