@@ -94,6 +94,7 @@ class TaskCIEvidence(BaseModel):
     passed: int
     failed: int
     skipped: int
+    counts_reported: bool = True
 
 
 class TaskCompletionEvidence(BaseModel):

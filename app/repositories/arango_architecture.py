@@ -918,7 +918,7 @@ class ArangoArchitectureRepository:
                 LIMIT @limit
                 RETURN {cursor: event._key, run: KEEP(event.payload, [
                     "run_id", "commit", "finished_at", "status", "passed", "failed", "skipped",
-                    "warning_count", "build_status"
+                    "warning_count", "build_status", "counts_reported", "revision_basis"
                 ])}
             """,
             bind_vars={
@@ -1260,6 +1260,64 @@ class ArangoArchitectureRepository:
         )
         return [Repository.model_validate({**row, "key": row["_key"]}) for row in rows]
 
+    def timeline_change_evidence(self, project: str, repository: str, shas: list[str], paths: list[str]) -> dict:
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        allowed = [entity.key for entity in scope.entities]
+        if repository not in allowed:
+            return {"tasks": [], "decisions": [], "runs": [], "captures": []}
+        rows = self._database().aql.execute(
+            """
+            LET code = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.source_path IN @paths
+                FILTER node.repository_key == @repository OR (node.repository_key == null AND node.repository == @name)
+                RETURN node._id
+            )
+            LET decisions = (
+              FOR edge IN @@edges
+                FILTER edge.relationship_type IN ["implements", "implemented_by", "validates", "validated_by"]
+                FILTER edge._from IN code OR edge._to IN code
+                LET adr = DOCUMENT(edge._from IN code ? edge._to : edge._from)
+                FILTER adr._key IN @allowed AND adr.entity_type == "ADR"
+                COLLECT key = adr._key, name = adr.name
+                SORT name
+                RETURN {key, name}
+            )
+            LET tasks = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.entity_type == "Task"
+                LET revisions = (
+                  FOR commit IN NOT_NULL(node.metadata.task_completion.commits, [])
+                    FILTER commit.repository_key == @repository AND commit.sha IN @shas
+                    RETURN DISTINCT commit.sha
+                )
+                FILTER LENGTH(revisions) > 0
+                RETURN {key:node._key, name:node.name, revisions}
+            )
+            LET captures = (
+              FOR node IN @@nodes
+                FILTER node._key IN @allowed AND node.source == "commit" AND node.metadata.capture_project == @project
+                LET item = node.metadata.change_details
+                FILTER item.repository_key == @repository AND item.revision IN @shas
+                RETURN {key:node._key, sha:item.revision}
+            )
+            LET runs = (
+              FOR event IN @@events
+                FILTER event.project_key == @project AND event.event_type == "test.run.finished"
+                LET run = event.payload
+                FILTER run.repository_key == @repository AND run.commit IN @shas
+                SORT event.occurred_at_us DESC, event._key DESC
+                RETURN KEEP(run, ["run_id", "commit", "status", "counts_reported", "revision_basis", "passed", "failed", "skipped"])
+            )
+            RETURN {tasks, decisions, runs, captures}
+            """,
+            bind_vars={"@nodes": self._entities, "@events": self._events, "@edges": self._edges,
+                       "project": project, "repository": repository, "shas": shas, "paths": paths,
+                       "allowed": allowed, "name": next((entity.name for entity in scope.entities
+                                                        if entity.key == repository), "")},
+        )
+        return next(iter(rows))
+
     def change_test_runs(
         self, project: str, repository: str, commits: list[str],
     ) -> dict[str, TestRun]:
@@ -1268,6 +1326,7 @@ class ArangoArchitectureRepository:
             FOR event IN @@events
                 FILTER event.event_type == "test.run.finished" AND event.project_key == @project
                 FILTER event.payload.repository_key == @repository AND event.payload.commit IN @shas
+                FILTER event.payload.revision_basis != "pr_head"
                 SORT event.occurred_at_us DESC, event._key DESC
                 RETURN event.payload
             """,

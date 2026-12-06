@@ -302,7 +302,7 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
   });
   const detail = results.find((day) => day.day === selectedDay?.day);
   const path = detail?.run ? testingRoute(projectKey, detail.run.run_id) : null;
-  const status = (counts) => `${counts.passed ?? 0} passed / ${counts.failed ?? 0} failed`;
+  const status = (counts) => counts.counts_reported === false ? counts.status : `${counts.passed ?? 0} passed / ${counts.failed ?? 0} failed`;
 
   return <section className="timeline-testing" style={{ width: layout.width }} aria-label="Daily testing timeline">
     {!results.length && <header><span className="muted">No test results match these dates and filters.</span></header>}
@@ -322,12 +322,12 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
         <a href={path} onClick={(event) => navigate(event, path)}>Latest CI run</a>
         {' · '}{HEALTH_LABELS[detail.ciHealth]}
         {' · '}{detail.ci_runs} {detail.ci_runs === 1 ? 'run' : 'runs'} that day
-        <dl>
+        {detail.run.counts_reported === false ? <p>Individual test counts unavailable</p> : <dl>
           <div title="Tests reported by this run, including skipped tests"><dt>Available</dt><dd>{detail.run.passed + detail.run.failed + detail.run.skipped}</dd></div>
           <div><dt>Run</dt><dd>{detail.run.passed + detail.run.failed}</dd></div>
           <div><dt>Passed</dt><dd>{detail.run.passed}</dd></div>
           <div><dt>Failed</dt><dd>{detail.run.failed}</dd></div>
-        </dl>
+        </dl>}
       </div>}
       {detail.reports.length > 0 && <div>
         <strong>Task-reported checks</strong> · {HEALTH_LABELS[detail.checkHealth]} · {status(detail.counts)}
@@ -689,10 +689,10 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     ...(!codeCollapsed && historyEvents.length ? [
       { id: 'pulls', label: <strong>Merged PRs</strong>, content: <GitHubHistoryTrack kind="pull"
         events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
-        selectChange={setActiveChange} /> },
+        selectChange={setActiveChange} endpoint={githubEndpoint} token={token} /> },
       { id: 'branch-commits', label: <strong>Other commits</strong>, content: <GitHubHistoryTrack kind="commit"
         events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
-        selectChange={setActiveChange} /> },
+        selectChange={setActiveChange} endpoint={githubEndpoint} token={token} /> },
     ] : []),
     ...(!codeCollapsed && historyEvents.length ? [{
       id: 'github-files', label: <strong>Work by file</strong>,
@@ -715,7 +715,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       label: <span className="timeline-file-header" title={track.path}>{track.path}</span>,
       related: track.events.some((event) => githubChangeKey(event.change) === activeChange),
       content: <GitHubFileWorkTrack track={track} layout={layout} activeChange={activeChange}
-        selectChange={setActiveChange} entities={entities} token={token} navigate={navigate} />,
+        selectChange={setActiveChange} entities={entities} token={token} navigate={navigate} endpoint={githubEndpoint} />,
     }))] : []),
     ...(codeCollapsed ? [] : code.slice(0, codeLimit)).map((file) => {
       const id = JSON.stringify([file.repository_key, file.path]);

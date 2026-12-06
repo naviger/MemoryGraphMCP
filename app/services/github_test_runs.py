@@ -64,45 +64,67 @@ async def pull_test_runs(
                 head.remember(response.json()["commit"]["sha"])
             except (httpx.HTTPError, KeyError, TypeError, ValueError) as exc:
                 _LOG.warning("github_branch_head_unavailable", error=type(exc).__name__)
-        response = await client.get(
-            "actions/workflows/tests.yml/runs",
-            params={"branch": branch, "event": "push", "status": "completed", "per_page": 10},
-        )
+        include_workflow = settings.ci_import_workflow_results
+        params = {"status": "completed", "per_page": 100 if include_workflow else 10}
+        if not include_workflow:
+            params.update(branch=branch, event="push")
+        response = await client.get(f"actions/workflows/{quote(settings.ci_github_workflow, safe='')}/runs", params=params)
         response.raise_for_status()
         candidates = [
-            (f"{run['id']}:{run['run_attempt']}", run)
+            (f"{run['id']}:{attempt}", run, attempt)
             for run in reversed(response.json()["workflow_runs"])
-            if run["event"] == "push" and run["head_branch"] == branch
-            and (run.get("head_repository") or {}).get("full_name", "").casefold() == repo.casefold()
+            if (run.get("head_repository") or {}).get("full_name", "").casefold() == repo.casefold()
+            and ((run["event"] == "push" and run["head_branch"] == branch)
+                 or (include_workflow and run["event"] == "pull_request"))
+            for attempt in (range(1, run["run_attempt"] + 1) if include_workflow else [run["run_attempt"]])
         ]
         known = await anyio.to_thread.run_sync(
-            graph.known_test_run_ids, settings.ci_repository_key,
-            [run_id for run_id, _ in candidates],
+            graph.known_test_run_ids, settings.ci_repository_key, [run_id for run_id, _, _ in candidates],
         )
-        for run_id, run in candidates:
+        for run_id, run, attempt in candidates:
             if run_id in known:
                 continue
             try:
+                if attempt != run["run_attempt"]:
+                    response = await client.get(f"actions/runs/{run['id']}/attempts/{attempt}")
+                    response.raise_for_status()
+                    old = response.json()
+                    if old["head_sha"] != run["head_sha"] or old["run_attempt"] != attempt:
+                        raise ValueError("GitHub attempt identity mismatch")
+                    run = old
                 data = await _read_artifact(client, run)
-                if data is None:
+                if data is not None:
+                    report = TestRunInput.model_validate_json(data)
+                elif include_workflow:
+                    report = _workflow_result(run_id, run)
+                else:
                     continue
-                report = TestRunInput.model_validate_json(data)
                 if report.run_id != run_id or report.commit != run["head_sha"]:
                     raise ValueError("Artifact identity does not match the GitHub workflow run")
                 record = TestRun(
-                    **report.model_dump(),
-                    project_key=settings.ci_project_key,
-                    repository_key=settings.ci_repository_key,
+                    **report.model_dump(), project_key=settings.ci_project_key, repository_key=settings.ci_repository_key,
                 )
                 await anyio.to_thread.run_sync(graph.put_test_run, record)
                 _LOG.info("github_test_run_imported", run_id=run_id, commit=report.commit)
             except (
-                ArchitectureGraphError, BadZipFile, httpx.HTTPError, KeyError,
-                ValidationError, ValueError,
+                ArchitectureGraphError, BadZipFile, httpx.HTTPError, KeyError, ValidationError, ValueError,
             ) as exc:
-                _LOG.warning(
-                    "github_test_run_import_failed", run_id=run_id, error=type(exc).__name__
-                )
+                _LOG.warning("github_test_run_import_failed", run_id=run_id, error=type(exc).__name__)
+
+
+def _workflow_result(run_id: str, run: dict) -> TestRunInput:
+    conclusion = run.get("conclusion")
+    if conclusion == "success":
+        status = "passed"
+    elif conclusion in {"failure", "timed_out", "action_required", "startup_failure"}:
+        status = "failed"
+    else:
+        status = "cancelled"
+    return TestRunInput(
+        run_id=run_id, commit=run["head_sha"], finished_at=run["updated_at"], status=status,
+        passed=0, failed=0, skipped=0, failures=[], counts_reported=False,
+        revision_basis="pr_head" if run.get("event") == "pull_request" else "workflow_head",
+    )
 
 
 async def _read_artifact(client: httpx.AsyncClient, run: dict) -> bytes | None:

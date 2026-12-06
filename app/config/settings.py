@@ -106,6 +106,8 @@ class Settings(BaseSettings):
     ci_repository_key: str = ""
     ci_github_repository: str = Field(default="", pattern=r"^(?:[\w.-]+/[\w.-]+)?$")
     ci_github_branch: str = "main"
+    ci_github_workflow: str = "tests.yml"
+    ci_import_workflow_results: bool = False
     ci_github_read_token: SecretStr | None = None
     github_change_repositories: str = ""
     ci_github_publish_token: SecretStr | None = None

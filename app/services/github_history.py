@@ -24,6 +24,7 @@ class GitHubHistoryEvent(BaseModel):
     timestamp: AwareDatetime
     url: str
     number: int | None = None
+    revisions: list[str] = []
 
 
 class GitHubGraphCommit(BaseModel):
@@ -101,6 +102,7 @@ async def read_history(
             events.append(GitHubHistoryEvent(
                 kind="pull", ref=str(number), title=pull["title"], timestamp=timestamp,
                 url=f"{github}/pull/{number}", number=number,
+                revisions=list(dict.fromkeys(filter(None, [pull.get("head", {}).get("sha"), pull.get("merge_commit_sha")]))),
             ))
 
     # Follow the branch's first parent and use the PR event for known merges.
@@ -113,7 +115,7 @@ async def read_history(
         if sha not in merged_pulls and in_range(timestamp):
             events.append(GitHubHistoryEvent(
                 kind="commit", ref=sha, title=row["commit"]["message"].split("\n", 1)[0],
-                timestamp=timestamp, url=f"{github}/commit/{sha}",
+                timestamp=timestamp, url=f"{github}/commit/{sha}", revisions=[sha],
             ))
         sha = row["parents"][0]["sha"] if row["parents"] else None
 

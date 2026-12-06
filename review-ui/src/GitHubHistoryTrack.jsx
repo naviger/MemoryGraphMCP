@@ -39,11 +39,58 @@ export function useGitHubFiles(events, endpoint, token, onUnauthorized) {
   return details;
 }
 
-function ChangeDetails({ event, detail }) {
+function ChangeEvidence({ event, paths, endpoint, token }) {
+  const [state, setState] = useState(null);
+  const params = new URLSearchParams();
+  (event.revisions ?? []).forEach((sha) => params.append('shas', sha));
+  paths.slice(0, 20).forEach((path) => params.append('paths', path.slice(0, 240)));
+  const query = params.toString();
+  const evidencePath = `${endpoint.replace(/github-history$/, 'github-change-evidence')}?${query}`;
+  useEffect(() => {
+    const controller = new AbortController();
+    reviewRequest(evidencePath, { token, signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setState({ evidencePath, data }); })
+      .catch((error) => { if (!controller.signal.aborted) setState({ evidencePath, error: error.message }); });
+    return () => controller.abort();
+  }, [evidencePath, token]);
+  const stateForChange = state?.evidencePath === evidencePath ? state : null;
+  const evidence = stateForChange?.data;
+  if (!stateForChange) return <p role="status">Loading linked evidence…</p>;
+  if (stateForChange.error) return <p role="alert">{stateForChange.error}</p>;
+  return <section aria-label="Why this changed">
+    <h3>Why this changed</h3>
+    <strong>Tasks linked to these revisions</strong>
+    {evidence.tasks.length ? <ul>{evidence.tasks.map((task) => <li key={task.key}>
+      <a href={`/entities/${encodeURIComponent(task.key)}`}>{task.name}</a>
+    </li>)}</ul> : <p>No task links to these exact revisions.</p>}
+    <strong>ADRs linked to affected code</strong>
+    {evidence.decisions.length ? <ul>{evidence.decisions.map((decision) => <li key={decision.key}>
+      <a href={`/entities/${encodeURIComponent(decision.key)}`}>{decision.name}</a>
+    </li>)}</ul> : <p>No ADR links recorded for these paths.</p>}
+    {paths.length > 20 && <p>ADR lookup covers the first 20 files. Open a file for its direct evidence.</p>}
+    <strong>Commit capture</strong>
+    {evidence.captures.length ? <ul>{evidence.captures.map((item) => <li key={item.key}>
+      <a href={`/entities/${encodeURIComponent(item.key)}`}>{item.sha.slice(0, 12)}</a>
+    </li>)}</ul> : <p>No stored capture for these revisions.</p>}
+    <strong>Imported GitHub Actions</strong>
+    {evidence.runs.length ? <ul>{evidence.runs.map((run) => {
+      const href = endpoint.replace(/\/github-history$/, '')
+        + `?tab=Testing&run=${encodeURIComponent(run.run_id)}`;
+      return <li key={run.run_id}><a href={href}>Attempt {run.run_id}</a> · {run.status}
+        {' · '}<code>{run.commit.slice(0, 12)}</code>
+        {run.revision_basis === 'pr_head' && ' · PR head association'}
+        {run.counts_reported === false && ' · Individual test counts unavailable'}
+      </li>;
+    })}</ul> : <p>No imported CI result matches these revisions.</p>}
+  </section>;
+}
+
+function ChangeDetails({ event, detail, endpoint, token }) {
   return <>
     <p>{changeTime(event)} · <a href={event.url} target="_blank" rel="noreferrer">Open on GitHub</a></p>
     {detail?.error && <p role="alert">{detail.error}</p>}
     {!detail && <p role="status">Loading changed files…</p>}
+    <ChangeEvidence event={event} paths={detail?.files?.map((file) => file.path) ?? []} endpoint={endpoint} token={token} />
     {detail?.files && <>
       <h3>{detail.files.length} changed files</h3>
       {detail.truncated && <p className="muted">More files are available on GitHub.</p>}
@@ -55,7 +102,7 @@ function ChangeDetails({ event, detail }) {
   </>;
 }
 
-export function GitHubHistoryTrack({ events, kind, layout, details, activeChange, selectChange }) {
+export function GitHubHistoryTrack({ events, kind, layout, details, activeChange, selectChange, endpoint, token }) {
   const [preview, setPreview] = useState(null);
   const groups = [];
   for (const event of events) {
@@ -100,7 +147,7 @@ export function GitHubHistoryTrack({ events, kind, layout, details, activeChange
           </select>
         </label>}
       </>}>
-      <ChangeDetails event={item} detail={detail} />
+      <ChangeDetails event={item} detail={detail} endpoint={endpoint} token={token} />
     </TimelineItemPreview>}
   </div>;
 }
@@ -129,7 +176,7 @@ function ArchitectureLinks({ entity, token, navigate }) {
   </>;
 }
 
-export function GitHubFileWorkTrack({ track, layout, activeChange, selectChange, entities, token, navigate }) {
+export function GitHubFileWorkTrack({ track, layout, activeChange, selectChange, entities, token, navigate, endpoint }) {
   const [preview, setPreview] = useState(null);
   const x = (event) => layout.position(Date.parse(event.change.timestamp));
   const groups = [];
@@ -178,6 +225,7 @@ export function GitHubFileWorkTrack({ track, layout, activeChange, selectChange,
         </label>}
       </>}>
       <p><a href={item.change.url} target="_blank" rel="noreferrer">{label(item.change)}</a> · {changeTime(item.change)}</p>
+      <ChangeEvidence event={item.change} paths={[item.file.path]} endpoint={endpoint} token={token} />
       <h3>Work on this file</h3>
       <ul>{track.events.map(({ change, file }) => <li key={githubChangeKey(change)}>
         <a href={change.url} target="_blank" rel="noreferrer">{label(change)}</a>

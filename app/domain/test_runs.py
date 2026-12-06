@@ -52,6 +52,8 @@ class TestRunInput(BaseModel):
     skipped: int = Field(ge=0)
     failures: list[TestFailure] = Field(max_length=500)
     build_status: Literal["passed", "failed", "skipped"] | None = None
+    counts_reported: bool = True
+    revision_basis: Literal["artifact", "workflow_head", "pr_head"] = "artifact"
     warning_count: int | None = Field(default=None, ge=0)
     warnings: list[TestWarning] = Field(default_factory=list, max_length=100)
 
@@ -142,6 +144,8 @@ def ci_run_health(run: TestRun | TestRunSummary | None) -> Literal["red", "yello
         return "unknown"
     if run.status == "failed" or run.build_status == "failed" or run.failed:
         return "red"
+    if not run.counts_reported and run.status == "passed":
+        return "green"
     if run.build_status != "passed" or run.status != "passed" or run.warning_count is None:
         return "unknown"
     if run.warning_count:
@@ -157,6 +161,8 @@ class TestRunSummary(BaseModel):
     passed: int
     failed: int
     skipped: int
+    counts_reported: bool = True
+    revision_basis: Literal["artifact", "workflow_head", "pr_head"] = "artifact"
     warning_count: int | None = None
     build_status: Literal["passed", "failed", "skipped"] | None = None
 

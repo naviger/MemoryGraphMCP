@@ -2,11 +2,12 @@
 
 from datetime import UTC, date, datetime
 from functools import partial
+from typing import Annotated
 import re
 
 import anyio
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import ValidationError
 
 from app.auth.permissions import WRITER_REQUIRED, writer_subject
@@ -212,6 +213,18 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             raise HTTPException(502, "GitHub history is temporarily unavailable") from exc
         response.headers["Cache-Control"] = "private, max-age=60"
         return history
+
+    @router.get("/{project}/github-change-evidence")
+    async def github_change_evidence(
+        project: MemoryKey, request: Request, response: Response,
+        shas: Annotated[list[str] | None, Query(max_length=4)] = None,
+        paths: Annotated[list[str] | None, Query(max_length=150)] = None,
+    ) -> dict:
+        worker = github_source(project, request)
+        if any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in shas or []):
+            raise HTTPException(422, "Invalid GitHub commit SHA")
+        response.headers["Cache-Control"] = "no-store"
+        return await invoke(workspace.graph.timeline_change_evidence, project, worker.repository, shas or [], paths or [])
 
     @router.get("/{project}/github-history/{kind}/{ref}/files")
     async def github_history_files(

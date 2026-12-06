@@ -159,7 +159,7 @@ function TaskCompletionEvidence({ evidence, navigate }) {
     {evidence.ci_runs.length ? <ul>{evidence.ci_runs.map((run) => <li key={`${run.repository_key}:${run.run_id}`}>
       <strong>{run.source === 'github-actions' ? 'GitHub Actions' : run.source}</strong>
       {' · '}{run.run_id} · {run.status}
-      <div>{run.passed} passed, {run.failed} failed, {run.skipped} skipped</div>
+      <div>{run.counts_reported === false ? "Individual test counts unavailable" : `${run.passed} passed, ${run.failed} failed, ${run.skipped} skipped`}</div>
       <div>Tested commit <code>{run.commit}</code></div>
     </li>)}</ul> : <p>No matching CI run imported.</p>}
   </section>;
