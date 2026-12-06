@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
+from time import monotonic
 
 import anyio
 import structlog
@@ -49,6 +51,7 @@ from app.services.test_fix import TestFixService
 from app.services.token_usage import TokenUsageService
 
 logger = structlog.get_logger(__name__)
+_EMBEDDING_PROBE_INTERVAL_SECONDS = 5.0
 
 
 def create_application(settings: Settings | None = None) -> FastAPI:
@@ -59,6 +62,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     repository = build_repository(settings)
     observability = MemoryObservability()
     embedding_service = EmbeddingService.from_settings(settings)
+    embedding_probe_lock = anyio.Lock()
     graph_repository = getattr(repository, "architecture", None)
     scoped = ScopedRepositories(repository) if settings.project_authorization_required else None
     request_memory = scoped.memory if scoped else repository
@@ -117,6 +121,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         app.state.mcp = mcp
         embedding_status = await anyio.to_thread.run_sync(embedding_service.ensure_ready)
         app.state.embedding_status = embedding_status
+        app.state.embedding_probe_due = monotonic() + _EMBEDDING_PROBE_INTERVAL_SECONDS
         if embedding_status["status"] == "unavailable" and settings.embed_require_ready:
             raise RuntimeError(embedding_status["error_summary"] or "Embedding capability unavailable")
         check_storage = repository.ensure_storage_ready if settings.arango_provision_storage else repository.ensure_connected
@@ -220,10 +225,13 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     instrument_fastapi(app)
 
     async def get_embedding_status() -> dict[str, object]:
-        status = getattr(app.state, "embedding_status", None)
-        if status is None:
-            return await anyio.to_thread.run_sync(embedding_service.ensure_ready)
-        return status
+        async with embedding_probe_lock:
+            if monotonic() >= getattr(app.state, "embedding_probe_due", 0.0):
+                app.state.embedding_status = await anyio.to_thread.run_sync(
+                    partial(embedding_service.ensure_ready, pull_model=False),
+                )
+                app.state.embedding_probe_due = monotonic() + _EMBEDDING_PROBE_INTERVAL_SECONDS
+            return app.state.embedding_status
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, object]:
@@ -248,13 +256,17 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         embedding_status = await get_embedding_status()
         if embedding_status["status"] == "unavailable" and settings.embed_require_ready:
             raise HTTPException(status_code=503, detail="Embedding capability unavailable")
-        return {"status": "ready", "embedding.status": embedding_status["status"], "semantic_search_available": embedding_status["status"] in {"ready", "degraded"}}
+        return {
+            "status": "ready",
+            "embedding.status": embedding_status["status"],
+            "semantic_search_available": embedding_status["status"] == "ready",
+        }
 
     @app.get("/capabilities", include_in_schema=False)
     async def capabilities() -> dict[str, object]:
         embedding_status = await get_embedding_status()
         return {
-            "semantic_search_available": embedding_status["status"] in {"ready", "degraded"},
+            "semantic_search_available": embedding_status["status"] == "ready",
             "embedding": {
                 "status": embedding_status["status"],
                 "model": embedding_status["model"],
