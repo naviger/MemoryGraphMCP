@@ -103,7 +103,7 @@ class OllamaEmbeddingProvider:
 
     def health(self) -> dict[str, Any]:
         try:
-            with httpx.Client(base_url=self.base_url, timeout=self._timeout) as client:
+            with httpx.Client(base_url=self.base_url, timeout=min(self._timeout, 2.0)) as client:
                 response = client.get("/api/tags")
                 response.raise_for_status()
                 payload = response.json()
@@ -194,9 +194,9 @@ class EmbeddingService:
             require_ready=getattr(settings, "embed_require_ready", False),
         )
 
-    def ensure_ready(self) -> dict[str, Any]:
+    def ensure_ready(self, *, pull_model: bool = True) -> dict[str, Any]:
         try:
-            if self.auto_pull and hasattr(self.primary_provider, "ensure_model"):
+            if pull_model and self.auto_pull and hasattr(self.primary_provider, "ensure_model"):
                 self.primary_provider.ensure_model()
             status = self.primary_provider.health()
         except Exception as exc:
