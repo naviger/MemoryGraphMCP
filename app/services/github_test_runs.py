@@ -37,6 +37,13 @@ class GitHubBranchHead:
         return None
 
 
+def _eligible_run(run: dict, repository: str, exact_branches: set[str], include_workflow: bool) -> bool:
+    if (run.get("head_repository") or {}).get("full_name", "").casefold() != repository.casefold():
+        return False
+    return (run["event"] == "push" and run["head_branch"] in exact_branches
+            or include_workflow and run["event"] == "pull_request")
+
+
 async def pull_test_runs(
     settings: Settings, graph: ArchitectureRepository, head: GitHubBranchHead | None = None,
 ) -> None:
@@ -70,12 +77,11 @@ async def pull_test_runs(
             params.update(branch=branch, event="push")
         response = await client.get(f"actions/workflows/{quote(settings.ci_github_workflow, safe='')}/runs", params=params)
         response.raise_for_status()
+        exact_branches = {branch, *(settings.ci_github_evidence_branches if include_workflow else [])}
         candidates = [
             (f"{run['id']}:{attempt}", run, attempt)
             for run in reversed(response.json()["workflow_runs"])
-            if (run.get("head_repository") or {}).get("full_name", "").casefold() == repo.casefold()
-            and ((run["event"] == "push" and run["head_branch"] == branch)
-                 or (include_workflow and run["event"] == "pull_request"))
+            if _eligible_run(run, repo, exact_branches, include_workflow)
             for attempt in (range(1, run["run_attempt"] + 1) if include_workflow else [run["run_attempt"]])
         ]
         known = await anyio.to_thread.run_sync(

@@ -285,3 +285,14 @@ def test_workflow_metadata_preserves_sha_without_inventing_test_counts():
     )
     assert not push.counts_reported
     assert (pull.status, pull.revision_basis) == ("failed", "pr_head")
+
+
+def test_ci_accepts_only_named_push_branches_in_the_configured_repository():
+    from app.services.github_test_runs import _eligible_run
+
+    branches = {"main", "codex/ci-evidence-sextant"}
+    run = {"event": "push", "head_branch": "codex/ci-evidence-sextant",
+           "head_repository": {"full_name": "naviger/Sextant"}}
+    assert _eligible_run(run, "naviger/Sextant", branches, True)
+    assert not _eligible_run({**run, "head_branch": "unrelated"}, "naviger/Sextant", branches, True)
+    assert not _eligible_run(run, "someone/Sextant", branches, True)
