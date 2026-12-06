@@ -55,6 +55,7 @@ jobs:
 
           required = {
               "test_project_grants_at_http_and_mcp_boundaries",
+              "test_project_audit_export_is_scoped_and_redacted",
               "test_task_completion_rolls_back_after_arango_write_failure",
           }
           for case in ET.parse("test-results.xml").iter("testcase"):

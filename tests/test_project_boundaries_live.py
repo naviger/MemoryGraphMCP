@@ -1,9 +1,12 @@
 """Exercise the real HTTP and MCP authorization boundary and ArangoDB rollback."""
 
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from uuid import uuid4
+from zipfile import ZipFile
 
 from arango import ArangoClient
 from arango.exceptions import DocumentInsertError
@@ -150,3 +153,75 @@ def test_task_completion_rolls_back_after_arango_write_failure(live_projects, mo
     completed = workspace.task_update("alpha", task.key, update, "fixture")
     assert completed.status == "done"
     assert workspace.task_completion_evidence(completed).outcome == update.outcome
+
+
+def test_project_audit_export_is_scoped_and_redacted(application_module, live_projects, monkeypatch):
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    journal = graph._database().collection(graph._events)
+    for key, project in (("task-a", "alpha"), ("task-b", "beta"), ("task-unscoped", None)):
+        journal.insert({
+            "_key": key, "project_key": project, "event_type": "task.completed",
+            "task_key": tasks[project].key if project else "unscoped-task", "outcome": "applied",
+            "recorded_at": "2026-01-01T00:00:00Z", "payload": {"description": "private-text"},
+        })
+    journal.insert({
+        "_key": "guidance-a", "project_key": "alpha", "event_type": "project.guidance.published",
+        "published_at": "2026-01-01T00:00:00Z", "approved_by": "admin", "version": 2,
+        "text": "private-text",
+    })
+    journal.insert({
+        "_key": "ci-a", "project_key": "alpha", "event_type": "test.run.finished",
+        "recorded_at": "2026-01-01T09:00:00+02:00",
+        "payload": {"run_id": "10:1", "repository_key": "repo-a", "commit": "a" * 40,
+                    "status": "passed", "warnings": [{"message": "private-text"}]},
+    })
+    for key, kind, when in (
+        ("at-end", "task.upserted", "2026-01-02T00:00:00Z"),
+        ("before-start", "task.upserted", "2025-12-31T23:59:59Z"),
+        ("out-of-scope-kind", "retrieval.usage", "2026-01-01T00:00:00Z"),
+    ):
+        journal.insert({
+            "_key": key, "project_key": "alpha", "event_type": kind, "recorded_at": when,
+        })
+    route = "/api/review/projects/alpha/audit-export"
+    window = {"start": "2026-01-01", "end": "2026-01-02"}
+    admin = headers_for(settings, "admin", "write")
+    before = journal.count()
+    with TestClient(application_module.create_application(settings)) as client:
+        for role in ("reader", "writer"):
+            headers = headers_for(settings, role, "write")
+            assert client.get(route, params=window, headers=headers).status_code == 403
+        for invalid in ("2026-01-01", "2026-02-03"):
+            assert client.get(route, params={**window, "end": invalid}, headers=admin).status_code == 422
+        response = client.get(route, params=window, headers=admin)
+        assert response.status_code == 200, response.text
+        assert response.headers["content-type"] == "application/zip"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["content-disposition"] == 'attachment; filename="project-audit.zip"'
+        with ZipFile(BytesIO(response.content)) as archive:
+            assert set(archive.namelist()) == {"events.jsonl", "manifest.json"}
+            manifest = json.loads(archive.read("manifest.json"))
+            raw = archive.read("events.jsonl")
+        assert b"private-text" not in raw
+        events = [json.loads(row) for row in raw.splitlines()]
+        assert [row["id"] for row in events] == ["guidance-a", "task-a", "ci-a"]
+        assert events[0]["actor_id"] == "admin"
+        assert events[2]["at"] == "2026-01-01T07:00:00.000Z"
+        assert events[2]["outcome"] == "passed"
+        assert manifest["project_key"] == "alpha"
+        assert manifest["window"]["end_exclusive"] is True
+        assert manifest["events"] == {
+            "file": "events.jsonl", "records": 3, "sha256": sha256(raw).hexdigest(),
+        }
+        other_route = route.replace("/alpha/", "/beta/")
+        other = client.get(other_route, params=window, headers=admin)
+        assert other.status_code == 200
+        with ZipFile(BytesIO(other.content)) as archive:
+            other_ids = [json.loads(row)["id"] for row in archive.read("events.jsonl").splitlines()]
+        assert other_ids == ["task-b"]
+        monkeypatch.setattr("app.repositories.arango_architecture.AUDIT_EXPORT_LIMIT", 2)
+        overflow = client.get(route, params=window, headers=admin)
+        assert overflow.status_code == 409
+        assert "shorter window" in overflow.json()["detail"]
+    assert journal.count() == before

@@ -9,6 +9,7 @@ from arango.database import StandardDatabase, TransactionDatabase
 from arango.exceptions import ArangoServerError, CollectionCreateError
 from pydantic import TypeAdapter
 
+from app.domain.audit_export import AUDIT_EVENT_TYPES, AUDIT_EXPORT_LIMIT
 from app.domain.architecture import (
     FORWARD_RELATIONSHIPS,
     INVERSE_RELATIONSHIPS,
@@ -836,6 +837,49 @@ class ArangoArchitectureRepository:
                 "payload": payload, "occurred_at_us": event.occurred_at_us,
             })
             return receipt
+
+    def project_audit_events(self, project, start, end):
+        database = self._database()
+        self._require_entity_type(database.collection(self._entities), project, "Project")
+        # One bounded cursor captures the export window without paging across requests.
+        rows = list(database.aql.execute(
+            """
+            FOR event IN @@events
+                FILTER event.project_key == @project AND event.event_type IN @types
+                LET guidance = event.event_type == "project.guidance.published"
+                LET ci = event.event_type == "test.run.finished"
+                LET at = DATE_TIMESTAMP(guidance ? event.published_at : event.recorded_at)
+                FILTER at >= DATE_TIMESTAMP(@start) AND at < DATE_TIMESTAMP(@end)
+                SORT at ASC, event._key ASC
+                LIMIT @limit
+                LET detail = guidance
+                    ? {actor_id: event.approved_by, guidance_version: event.version}
+                    : ci
+                        ? {
+                            run_id: event.payload.run_id,
+                            repository_key: event.payload.repository_key,
+                            commit: event.payload.commit,
+                            outcome: event.payload.status
+                        }
+                        : {task_key: event.task_key, outcome: event.outcome}
+                RETURN MERGE({
+                    id: event._key,
+                    type: event.event_type,
+                    at: DATE_ISO8601(at)
+                }, detail)
+            """,
+            bind_vars={
+                "@events": self._events,
+                "project": project,
+                "types": list(AUDIT_EVENT_TYPES),
+                "start": start.isoformat() + "T00:00:00Z",
+                "end": end.isoformat() + "T00:00:00Z",
+                "limit": AUDIT_EXPORT_LIMIT + 1,
+            },
+        ))
+        if len(rows) > AUDIT_EXPORT_LIMIT:
+            raise ArchitectureGraphError("Audit window contains too many events. Use a shorter window.")
+        return rows
 
     def known_test_run_ids(self, repository_key: str, run_ids: list[str]) -> set[str]:
         if not run_ids:
