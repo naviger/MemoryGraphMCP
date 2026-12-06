@@ -6,9 +6,9 @@ from functools import partial
 import anyio
 
 from app.domain.models import ADRCreate, ADRWriteResult, ArchitecturalDecisionRecord, MemoryDocument
-from app.repositories.protocol import MemoryRepository
 from app.services.embeddings import EmbeddingService
 from app.services.observability import MemoryObservability
+from app.repositories.protocol import MemoryRepository
 
 
 class MemoryIngestionService:

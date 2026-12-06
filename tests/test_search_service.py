@@ -6,13 +6,7 @@ import pytest
 
 pytest.importorskip("anyio")
 
-from app.domain.models import (
-    GraphTraversalRequest,
-    MemoryDocument,
-    MemorySearchHit,
-    MemorySearchRequest,
-    RelatedEntity,
-)
+from app.domain.models import GraphTraversalRequest, MemoryDocument, MemorySearchHit, MemorySearchRequest, RelatedEntity
 from app.services.search_service import MemorySearchService
 
 

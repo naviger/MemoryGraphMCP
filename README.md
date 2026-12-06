@@ -136,9 +136,17 @@ unversioned indexes acquire provenance when refreshed from a commit.
 Use `add_observation` to attach a sourced, timestamped summary and confidence score
 to graph entities. Use `save_architectural_constraint` to record a rule, its scope,
 authority, enforcement status, governed entities, and validating tests.
-`save_project_goal` links objectives to projects, ADRs, services, and tasks.
-`add_conversation_summary` stores concise summaries with links to decisions,
-risks, and tasks surfaced by the conversation.
+Use `save_project_goal(goal)` with a goal key, name, and `project_key`. Add
+status, success criteria, and supporting `adr_keys`, `service_keys`, or
+`task_keys` as needed. Supply graph entity keys for these links. Updating an
+existing goal replaces its managed links and preserves separately cited links.
+
+Use `add_conversation_summary(conversation)` with a summary of up to 4,000
+characters, an optional source reference, and graph keys for decisions, risks,
+and tasks that surfaced in the conversation. Provide a stable key when the
+client may retry. The server records the timestamp and, when authentication is
+enabled, the writer. The conversation links record where outcomes surfaced.
+The ADR record carries the decision's acceptance status.
 
 Reviewers with project write access can resolve inferred relationships from
 **Project → Review → Suggested relationships**. Repeated suggestions for
@@ -184,7 +192,10 @@ To enable semantic mode on an existing deployment:
 
 An ADR has a unique key, a title, a status, a decision, a rationale, consequences, and an ISO date (`YYYY-MM-DD`). The statuses are `proposed`, `accepted`, `superseded`, and `rejected`.
 
-- Use `create_adr(record)` to store an ADR. The status defaults to `proposed`.
+- Use `create_adr(record, project_key)` to store and link an ADR in a project
+  you can write. The status defaults to `proposed`. Use the returned
+  `architecture_entity_key` in the implementing commit's
+  `implemented_adr_keys` when closing the task.
 - Use `set_adr_status(key, status)` to accept or reject a proposed ADR.
 - Use `supersede_adr(source_key, target_key)` to replace an accepted ADR with another accepted ADR. The operation creates a directed `superseded_by` edge and marks the original `superseded` in the same transaction. Retrying the same link is safe.
 - Use `get_adr(key)` to read a structured record, `search_adrs(query)` to search ADRs, or `find_related_entities(entity_id)` with the original ADR's returned `id` to follow its replacement.

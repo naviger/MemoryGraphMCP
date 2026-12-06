@@ -8,6 +8,7 @@ from pydantic import Field
 
 from app.services.search_service import MemorySearchService
 
+
 AsOfDate = Annotated[date, Field(description="Date on which the memory must apply, as YYYY-MM-DD.")]
 
 

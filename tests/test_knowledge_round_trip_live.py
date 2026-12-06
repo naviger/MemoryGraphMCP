@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import ADRConflictQuery, ADRResolutionDecision, ArchitecturalDecisionRecord
 from app.repositories.arango_repository import ArangoMemoryRepository, ArangoRepositoryConfig
 from app.repositories.knowledge_git import SNAPSHOT_PATH, git, read_snapshot, resolve_commit
+from app.services.architecture_service import ArchitectureService
 
 PROJECT = "snapshot-project"
 SHARED_PROJECT = "shared-project"
@@ -239,3 +241,33 @@ def test_batch_restore_rolls_back_when_an_owner_is_missing(databases, tmp_path):
     assert destination.database.collection("memory_documents").count() == 0
     assert destination.database.collection("memory_edges").count() == 0
     assert all(destination.architecture.read_entity(adr_node(key)) is None for key in ADR_KEYS)
+
+
+def test_project_guidance_filters_adr_status_dates_and_project(databases):
+    memory, _ = databases
+    graph = memory.architecture
+    graph.put_entity(Project(key=PROJECT, name="Guidance project"))
+    graph.put_entity(Project(key=SHARED_PROJECT, name="Other project"))
+    now = datetime.now(UTC)
+    today = now.date()
+    for key, project, fields in [
+        ("current", PROJECT, {"validation_history": [{
+            "reviewer": "writer", "checked_at": now, "evidence": ["tests/test_architecture.py"],
+        }]}),
+        ("expired", PROJECT, {"expiration_date": today}),
+        ("future", PROJECT, {"effective_date": today + timedelta(days=1)}),
+        ("proposal", PROJECT, {"status": "proposed"}),
+        ("other-project", SHARED_PROJECT, {}),
+    ]:
+        record = ArchitecturalDecisionRecord.model_validate({
+            "key": key, "title": key, "content": "Decision record", "date": today,
+            "decision": "Keep a clean boundary", "rationale": "Testable dependencies",
+            "consequences": "Retain explicit ports", "status": "accepted", **fields,
+        })
+        memory.create_adr(record, project_key=project)
+
+    guidance = ArchitectureService(graph, memory)._project_guidance(PROJECT)
+
+    decision, = guidance.decisions
+    assert decision.record_key == "current"
+    assert decision.evidence == ["tests/test_architecture.py"]

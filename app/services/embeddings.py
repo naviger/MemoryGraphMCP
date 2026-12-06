@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+from hashlib import sha256
 import math
 import re
 import time
-from dataclasses import dataclass
-from hashlib import sha256
 from typing import Any, Protocol
 
 import httpx

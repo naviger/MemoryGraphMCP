@@ -67,6 +67,12 @@ flowchart LR
 
 An edge stores its endpoints, relationship type, source, confidence from zero to one, creation time, and update time. Inverse relationships are resolved during traversal. A source repository and project retain separate identities. A project can link to several source repositories and a repository can link to several projects.
 
+In the [local review UI graph](http://127.0.0.1:3200/graph), use **Find nodes**
+to search by name or source path. Select a node to explore its neighborhood and
+use **Maximum hops** to set the traversal depth. The node-type filters hide
+matching nodes and their incident edges. A visible node can still appear on an
+outer ring when filters hide an intermediate node on its path.
+
 Find a Project with `search_architecture_entities` and call
 `get_project_guidance(project_key)` to read its current accepted structured ADRs,
 active constraints, and validating test keys. Guidance excludes expired or
