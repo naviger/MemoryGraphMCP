@@ -2,18 +2,20 @@ FROM python:3.13-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir uv
+RUN python -m pip install --no-cache-dir uv==0.11.19
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --locked --no-dev --group build --no-install-project --no-cache
+
 COPY app ./app
 COPY tests ./tests
 COPY docs/pilot/benchmark.json ./docs/pilot/benchmark.json
 
-RUN uv pip install --system --no-cache-dir .
+RUN uv sync --locked --no-dev --group build --no-editable --no-build-isolation-package memorygraphmcp --no-cache
 
 EXPOSE 8000
 

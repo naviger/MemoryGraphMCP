@@ -3,7 +3,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /tmp
-COPY pyproject.toml README.md /setup/
+RUN python -m pip install --no-cache-dir uv==0.11.19
+COPY pyproject.toml uv.lock README.md /setup/
+RUN uv sync --project /setup --locked --extra dev --group draft-check --no-install-project --no-cache
 COPY app /setup/app
-RUN python -m pip install --no-cache-dir '/setup[dev]' hatchling
-ENV HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PIP_ROOT_USER_ACTION=ignore PYTEST_ADDOPTS=--color=no
+RUN uv sync --project /setup --locked --extra dev --group draft-check --no-editable --no-build-isolation-package memorygraphmcp --no-cache
+ENV PATH="/setup/.venv/bin:$PATH" HOME=/tmp PYTHONDONTWRITEBYTECODE=1 PIP_ROOT_USER_ACTION=ignore PYTEST_ADDOPTS=--color=no
