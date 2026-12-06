@@ -31,7 +31,10 @@ jobs:
         id: build
         shell: bash
         run: |
-          python -m pip install -v '.[dev]' 2>&1 | tee build.log
+          python -m pip install uv==0.11.19 2>&1 | tee build.log
+          uv sync --locked --python "$(command -v python)" --extra dev --group build --no-install-project 2>&1 | tee -a build.log
+          uv sync --locked --python "$(command -v python)" --extra dev --group build --no-editable --no-build-isolation-package memorygraphmcp 2>&1 | tee -a build.log
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
           if [ -f review-ui/package-lock.json ]; then
             npm ci --prefix review-ui 2>&1 | tee -a build.log
             npm run build --prefix review-ui 2>&1 | tee -a build.log

@@ -35,6 +35,10 @@ dev = [
   "ruff>=0.6,<1",
 ]
 
+[dependency-groups]
+build = ["hatchling>=1.25"]
+draft-check = [{include-group = "build"}, "pip"]
+
 [project.scripts]
 memorygraphmcp = "app.main:main"
 
