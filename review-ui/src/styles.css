@@ -661,7 +661,9 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .timeline-controls > label { display: grid; gap: .25rem; font-size: .85rem; }
 .timeline-zoom { display: flex; gap: .2rem; }
 .timeline-zoom button { text-transform: capitalize; }
-.timeline-zoom button[aria-pressed="true"] { background: var(--text); color: var(--surface, white); }
+.timeline-zoom .button.outlined[aria-pressed="true"] {
+  background: var(--teal); border-color: var(--teal); color: var(--white);
+}
 .timeline-type-picker { position: relative; z-index: 2; }
 .timeline-type-picker summary { cursor: pointer; }
 .timeline-type-options {
