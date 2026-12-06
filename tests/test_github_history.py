@@ -31,6 +31,10 @@ async def test_history_uses_pr_merge_dates_and_skips_feature_branch_commits():
         history = await read_history(client, "example/sextant", "main", date(2026, 11, 20), date(2026, 11, 25))
         earlier = await read_history(client, "example/sextant", "main", None, date(2026, 11, 24))
     assert [(event.kind, event.ref) for event in history.events] == [("commit", "base"), ("pull", "3")]
+    assert [(commit.sha, commit.parents) for commit in history.graph] == [
+        ("merge", ["base", "feature"]), ("feature", ["base"]), ("base", []),
+    ]
+    assert history.graph[0].pull_number == 3
     assert history.events[-1].url == "https://github.com/example/sextant/pull/3"
     assert [event.ref for event in earlier.events] == ["base"]
     assert not history.truncated

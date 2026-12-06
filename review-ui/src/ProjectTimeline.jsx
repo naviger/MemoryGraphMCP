@@ -6,6 +6,7 @@ import {
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { PreviewLink } from './RecordInspector.jsx';
+import { GitHubCommitGraph } from './GitHubCommitGraph.jsx';
 import { GitHubFileWorkTrack, GitHubHistoryTrack, useGitHubFiles } from './GitHubHistoryTrack.jsx';
 import { buildFileTimeline, githubChangeKey } from './githubFileTimeline.js';
 import { TimelineItemPreview } from './TimelineItemPreview.jsx';
@@ -111,10 +112,11 @@ const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted
 const CODE_SOURCES = { github: 'GitHub', local: 'Local only', all: 'All' };
 const AXIS_HEIGHT = 36;
 
-function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }) {
+function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, footer }) {
   const id = useId();
   const [heights, setHeights] = useState({});
   const dateRail = useRef(null);
+  const verticalViewport = useRef(null);
   const [horizontalOffset, setHorizontalOffset] = useState(0);
   const [railWidth, setRailWidth] = useState(0);
   const rowIds = JSON.stringify(rows.map((row) => row.id));
@@ -154,6 +156,21 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
     onScroll(event);
   }
 
+  useLayoutEffect(() => {
+    const viewport = verticalViewport.current;
+    function fitViewport() {
+      viewport.style.maxHeight = `${Math.max(94, window.innerHeight - viewport.getBoundingClientRect().top - 16)}px`;
+    }
+    fitViewport();
+    const observer = new ResizeObserver(fitViewport);
+    observer.observe(viewport.closest('.project-timeline'));
+    window.addEventListener('resize', fitViewport);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fitViewport);
+    };
+  }, []);
+
   const maxOffset = Math.max(0, layout.width - railWidth);
   return <div className="timeline-columns">
     <div className="timeline-ruler-shell">
@@ -172,7 +189,7 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
         </div>
       </div>
     </div>
-    <div className="timeline-viewport" tabIndex={0} aria-label="Vertically scrollable timeline rows">
+    <div ref={verticalViewport} className="timeline-viewport" tabIndex={0} aria-label="Vertically scrollable timeline rows">
       <div className="timeline-rows">
         <div className="timeline-row-headers" aria-label="Timeline row headers">
           {rows.map((row, index) => <div key={row.id} className="timeline-row-header"
@@ -192,6 +209,7 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
           </div>
         </div>
       </div>
+      {footer && <div className="timeline-footer">{footer}</div>}
     </div>
   </div>;
 }
@@ -274,10 +292,7 @@ function DailyTesting({ days, layout, projectKey, navigate, showCI, showChecks }
   const status = (counts) => `${counts.passed ?? 0} passed / ${counts.failed ?? 0} failed`;
 
   return <section className="timeline-testing" style={{ width: layout.width }} aria-label="Daily testing timeline">
-    <header>
-      {!results.length && <span className="muted">No test results match these dates and filters.</span>}
-      {results.length > 0 && <span className="muted">UTC · latest CI result per day</span>}
-    </header>
+    {!results.length && <header><span className="muted">No test results match these dates and filters.</span></header>}
     <div className="timeline-test-track" style={{ height: columns.length * 36 }}>
       {results.map((day) => <button type="button" className="timeline-health-status timeline-test-day"
         key={day.day} style={{ left: day.left, top: day.lane * 36 }} data-health={day.health}
@@ -375,6 +390,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const [collapsed, setCollapsed] = useState({});
   const [codeSource, setCodeSource] = useState('github');
   const [codeCollapsed, setCodeCollapsed] = useState(false);
+  const [activityCollapsed, setActivityCollapsed] = useState(false);
   const [codeLimit, setCodeLimit] = useState(8);
   const [githubHistory, setGitHubHistory] = useState(null);
   const [githubLimit, setGitHubLimit] = useState(12);
@@ -397,6 +413,8 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const showGitHub = codeSource !== 'local';
   const history = showGitHub && githubHistory?.filter === githubFilter ? githubHistory : null;
   const historyEvents = history?.data?.events ?? NO_ENTRIES;
+  const graphCommits = history?.data?.graph ?? NO_ENTRIES;
+  const historyDates = useMemo(() => [...historyEvents, ...graphCommits], [historyEvents, graphCommits]);
   const changesToRead = useMemo(() => {
     const recent = historyEvents.slice(-githubLimit);
     const focused = historyEvents.find((event) => githubChangeKey(event) === activeChange);
@@ -430,8 +448,8 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const testDates = useMemo(() => testDays.filter((day) =>
     (showCI && day.latest_run) || (showChecks && day.reports.length)).map((day) => day.day),
   [showCI, showChecks, testDays]);
-  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates, GROUP_BY_KIND, historyEvents),
-    [entries, viewport, zoom.scale, zoomAnchor, code, testDates, historyEvents]);
+  const layout = useMemo(() => layoutTimeline(entries, viewport, zoom.scale, zoomAnchor, code, testDates, GROUP_BY_KIND, historyDates),
+    [entries, viewport, zoom.scale, zoomAnchor, code, testDates, historyDates]);
 
   useLayoutEffect(() => {
     const node = scroller.current;
@@ -561,6 +579,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const related = layout.markers.filter((item) => item !== origin && item.entries.some((entry) => linkedEntries.has(entry.id)));
   const relatedMarkers = new Set(related.map((item) => item.id));
   function jumpTo(item) {
+    if (activityCollapsed) setActivityCollapsed(false);
     if (collapsed[item.group]) setCollapsed((current) => ({ ...current, [item.group]: false }));
     scroller.current.scrollTo({ left: item.left - viewport / 2 });
     requestAnimationFrame(() => {
@@ -570,8 +589,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     });
   }
 
-  const marker = layout.markers.find((item) => item.id === selectedMarker?.id && !collapsed[item.group]);
-  let groupTop = 0;
+  const marker = layout.markers.find((item) => item.id === selectedMarker?.id && !activityCollapsed && !collapsed[item.group]);
+  const activityHeight = 36;
+  let groupTop = activityHeight;
   const groupRows = Object.keys(GROUPS).map((group) => {
     const hidden = Boolean(collapsed[group]);
     const height = hidden ? 42 : Math.max(42, 12 + (layout.groupLanes[group] ?? 0) * 38);
@@ -582,7 +602,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const groupByName = Object.fromEntries(groupRows.map((row) => [row.group, row]));
   const markerCenter = (item) => groupByName[item.group].top + 22 + item.lane * 38;
   const visibleRelated = related.filter((item) => !collapsed[item.group]);
-  const lines = origin && !collapsed[origin.group] && visibleRelated.length ? (
+  const lines = !activityCollapsed && origin && !collapsed[origin.group] && visibleRelated.length ? (
     <svg className="timeline-connections" width={layout.width} height={groupTop} aria-hidden="true">
       {visibleRelated.map((item) => {
         const y1 = markerCenter(origin);
@@ -600,7 +620,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
     </div>)}
   </div>;
   const rows = [
-    ...groupRows.map(({ group, height, hidden }) => ({
+    { id: 'activity', label: 'Activity groups', collapsed: activityCollapsed,
+      toggle: () => setActivityCollapsed((current) => !current),
+      content: <div className="timeline-group-track" style={{ height: activityHeight }}
+        data-collapsed={activityCollapsed || undefined} /> },
+    ...(activityCollapsed ? [] : groupRows).map(({ group, height, hidden }) => ({
       id: group, label: group, className: `timeline-color-${group.toLowerCase()}`,
       collapsed: hidden, toggle: () => setCollapsed((current) => ({ ...current, [group]: !current[group] })),
       content: <div className="timeline-group-track" style={{ height }} data-collapsed={hidden || undefined}>
@@ -643,6 +667,11 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
         </button>}
       </div>,
     },
+    ...(!codeCollapsed && graphCommits.length ? [{
+      id: 'git-graph', label: <strong>Commit graph</strong>,
+      content: <GitHubCommitGraph commits={graphCommits} layout={layout} branch={history.data.branch}
+        activeChange={activeChange} selectChange={setActiveChange} />,
+    }] : []),
     ...(!codeCollapsed && historyEvents.length ? [
       { id: 'pulls', label: <strong>Merged PRs</strong>, content: <GitHubHistoryTrack kind="pull"
         events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
@@ -706,7 +735,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       onScroll={(event) => {
         scrollPosition.current = event.currentTarget.scrollLeft;
         maybeLoadOlder();
-      }} />
+      }} footer={<>
     <TimelineKey counts={page.counts} selected={selected} />
     <ArchitectureInventory entities={entities} selected={selected} navigate={navigate} />
     {page.loading && <p className="muted" role="status">Loading activity…</p>}
@@ -748,5 +777,6 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
           <p>No linked evidence found in the project graph.</p>}
       </>}
     </section>}
+    </>} />
   </section>;
 }

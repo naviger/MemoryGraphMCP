@@ -22,9 +22,19 @@ class GitHubHistoryEvent(BaseModel):
     number: int | None = None
 
 
+class GitHubGraphCommit(BaseModel):
+    sha: str
+    parents: list[str]
+    title: str
+    timestamp: AwareDatetime
+    url: str
+    pull_number: int | None = None
+
+
 class GitHubHistory(BaseModel):
     branch: str
     events: list[GitHubHistoryEvent]
+    graph: list[GitHubGraphCommit]
     truncated: bool
 
 
@@ -67,12 +77,12 @@ async def read_history(
 
     github = f"https://github.com/{repository}"
     events = []
-    merge_shas = set()
+    merged_pulls = {}
     for pull in pulls:
         if not pull.get("merged_at"):
             continue
         number = pull["number"]
-        merge_shas.add(pull.get("merge_commit_sha"))
+        merged_pulls[pull.get("merge_commit_sha")] = number
         timestamp = datetime.fromisoformat(pull["merged_at"])
         if in_range(timestamp):
             events.append(GitHubHistoryEvent(
@@ -87,14 +97,24 @@ async def read_history(
     while sha in by_sha:
         row = by_sha.pop(sha)
         timestamp = datetime.fromisoformat(row["commit"]["committer"]["date"])
-        if sha not in merge_shas and in_range(timestamp):
+        if sha not in merged_pulls and in_range(timestamp):
             events.append(GitHubHistoryEvent(
                 kind="commit", ref=sha, title=row["commit"]["message"].split("\n", 1)[0],
                 timestamp=timestamp, url=f"{github}/commit/{sha}",
             ))
         sha = row["parents"][0]["sha"] if row["parents"] else None
 
-    return GitHubHistory(branch=branch, events=sorted(events, key=lambda event: event.timestamp),
+    graph = []
+    for row in commits:
+        timestamp = datetime.fromisoformat(row["commit"]["committer"]["date"])
+        if in_range(timestamp):
+            graph.append(GitHubGraphCommit(
+                sha=row["sha"], parents=[parent["sha"] for parent in row["parents"]],
+                title=row["commit"]["message"].split("\n", 1)[0], timestamp=timestamp,
+                url=f"{github}/commit/{row['sha']}", pull_number=merged_pulls.get(row["sha"]),
+            ))
+
+    return GitHubHistory(branch=branch, events=sorted(events, key=lambda event: event.timestamp), graph=graph,
                          truncated=more_pulls or more_commits or sha is not None)
 
 

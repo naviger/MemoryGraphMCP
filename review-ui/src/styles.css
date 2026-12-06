@@ -835,3 +835,11 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
 .timeline-file-work [data-action="deleted"] { background: #a52428; }
 .timeline-touched-filter { display: flex; align-items: center; white-space: nowrap; }
 .timeline-touched-filter input { width: auto; }
+html:has(.project-timeline), body:has(.project-timeline) { overflow-y: hidden; }
+.timeline-footer { padding: .3rem .65rem .75rem; }
+.timeline-testing { padding-block: .15rem; }
+.timeline-commit-graph { position: relative; }
+.timeline-commit-graph svg { position: absolute; inset: 0; pointer-events: none; }
+.timeline-commit-graph path { fill: none; stroke-width: 2.5; }
+.timeline-commit-graph .timeline-point { width: 24px; height: 24px; }
+.timeline-commit-graph .timeline-point svg { position: static; }
