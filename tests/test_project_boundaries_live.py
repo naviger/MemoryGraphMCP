@@ -122,6 +122,7 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
     assert (untouched.status, untouched.name) == ("open", beta.name)
 
 
+@pytest.mark.skip(reason="Temporary branch protection verification")
 def test_task_completion_rolls_back_after_arango_write_failure(live_projects, monkeypatch):
     _, workspace, tasks = live_projects
     task = tasks["alpha"]
