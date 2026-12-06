@@ -44,13 +44,16 @@ class ArchitectureService:
 
     async def get_project_guidance(
         self, project_key: str, repository_key: str | None = None, commit: GitCommit | None = None,
+        include_unknown_details: bool = False,
     ) -> ProjectGuidance:
         if (repository_key is None) != (commit is None):
             raise ArchitectureGraphError("Provide both repository_key and commit for revision-aware guidance")
         revision = GuidanceRevision(repository_key=repository_key, commit=commit) if repository_key and commit else None
-        return await anyio.to_thread.run_sync(self._project_guidance, project_key, revision)
+        return await anyio.to_thread.run_sync(self._project_guidance, project_key, revision, include_unknown_details)
 
-    def _project_guidance(self, project_key: str, revision: GuidanceRevision | None = None) -> ProjectGuidance:
+    def _project_guidance(
+        self, project_key: str, revision: GuidanceRevision | None = None, include_unknown_details: bool = False,
+    ) -> ProjectGuidance:
         project = self.repository.read_entity(project_key)
         if not isinstance(project, Project):
             raise ArchitectureGraphError("Project not found")
@@ -71,8 +74,20 @@ class ArchitectureService:
                     unknown.append(UnknownGuidanceDecision(
                         record_key=decision.record_key, title=decision.title,
                     ))
-        else:
-            decisions = self.memory.read_guidance_decisions(scope.adr_keys, as_of)
+            return ProjectGuidance(
+                project_key=project_key, project_name=project.name, as_of=as_of,
+                revision=revision, decisions=decisions, constraints=[],
+                unknown_decision_count=len(unknown),
+                unknown_decisions=unknown if include_unknown_details else [],
+                answer_basis="revision_confirmed_adrs" if decisions else "pinned_checkout",
+                revision_note=(
+                    "Lead with the policy and behavior supported by the pinned checkout. Cite its paths and SHA. "
+                    "Use only confirmed ADRs from decisions as governing ADRs. If it is empty, say no ADR is confirmed "
+                    "for this revision and establish the answer from the checkout. Do not lead with or substitute "
+                    "current guidance or unknown ADRs. Unknown details, when requested, are diagnostic only."
+                ),
+            )
+        decisions = self.memory.read_guidance_decisions(scope.adr_keys, as_of)
         constraints = []
         for constraint in self.repository.guidance_constraints(scope.entity_keys):
             if not constraint.rule or constraint.enforcement_status not in {
@@ -89,15 +104,6 @@ class ArchitectureService:
         return ProjectGuidance(
             project_key=project_key, project_name=project.name, as_of=as_of,
             decisions=decisions, constraints=constraints,
-            revision=revision, unknown_decisions=unknown,
-            revision_note=(
-                "Only entries in decisions are confirmed at the requested revision. "
-                "Do not cite entries in unknown_decisions as governing this commit, even if they are current policy. "
-                "If decisions is empty, use and cite the pinned checkout to establish which policy it implements. "
-                "Confirmation requires a direct, confidence-1 implementation link citing this repository and SHA. "
-                "Constraints and published prose are current and unverified for this revision."
-                if revision else None
-            ),
             global_guidance=self.repository.read_guidance_state(None).published,
             published_guidance=self.repository.read_guidance_state(project_key).published,
         )

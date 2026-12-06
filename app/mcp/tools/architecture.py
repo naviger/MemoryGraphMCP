@@ -43,16 +43,17 @@ def register_architecture_tools(
     @mcp.tool(annotations={"readOnlyHint": True})
     async def get_project_guidance(
         project_key: MemoryKey, repository_key: MemoryKey | None = None, commit: GitCommit | None = None,
+        include_unknown_details: bool = False,
     ) -> ProjectGuidance:
         """Read published global and project guidance separately, with accepted ADRs and active constraints.
 
         When working in a checkout, supply its linked repository key and exact commit SHA together.
-        Only decisions supported at that revision appear in decisions. Do not use unknown_decisions
-        as governing ADRs for the pin. If decisions is empty, find and cite the policy in the
-        pinned checkout. Published prose and constraints remain current guidance.
+        Lead with what the pinned checkout supports when answer_basis is pinned_checkout, citing
+        its paths and SHA. The pinned response omits current guidance and counts unverified ADRs.
+        Set include_unknown_details only to diagnose missing evidence, never to choose a governing ADR.
         """
         try:
-            return await service.get_project_guidance(project_key, repository_key, commit)
+            return await service.get_project_guidance(project_key, repository_key, commit, include_unknown_details)
         except ArchitectureGraphError as exc:
             raise ToolError(str(exc)) from exc
 

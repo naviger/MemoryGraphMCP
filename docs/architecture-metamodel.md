@@ -79,9 +79,11 @@ For work at a pinned Git revision, call
 `get_project_guidance(project_key, repository_key, commit)` with the project's
 linked source repository key and the full commit SHA. Revision-aware
 `decisions` carry direct implementation evidence for that exact repository and
-SHA. An accepted or superseded ADR without that evidence appears in
-`unknown_decisions`. Verify it against the pinned checkout before applying it.
-Published prose and constraints describe current policy. A project-only call
+SHA. An accepted or superseded ADR without that evidence contributes to
+`unknown_decision_count`. Use `include_unknown_details=true` to inspect those
+records when diagnosing missing evidence. If `answer_basis` is
+`pinned_checkout`, lead with what the pinned checkout supports and cite it.
+Pinned guidance omits current prose and constraints. A project-only call
 continues to return current date-based guidance.
 
 The server provisions `architecture_entities` and `architecture_edges` alongside

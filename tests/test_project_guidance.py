@@ -127,11 +127,18 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
     assert result.revision.commit == target_sha
     assert [decision.record_key for decision in result.decisions] == ["adr"]
     assert result.decisions[0].revision_evidence[0].url == f"https://github.com/org/example/blob/{target_sha}/api/routes.py"
+    assert result.answer_basis == "revision_confirmed_adrs"
+    assert result.unknown_decision_count == 2 and not result.unknown_decisions
+    assert result.global_guidance is None and result.published_guidance is None and not result.constraints
+    result = await service.get_project_guidance("example", "repo", target_sha, include_unknown_details=True)
     assert [(decision.record_key, decision.reason) for decision in result.unknown_decisions] == [
         ("older", "no_exact_implementation_evidence"), ("newer", "no_exact_implementation_evidence"),
     ]
     assert all(decision.applicability == "unknown" for decision in result.unknown_decisions)
     assert all("status" not in decision.model_dump() for decision in result.unknown_decisions)
+    unmatched = await service.get_project_guidance("example", "repo", "c" * 40)
+    assert unmatched.answer_basis == "pinned_checkout" and not unmatched.decisions
+    assert unmatched.unknown_decision_count == 3 and not unmatched.unknown_decisions
     with pytest.raises(ArchitectureGraphError, match="both repository_key and commit"):
         await service.get_project_guidance("example", "repo")
     with pytest.raises(ArchitectureGraphError, match="not a source repository"):

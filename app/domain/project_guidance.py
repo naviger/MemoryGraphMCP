@@ -97,6 +97,8 @@ class ProjectGuidance(BaseModel):
     as_of: date
     revision: GuidanceRevision | None = None
     revision_note: str | None = None
+    answer_basis: Literal["pinned_checkout", "revision_confirmed_adrs"] | None = None
+    unknown_decision_count: int = 0
     decisions: list[GuidanceDecision]
     unknown_decisions: list[UnknownGuidanceDecision] = Field(default_factory=list)
     constraints: list[GuidanceConstraint]
