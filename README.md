@@ -279,6 +279,16 @@ The React client is packaged in the `review-ui` container. Docker Compose starts
 
 For an existing stack, run `docker compose up -d --build memorygraphmcp review-ui` to create the UI service and load changes. The `docker compose restart` command restarts containers that already exist.
 
+For the regular local stack, run `python scripts/local_deploy.py status` to compare
+local HEAD, GitHub main, and the revision labels on the running API and UI.
+From a clean local `main` at the current remote tip, run
+`python scripts/local_deploy.py deploy`. It builds only tracked source from that
+commit, replaces the API and UI, and restores the previous Compose configuration
+and images if verification fails. The command uses the existing local deployment
+Compose JSON and accepts `--compose-file` for a different location. It retains the
+existing database, network, mounts, and authentication settings.
+
+
 The validation queue and record details group the stored content confidence,
 review status, and citations. Validity dates are shown separately. A review
 becomes overdue after its due date. An expired record can still have a current
