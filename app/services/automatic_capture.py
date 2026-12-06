@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -14,6 +15,7 @@ from app.domain.capture_checkpoint import CaptureCheckpoint
 from app.domain.capture_paths import is_persistent_git_directory
 from app.domain.knowledge_capture import CommitCapture
 from app.domain.models import MemoryKey
+from app.services.capture_lease import run_with_capture_lease
 from app.services.knowledge_capture import KnowledgeCaptureService
 
 logger = structlog.get_logger(__name__)
@@ -116,8 +118,10 @@ class AutomaticCapture:
         if item.commit:
             self.capture.commit(project, repository, item.commit)
 
-    def poll(self) -> None:
+    def poll(self, *, check_cancelled=None) -> None:
         for path in sorted(self.spool.glob("*.enrollment"))[:100]:
+            if check_cancelled is not None:
+                check_cancelled()
             if path.is_symlink() or not path.is_file():
                 continue
             try:
@@ -139,13 +143,23 @@ class AutomaticCapture:
                 path.with_suffix(".failed").touch()
                 logger.warning("codex_capture_pending", error_type=type(exc).__name__)
                 continue
+            if check_cancelled is not None:
+                check_cancelled()
             path.unlink(missing_ok=True)
             path.with_suffix(".failed").unlink(missing_ok=True)
+
+    async def poll_once(self) -> None:
+        async def consume(_owner):
+            await anyio.to_thread.run_sync(
+                partial(self.poll, check_cancelled=anyio.from_thread.check_cancelled),
+            )
+
+        await run_with_capture_lease(self.capture.graph, architecture_key("codex-capture-worker"), consume)
 
     async def run(self, interval: int) -> None:
         while True:
             try:
-                await anyio.to_thread.run_sync(self.poll)
-            except OSError as exc:
+                await self.poll_once()
+            except Exception as exc:
                 logger.warning("codex_capture_queue_unavailable", error_type=type(exc).__name__)
             await anyio.sleep(interval)

@@ -647,6 +647,13 @@ indexing. Project activity starts at the cutoff and tracks changes to graph
 snapshots after the first poll. Earlier journal events remain available in the
 journal and appear as excluded in Capture status.
 
+When API replicas share ArangoDB, each capture stream has one active owner at
+a time. The owner renews its claim while working. If the process stops, another
+replica can claim the stream after the 60-second lease expires and resume from
+the saved checkpoint or remaining spool entries. Work written before a crash
+may be replayed using the same graph record keys. An expired owner cannot
+advance the checkpoint.
+
 #### Automatic enrollment from Codex desktop
 
 Use the API's private capture spool and a one-time user-level Codex hook. Install

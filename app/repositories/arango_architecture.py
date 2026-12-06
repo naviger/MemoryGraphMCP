@@ -103,8 +103,11 @@ class ArangoArchitectureRepository:
     @contextmanager
     def _transaction(
         self, *, with_events: bool = False, read_edges: bool = False, write_edges: bool = False,
+        with_entities: bool = True,
     ) -> Iterator[TransactionDatabase]:
-        collections = [self._entities, self._events if with_events else self._edges]
+        collections = [self._events if with_events else self._edges]
+        if with_entities:
+            collections.insert(0, self._entities)
         if with_events and write_edges:
             collections.append(self._edges)
         options = {"read": [self._edges]} if read_edges else {}
@@ -320,6 +323,32 @@ class ArangoArchitectureRepository:
         )
         return [ConversationSummary.model_validate(row) for row in rows]
 
+    def claim_capture_lease(
+        self, key: str, owner: str, lifetime_ms: int, *, renew: bool = False,
+    ) -> bool:
+        with self._transaction(with_events=True, with_entities=False) as tx:
+            events = tx.collection(self._events)
+            current = events.get(key)
+            now = next(iter(tx.aql.execute("RETURN DATE_NOW()")))
+            active = current is not None and current["expires_at_ms"] > now
+            if renew:
+                if not active or current["owner"] != owner:
+                    return False
+            elif active:
+                return False
+            events.insert({
+                "_key": key, "event_type": "capture.lease",
+                "owner": owner, "expires_at_ms": now + lifetime_ms,
+            }, overwrite_mode="replace")
+        return True
+
+    def release_capture_lease(self, key: str, owner: str) -> None:
+        with self._transaction(with_events=True, with_entities=False) as tx:
+            events = tx.collection(self._events)
+            current = events.get(key)
+            if current is not None and current["owner"] == owner:
+                events.delete(key)
+
     def read_capture_checkpoint(
         self, project: str, scope: str, stream: CaptureStream,
     ) -> CaptureCheckpoint:
@@ -328,11 +357,16 @@ class ArangoArchitectureRepository:
         return CaptureCheckpoint.model_validate(row["payload"]) if row else CaptureCheckpoint(stream=stream)
 
     def save_capture_checkpoint(
-        self, project: str, scope: str, checkpoint: CaptureCheckpoint,
+        self, project: str, scope: str, checkpoint: CaptureCheckpoint, *, lease_owner: str | None = None,
     ) -> CaptureCheckpoint:
         key = architecture_key("capture-checkpoint", project, scope, checkpoint.stream)
-        with self._transaction(with_events=True) as transaction:
+        with self._transaction(with_events=True, with_entities=False) as transaction:
             events = transaction.collection(self._events)
+            if lease_owner is not None:
+                lease = events.get(architecture_key("capture-worker", project, scope, checkpoint.stream))
+                now = next(iter(transaction.aql.execute("RETURN DATE_NOW()")))
+                if lease is None or lease["owner"] != lease_owner or lease["expires_at_ms"] <= now:
+                    raise ArchitectureGraphError("Capture worker no longer owns this stream")
             row = events.get(key)
             revision = row["payload"]["revision"] if row else 0
             if revision != checkpoint.revision:

@@ -31,6 +31,7 @@ from app.domain.capture_checkpoint import (
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureEvent, CommitCapture, CommitEnvelope
 from app.domain.test_runs import TestRun
+from app.services.capture_lease import run_with_capture_lease
 from app.services.knowledge_capture import KnowledgeCaptureService, _fingerprint
 from app.services.python_architecture import MAX_FILES, MAX_SOURCE_BYTES, PythonArchitectureIndexer
 
@@ -113,34 +114,41 @@ class CaptureWorker:
         }))
 
     async def poll_stream(self, stream: CaptureStream, job) -> None:
+        key = architecture_key("capture-worker", self.project, self.checkpoint_scope(stream), stream)
         try:
-            checkpoint = await anyio.to_thread.run_sync(self.checkpoint, stream)
-            now = datetime.now(UTC)
-            if checkpoint.retry_at and checkpoint.retry_at > now:
-                return
-            try:
-                progress = await job(checkpoint)
-            except Exception as exc:
-                failures = checkpoint.consecutive_failures + 1
-                reason = str(exc) if isinstance(exc, CaptureHistoryError) else type(exc).__name__
-                if isinstance(exc, httpx.HTTPStatusError):
-                    reason = f"GitHub HTTP {exc.response.status_code}"
-                updates = {
-                    "failure": reason, "last_failure": now, "consecutive_failures": failures,
-                    "retry_at": now + timedelta(seconds=min(3600, self.settings.capture_interval * 2 ** min(failures - 1, 10))),
-                }
-            else:
-                updates = {
-                    **(progress or {}), "last_success": datetime.now(UTC), "failure": None,
-                    "consecutive_failures": 0, "retry_at": None,
-                    "history": None, "history_since": None,
-                }
-                if checkpoint.history:
-                    updates.update(last_history_action=checkpoint.history, last_history_completed=updates["last_success"])
-            updates.update(observed_head=checkpoint.observed_head, observed_timestamp=checkpoint.observed_timestamp)
-            await anyio.to_thread.run_sync(self.save_checkpoint, checkpoint.model_copy(update=updates))
+            await run_with_capture_lease(self.graph, key, partial(self._poll_owned_stream, stream, job))
         except Exception as exc:
             logger.warning("knowledge_capture_checkpoint_failed", stream=stream, error_type=type(exc).__name__)
+
+    async def _poll_owned_stream(self, stream: CaptureStream, job, owner: str) -> None:
+        checkpoint = await anyio.to_thread.run_sync(self.checkpoint, stream)
+        now = datetime.now(UTC)
+        if checkpoint.retry_at and checkpoint.retry_at > now:
+            return
+        try:
+            progress = await job(checkpoint)
+        except Exception as exc:
+            failures = checkpoint.consecutive_failures + 1
+            reason = str(exc) if isinstance(exc, CaptureHistoryError) else type(exc).__name__
+            if isinstance(exc, httpx.HTTPStatusError):
+                reason = f"GitHub HTTP {exc.response.status_code}"
+            updates = {
+                "failure": reason, "last_failure": now, "consecutive_failures": failures,
+                "retry_at": now + timedelta(seconds=min(3600, self.settings.capture_interval * 2 ** min(failures - 1, 10))),
+            }
+        else:
+            updates = {
+                **(progress or {}), "last_success": datetime.now(UTC), "failure": None,
+                "consecutive_failures": 0, "retry_at": None,
+                "history": None, "history_since": None,
+            }
+            if checkpoint.history:
+                updates.update(last_history_action=checkpoint.history, last_history_completed=updates["last_success"])
+        updates.update(observed_head=checkpoint.observed_head, observed_timestamp=checkpoint.observed_timestamp)
+        await anyio.to_thread.run_sync(partial(
+            self.graph.save_capture_checkpoint, self.project, self.checkpoint_scope(stream),
+            checkpoint.model_copy(update=updates), lease_owner=owner,
+        ))
 
     async def run(self) -> None:
         while True:
@@ -150,15 +158,19 @@ class CaptureWorker:
                         stream, lambda checkpoint: anyio.to_thread.run_sync(self.read_graph, checkpoint),
                     )
                 elif stream == "spool":
-                    await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(self.read_spool))
+                    await self.poll_stream(stream, lambda _: anyio.to_thread.run_sync(
+                        partial(self.read_spool, check_cancelled=anyio.from_thread.check_cancelled),
+                    ))
                 else:
                     await self.poll_stream(stream, self.read_github)
             await anyio.sleep(self.settings.capture_interval)
 
-    def read_spool(self) -> None:
+    def read_spool(self, *, check_cancelled=None) -> None:
         if not self.settings.capture_spool or not self.repository:
             return
         for path in sorted(Path(self.settings.capture_spool).glob("*.capture"))[:100]:
+            if check_cancelled is not None:
+                check_cancelled()
             try:
                 if not path.is_file() or path.is_symlink():
                     continue
@@ -172,6 +184,8 @@ class CaptureWorker:
                 path.rename(path.with_suffix(".invalid"))
                 raise CaptureHistoryError("Malformed spool item moved to quarantine") from exc
             self.capture_local_commit(item)
+            if check_cancelled is not None:
+                check_cancelled()
             path.unlink(missing_ok=True)
 
     def capture_local_commit(self, item: CommitEnvelope) -> None:
