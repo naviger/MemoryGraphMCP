@@ -65,7 +65,11 @@ def test_enroll_and_capture_without_replacing_existing_hook(tmp_path, monkeypatc
     output = event("SessionStart")
     (request,) = spool.glob("*.enrollment")
     identity = json.loads(request.read_text())["identity"]
-    assert architecture_key("codex-project", identity) in output
+    startup = json.loads(output)["hookSpecificOutput"]
+    assert startup["hookEventName"] == "SessionStart"
+    assert architecture_key("codex-project", identity) in startup["additionalContext"]
+    assert architecture_key("codex-repository", identity) in startup["additionalContext"]
+    assert git("rev-parse", "HEAD") in startup["additionalContext"]
     assert hook.read_text() == original
     assert "commit" not in json.loads(request.read_text())
 
@@ -157,3 +161,40 @@ def test_bound_project_status_counts_pending_and_failed_items(tmp_path):
     assert status.failed_count == 2
     assert status.oldest_pending is not None
     assert worker.status("other") is None
+
+
+def test_checkout_guidance_calls_mcp_with_repository_and_exact_sha(monkeypatch, tmp_path):
+    from email.message import Message
+    from io import BytesIO
+
+    monkeypatch.syspath_prepend(str(SCRIPT.parent))
+    from codex_capture import checkout_guidance
+
+    sha = "a" * 40
+    response_headers = Message()
+    response_headers["Content-Type"] = "text/event-stream"
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: b'{"Authorization":"Bearer example"}')
+    requests = []
+    response_revision = {"repository_key": "repo", "commit": sha}
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(json.loads(request.data))
+            payload = {"result": {"structuredContent": {
+                "project_key": "project", "revision": response_revision,
+                "answer_basis": "pinned_checkout", "decisions": [], "unknown_decision_count": 1,
+            }}}
+            stream = BytesIO(b"event: message\ndata: " + json.dumps(payload).encode() + b"\n\n")
+            stream.headers = response_headers
+            return stream
+
+    monkeypatch.setattr("codex_capture.build_opener", lambda *args: Opener())
+    output = checkout_guidance("project", "repo", sha, tmp_path / "helper")
+    assert requests == [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "get_project_guidance", "arguments": {"project_key": "project", "repository_key": "repo", "commit": sha},
+    }}]
+    assert "pinned_checkout" in output and "Bearer" not in output
+    response_revision["commit"] = "b" * 40
+    assert "did not confirm the requested checkout" in checkout_guidance("project", "repo", sha, tmp_path / "helper")
+    assert "no Git commit" in checkout_guidance("project", "repo", "", tmp_path / "helper")
+    assert len(requests) == 2

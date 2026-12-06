@@ -73,28 +73,48 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def check_access(project: str, helper: Path) -> str:
-    """Confirm the local desktop credential has project access without exposing it."""
+def checkout_guidance(project: str, repository: str, head: str, helper: Path) -> str:
+    """Fetch only revision-aware guidance and deliver its result to Codex."""
+    if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
+        return "Pinned guidance skipped because this checkout has no Git commit."
+    arguments = {"project_key": project, "repository_key": repository, "commit": head}
+    payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": "get_project_guidance", "arguments": arguments}}
     try:
-        headers = json.loads(subprocess.check_output([helper], timeout=2))
-        if not re.fullmatch(r"[A-Za-z0-9_:-]+", project):
-            return "Invalid project key from local binding."
+        headers = json.loads(subprocess.check_output([helper], timeout=2, stderr=subprocess.DEVNULL))
         opener = build_opener(ProxyHandler({}), NoRedirect())
-        request = Request(f"http://127.0.0.1:3100/api/review/projects/{project}/guidance",
-                          headers=headers)
+        request = Request(
+            "http://127.0.0.1:3100/mcp/", data=json.dumps(payload).encode(),
+            headers={**headers, "Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        )
         for attempt in range(6):
             try:
-                with opener.open(request, timeout=2) as response:
-                    editor = json.load(response)
-                return "Writer access verified." if editor["can_edit"] else "Read access only."
+                with opener.open(request, timeout=3) as response:
+                    if response.headers.get_content_type() == "text/event-stream":
+                        event = next(line[5:] for line in response if line.startswith(b"data:"))
+                        rpc = json.loads(event)
+                    else:
+                        rpc = json.load(response)
+                result = rpc.get("result", {})
+                guidance = result.get("structuredContent")
+                if not guidance and not result.get("isError") and result.get("content"):
+                    guidance = json.loads(result["content"][0]["text"])
+                if guidance:
+                    if guidance.get("project_key") != project or guidance.get("revision") != {
+                        "repository_key": repository, "commit": head,
+                    }:
+                        return "MemoryGraphMCP did not confirm the requested checkout. Lead with the pinned checkout."
+                    context = {name: guidance.get(name) for name in
+                               ("answer_basis", "revision_note", "decisions", "unknown_decision_count")}
+                    return "Fetched get_project_guidance for this exact checkout. " + json.dumps(context)
             except HTTPError as exc:
                 if exc.code not in {403, 404}:
-                    return f"Guidance check returned HTTP {exc.code}."
-                if attempt < 5:
-                    sleep(1)
-        return "Project access is pending or denied. Retry guidance before relying on write access."
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, URLError):
-        return "Guidance check was unavailable."
+                    return f"Pinned guidance unavailable (HTTP {exc.code}). Lead with the pinned checkout."
+            if attempt < 5:
+                sleep(1)
+        return "Pinned guidance unavailable or project enrollment is pending. Lead with the pinned checkout."
+    except (OSError, ValueError, KeyError, StopIteration, subprocess.SubprocessError, URLError):
+        return "Pinned guidance unavailable. Lead with the pinned checkout."
 
 
 def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = None) -> None:
@@ -119,23 +139,31 @@ def run(spool: Path, event: dict, *, post_commit: bool, helper: Path | None = No
     state = Path(git("rev-parse", "--git-path", "mgmcp-capture-head").decode().strip())
     with state.with_suffix(".lock").open("a") as lock:
         flock(lock, LOCK_EX)
-        queue_commits(spool, item, state, post_commit=post_commit, starting=starting)
+        head = queue_commits(spool, item, state, post_commit=post_commit, starting=starting)
     if starting:
         install_commit_hook(spool)
         bindings_path = spool / "bindings.json"
         bindings = json.loads(bindings_path.read_text()) if bindings_path.exists() else {}
-        project = bindings.get(identity, {}).get("project", key("codex-project", identity))
-        status = check_access(project, helper) if helper else "Project access was not checked."
-        print(f"MemoryGraphMCP project key: {project}. {status} Call get_project_guidance and "
-              "check existing tasks before editing. Use this project to track work, record material "
+        binding = bindings.get(identity, {})
+        project = binding.get("project", key("codex-project", identity))
+        repository = binding.get("repository", key("codex-repository", identity))
+        guidance = checkout_guidance(project, repository, head, helper) if helper else (
+            "No startup credential helper is configured. Lead with the pinned checkout."
+        )
+        context = (f"MemoryGraphMCP project key: {project}. Repository key: {repository}. "
+              f"Checkout SHA: {head or 'unavailable'}. {guidance} "
+              "Check existing tasks before editing. Use this project to track work, record material "
               "decisions. Close tasks with complete_project_task after verification and include "
               "implementation commits and the checks actually run or skipped. Explain unavailable "
               "or inapplicable evidence in evidence_gap.")
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "SessionStart", "additionalContext": context,
+        }}))
 
 
 def queue_commits(
     spool: Path, item: dict, state: Path, *, post_commit: bool, starting: bool
-) -> None:
+) -> str:
     identity = item["identity"]
     head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], capture_output=True,
                           text=True, timeout=10, check=False).stdout.strip()
@@ -166,6 +194,7 @@ def queue_commits(
     if previous != head:
         # Git gives each linked worktree its own checkpoint.
         write_envelope(state.parent, state.name, {"head": head})
+    return head
 
 
 def main() -> None:
