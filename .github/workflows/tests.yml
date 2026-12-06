@@ -10,6 +10,18 @@ permissions:
 jobs:
   tests:
     runs-on: ubuntu-latest
+    services:
+      arangodb:
+        # ArangoDB 3.12.4-3, the same version used by the live integration checks.
+        image: arangodb/arangodb@sha256:258323b83ed5cd5bacc6e2d7574777db5a8a61ec75f663e4d690824c3301c7c2
+        env:
+          ARANGO_ROOT_PASSWORD: disposable-ci-password
+        ports:
+          - 8529/tcp
+        options: >-
+          --health-cmd "arangosh --server.endpoint tcp://127.0.0.1:8529 --server.username root
+          --server.password disposable-ci-password --javascript.execute-string 'db._version()'"
+          --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,11 +36,34 @@ jobs:
             npm ci --prefix review-ui 2>&1 | tee -a build.log
             npm run build --prefix review-ui 2>&1 | tee -a build.log
           fi
-      - name: Run pytest
+      - name: Run pytest with ArangoDB
         id: pytest
+        shell: bash
+        env:
+          MGMCP_RECOVERY_TEST_HOST: http://127.0.0.1:${{ job.services.arangodb.ports[8529] }}
+          MGMCP_RECOVERY_TEST_PASSWORD: disposable-ci-password
         run: |
           result=0
           python -m pytest -p scripts.publish_test_run -o junit_family=xunit1 --junitxml=test-results.xml || result=$?
+          if [ "$result" -eq 0 ]; then
+            python - <<'PY' || result=$?
+          import sys
+          import xml.etree.ElementTree as ET
+
+          required = {
+              "test_project_grants_at_http_and_mcp_boundaries",
+              "test_task_completion_rolls_back_after_arango_write_failure",
+          }
+          for case in ET.parse("test-results.xml").iter("testcase"):
+              name = case.get("name")
+              if (case.get("classname", "").endswith("test_project_boundaries_live")
+                      and name in required
+                      and all(case.find(tag) is None for tag in ("skipped", "failure", "error"))):
+                  required.remove(name)
+          if required:
+              sys.exit("Required ArangoDB tests did not pass: " + ", ".join(sorted(required)))
+          PY
+          fi
           echo "finished_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
           exit "$result"
       - name: Prepare MemoryGraphMCP artifact
