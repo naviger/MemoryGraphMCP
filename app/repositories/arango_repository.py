@@ -1071,16 +1071,16 @@ class ArangoMemoryRepository:
         )
         return next(iter(rows), 0)
 
-    def read_guidance_decisions(self, keys: list[str], as_of: date) -> list[GuidanceDecision]:
+    def read_guidance_decisions(self, keys: list[str], as_of: date | None) -> list[GuidanceDecision]:
         if not keys:
             return []
         rows = self.database.aql.execute(
             """
             FOR doc IN @@documents
-                FILTER doc._key IN @keys AND doc.kind == "adr" AND doc.status == "accepted"
+                FILTER doc._key IN @keys AND doc.kind == "adr" AND doc.status IN (@as_of == null ? ["accepted", "superseded"] : ["accepted"])
                 FILTER IS_STRING(doc.decision) AND IS_STRING(doc.rationale)
-                FILTER doc.effective_date == null OR doc.effective_date <= @as_of
-                FILTER doc.expiration_date == null OR @as_of < doc.expiration_date
+                FILTER @as_of == null OR doc.effective_date == null OR doc.effective_date <= @as_of
+                FILTER @as_of == null OR doc.expiration_date == null OR @as_of < doc.expiration_date
                 LET validation = FIRST(
                     FOR item IN NOT_NULL(doc.validation_history, [])
                         SORT DATE_TIMESTAMP(item.checked_at) DESC
@@ -1089,13 +1089,13 @@ class ArangoMemoryRepository:
                 )
                 SORT doc._key
                 RETURN MERGE(KEEP(doc, ["title", "decision", "rationale", "effective_date",
-                    "expiration_date", "last_validated", "source", "source_id"]), {
+                    "expiration_date", "last_validated", "source", "source_id", "status"]), {
                     record_key: doc._key, evidence: NOT_NULL(validation.evidence, [])
                 })
             """,
             bind_vars={
                 "@documents": self._config.documents_collection, "keys": keys,
-                "as_of": as_of.isoformat(),
+                "as_of": as_of.isoformat() if as_of else None,
             },
         )
         return [GuidanceDecision.model_validate(row) for row in rows]

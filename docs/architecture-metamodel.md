@@ -75,6 +75,15 @@ source fields, and validation evidence when citing decisions. The tool offers
 context for Codex, Claude, and other MCP clients. Follow repository development
 rules from `AGENTS.md`.
 
+For work at a pinned Git revision, call
+`get_project_guidance(project_key, repository_key, commit)` with the project's
+linked source repository key and the full commit SHA. Revision-aware
+`decisions` carry direct implementation evidence for that exact repository and
+SHA. An accepted or superseded ADR without that evidence appears in
+`unknown_decisions`. Verify it against the pinned checkout before applying it.
+Published prose and constraints describe current policy. A project-only call
+continues to return current date-based guidance.
+
 The server provisions `architecture_entities` and `architecture_edges` alongside
 the existing memory collections. For pre-provisioning or custom names, set
 `MGMCP_ARANGO_ARCHITECTURE_ENTITIES_COLLECTION` and
