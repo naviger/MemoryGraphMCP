@@ -21,3 +21,7 @@ past agent executions available as read-only history.
 - Deploy completed implementation tasks to the local stack so the user can verify them. Verify the affected flow in the running stack, and record the deployment result with the task outcome.
 - Record the verified outcome on the project task. Include the reviewed commit, checks actually run and their results, outstanding findings, and links to relevant ADRs or evidence. Keep the task open if work remains and link any follow-up.
 - Get explicit approval before pushing a branch or publishing a pull request. In the approval request, include the branch, commit, proposed PR scope, and checks. Use a separate PR for each independently reviewable change.
+
+- Reuse one feature worktree for a change and its follow-ups. Before pruning worktrees or deleting branches, check for local edits and unique commits. Account for squash merges and cherry-picks, and preserve any uncertain work.
+- When the requested outcome includes merge and deployment, verify the GitHub merge, fast-forward local `main` when authorized, and deploy via `python scripts/local_deploy.py deploy`. Use `python scripts/local_deploy.py status` to confirm local HEAD, remote main, and both running image revisions agree. Report any pending step explicitly.
+- Use Git, GitHub, and the running stack to verify live state. Record the exact implementation, merge, and deployment SHAs and actual checks in MemoryGraphMCP.
