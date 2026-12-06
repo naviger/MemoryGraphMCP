@@ -115,7 +115,7 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
   const id = useId();
   const [heights, setHeights] = useState({});
   const dateRail = useRef(null);
-  const scrollbar = useRef(null);
+  const [horizontalOffset, setHorizontalOffset] = useState(0);
   const [railWidth, setRailWidth] = useState(0);
   const rowIds = JSON.stringify(rows.map((row) => row.id));
 
@@ -144,21 +144,32 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
 
   useLayoutEffect(() => {
     dateRail.current.scrollLeft = scroller.current.scrollLeft;
-    scrollbar.current.scrollLeft = scroller.current.scrollLeft;
+    setHorizontalOffset(scroller.current.scrollLeft);
   }, [layout.width, railWidth, scroller]);
 
   function syncScroll(event) {
     const left = event.currentTarget.scrollLeft;
     dateRail.current.scrollLeft = left;
-    if (Math.abs(scrollbar.current.scrollLeft - left) > 1) scrollbar.current.scrollLeft = left;
+    setHorizontalOffset(left);
     onScroll(event);
   }
 
+  const maxOffset = Math.max(0, layout.width - railWidth);
   return <div className="timeline-columns">
-    <div className="timeline-ruler">
-      <div className="timeline-row-header"><strong>Activity</strong></div>
-      <div ref={dateRail} className="timeline-date-rail" style={{ width: railWidth }} aria-label="Timeline dates">
-        <div style={{ width: layout.width }}>{axis}</div>
+    <div className="timeline-ruler-shell">
+      <div className="timeline-scrollbar-row">
+        <div />
+        <div className="timeline-scrollbar" style={{ width: railWidth }}>
+          <input type="range" aria-label="Scroll timeline horizontally" disabled={maxOffset === 0}
+            min="0" max={Math.ceil(maxOffset)} value={Math.min(Math.round(horizontalOffset), Math.ceil(maxOffset))}
+            onChange={(event) => { scroller.current.scrollLeft = Number(event.target.value); }} />
+        </div>
+      </div>
+      <div className="timeline-ruler">
+        <div className="timeline-row-header"><strong>Activity</strong></div>
+        <div ref={dateRail} className="timeline-date-rail" style={{ width: railWidth }} aria-label="Timeline dates">
+          <div style={{ width: layout.width }}>{axis}</div>
+        </div>
       </div>
     </div>
     <div className="timeline-viewport" tabIndex={0} aria-label="Vertically scrollable timeline rows">
@@ -180,16 +191,6 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll }
             {connections}
           </div>
         </div>
-      </div>
-    </div>
-    <div className="timeline-scrollbar-row">
-      <div />
-      <div ref={scrollbar} className="timeline-scrollbar" style={{ width: railWidth }} tabIndex={0}
-        aria-label="Scroll timeline horizontally" onScroll={(event) => {
-          const left = event.currentTarget.scrollLeft;
-          if (Math.abs(scroller.current.scrollLeft - left) > 1) scroller.current.scrollLeft = left;
-        }}>
-        <div style={{ width: layout.width }} />
       </div>
     </div>
   </div>;
@@ -373,6 +374,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
   const [selectedMarker, setSelectedMarker] = useState(null);
   const [collapsed, setCollapsed] = useState({});
   const [codeSource, setCodeSource] = useState('github');
+  const [codeCollapsed, setCodeCollapsed] = useState(false);
   const [codeLimit, setCodeLimit] = useState(8);
   const [githubHistory, setGitHubHistory] = useState(null);
   const [githubLimit, setGitHubLimit] = useState(12);
@@ -617,8 +619,10 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       </div>,
     })),
     {
-      id: 'code', label: <strong>Code</strong>,
-      content: <div className="timeline-code-toolbar" aria-label="Code timeline">
+      id: 'code', label: 'Code', className: 'timeline-color-engineering',
+      collapsed: codeCollapsed, toggle: () => setCodeCollapsed((current) => !current),
+      content: codeCollapsed ? <div className="timeline-group-track" style={{ height: 42 }} data-collapsed />
+        : <div className="timeline-code-toolbar" aria-label="Code timeline">
         <div className="timeline-zoom" role="group" aria-label="Code evidence source">
           {Object.entries(CODE_SOURCES).map(([source, label]) => <button key={source} type="button"
             className="button outlined" aria-pressed={codeSource === source} onClick={() => { setCodeSource(source); setCodeLimit(8); }}>
@@ -639,7 +643,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
         </button>}
       </div>,
     },
-    ...(historyEvents.length ? [
+    ...(!codeCollapsed && historyEvents.length ? [
       { id: 'pulls', label: <strong>Merged PRs</strong>, content: <GitHubHistoryTrack kind="pull"
         events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
         selectChange={setActiveChange} /> },
@@ -647,7 +651,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
         events={historyEvents} layout={layout} details={githubFiles} activeChange={activeChange}
         selectChange={setActiveChange} /> },
     ] : []),
-    ...(historyEvents.length ? [{
+    ...(!codeCollapsed && historyEvents.length ? [{
       id: 'github-files', label: <strong>Work by file</strong>,
       content: <div className="timeline-code-toolbar">
         <label>Find a file<input value={fileQuery} onChange={(event) => { setFileQuery(event.target.value); setFileLimit(12); }} /></label>
@@ -670,7 +674,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       content: <GitHubFileWorkTrack track={track} layout={layout} activeChange={activeChange}
         selectChange={setActiveChange} entities={entities} token={token} navigate={navigate} />,
     }))] : []),
-    ...code.slice(0, codeLimit).map((file) => {
+    ...(codeCollapsed ? [] : code.slice(0, codeLimit)).map((file) => {
       const id = JSON.stringify([file.repository_key, file.path]);
       return {
         id, label: <span className="timeline-file-header" title={`${file.repository}/${file.path}`}>{file.path}</span>,
