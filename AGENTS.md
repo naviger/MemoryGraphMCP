@@ -5,7 +5,7 @@ Use the running MemoryGraphMCP as the development memory for this repository. Us
 - Before changing architecture or starting an existing follow-up, consult the [MemoryGraphMCP Project Overview](http://127.0.0.1:3200/projects/230a0395ec1b86f503063b1e1dfdf9503e9309c5eb6054046fcc5e1cc566f97a) or the corresponding graph tools.
 - Record material design decisions as ADRs with rationale, consequences, and evidence. Link them to the project. Use proposed status for unresolved decisions. Use explicit effective dates when established and preserve supersession history.
 - Create or update linked Task nodes for unfinished work. Close a task after verifying the result. Reuse existing records and stable keys when possible.
-- Link implementation and test evidence only when the source supports the relationship. Capture concise conversation summaries when they add useful context.
+- When closing a task that implements an ADR, include its project-linked ADR graph key in the implementing commit’s `implemented_adr_keys` with `complete_project_task`. Link implementation and test evidence only when the source supports the relationship. Capture concise conversation summaries when they add useful context.
 - Before finishing a development change, verify that relevant memory updates appear under the project. If the running store is unavailable, report which updates are pending.
 
 ## Development workflow

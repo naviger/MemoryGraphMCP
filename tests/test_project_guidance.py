@@ -81,7 +81,7 @@ async def test_project_guidance_is_read_only_and_uses_project_sources():
 async def test_revision_guidance_requires_exact_scoped_implementation_evidence():
     from types import SimpleNamespace
 
-    from app.domain.architecture import ArchitectureADR, ArchitectureLink, CodeRevision, Repository, SourceFile
+    from app.domain.architecture import ArchitectureADR, ArchitectureLink, CodeRevision, Observation, Repository, SourceFile
     from app.domain.exceptions import ArchitectureGraphError
 
     target_sha = "a" * 40
@@ -96,7 +96,7 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
             return [Repository(key="repo", name="Example", role="source")]
 
         def guidance_scope(self, key):
-            return GuidanceScope(entity_keys=["adr", "older", "newer", "file"], adr_keys=["adr", "older", "newer"])
+            return GuidanceScope(entity_keys=["adr", "older", "newer", "file", "outcome"], adr_keys=["adr", "older", "newer"])
 
         def guidance_constraints(self, keys):
             return []
@@ -107,7 +107,22 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
         def find_memory_entities(self, key):
             return [ArchitectureADR(key=key, name=key, memory_key=key)]
 
-        def trace(self, request):
+        def trace(self, request, *, allowed_entity_keys=None):
+            if request.relationship_types == ["referenced_by"]:
+                if request.key != "newer":
+                    return []
+                outcome = Observation(
+                    key="outcome", name="Task outcome", source="project-workspace",
+                    summary="Implemented the newer decision", confidence=1, related_entity_keys=["newer"],
+                    timestamp="2026-01-01T00:00:00Z",
+                    metadata={"workspace_project": "example", "task_completion": {"commits": [{
+                        "repository_key": "repo", "sha": "b" * 40, "implemented_adr_keys": ["newer"],
+                    }]}},
+                )
+                return [SimpleNamespace(entity=outcome, relationships=[ArchitectureLink(
+                    source_key="newer", target_key="outcome", relationship_type="referenced_by",
+                    source="project-workspace", confidence=1,
+                )])]
             assert request.relationship_types == ["implemented_by"]
             sha = target_sha if request.key in {"adr", "older"} else "b" * 40
             confidence = 0.8 if request.key == "older" else 1
@@ -136,6 +151,10 @@ async def test_revision_guidance_requires_exact_scoped_implementation_evidence()
     ]
     assert all(decision.applicability == "unknown" for decision in result.unknown_decisions)
     assert all("status" not in decision.model_dump() for decision in result.unknown_decisions)
+    implemented = await service.get_project_guidance("example", "repo", "b" * 40)
+    newer, = implemented.decisions
+    assert newer.record_key == "newer"
+    assert {e.entity_key for e in newer.revision_evidence} == {"file", "outcome"}
     unmatched = await service.get_project_guidance("example", "repo", "c" * 40)
     assert unmatched.answer_basis == "pinned_checkout" and not unmatched.decisions
     assert unmatched.unknown_decision_count == 3 and not unmatched.unknown_decisions

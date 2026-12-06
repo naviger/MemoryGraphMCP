@@ -26,6 +26,8 @@ def register_task_completion(mcp: FastMCP, workspace: ProjectWorkspaceRepository
         evidence_gap: Annotated[str | None, Field(max_length=500)] = None,
     ) -> Task:
         """Default task closure tool. Supply exact implementation SHAs and checks actually run.
+        For each commit, supply implemented_adr_keys for project ADR graph entities that the
+        commit implements. This records exact revision evidence for guidance automatically.
         If a commit or verification is unavailable or inapplicable, explain why in evidence_gap.
         """
         actor = require_writer()

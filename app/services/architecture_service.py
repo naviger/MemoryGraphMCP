@@ -62,12 +62,13 @@ class ArchitectureService:
         unknown = []
         if revision:
             repositories = self.repository.project_source_repositories(project_key)
-            if not any(repo.key == revision.repository_key for repo in repositories):
+            repository = next((repo for repo in repositories if repo.key == revision.repository_key), None)
+            if repository is None:
                 raise ArchitectureGraphError("Repository is not a source repository linked to this project")
             decisions = []
             scoped_entities = set(scope.entity_keys)
             for decision in self.memory.read_guidance_decisions(scope.adr_keys, None):
-                evidence = self._exact_revision_evidence(decision, revision, scoped_entities)
+                evidence = self._exact_revision_evidence(decision, revision, scoped_entities, project_key, repository)
                 if evidence:
                     decisions.append(decision.model_copy(update={"revision_evidence": evidence}))
                 else:
@@ -110,6 +111,7 @@ class ArchitectureService:
 
     def _exact_revision_evidence(
         self, decision: GuidanceDecision, revision: GuidanceRevision, scope: set[str],
+        project_key: str, repository: Repository,
     ) -> list[GuidanceRevisionEvidence]:
         evidence = {}
         for node in self.repository.find_memory_entities(decision.record_key):
@@ -133,6 +135,29 @@ class ArchitectureService:
                     entity_key=target.key, name=target.name, source=link.source,
                     path=source_path, url=cited.url(source_path),
                 )
+            for path in self.repository.trace(ArchitectureTrace(
+                key=node.key, depth=1, min_depth=1, limit=100, relationship_types=["referenced_by"],
+                entity_types=["Observation"],
+            ), allowed_entity_keys=list(scope)):
+                outcome = path.entity
+                link, = path.relationships
+                if (not isinstance(outcome, Observation) or outcome.source != "project-workspace"
+                        or link.source != "project-workspace" or link.confidence != 1
+                        or outcome.metadata.get("workspace_project") != project_key):
+                    continue
+                completion = outcome.metadata.get("task_completion", {})
+                for commit in completion.get("commits", []):
+                    if (commit["repository_key"] == revision.repository_key and commit["sha"] == revision.commit
+                            and node.key in commit.get("implemented_adr_keys", [])):
+                        cited = CodeRevision(
+                            repository_key=revision.repository_key, commit=revision.commit,
+                            github_repository=(repository.source_revision.github_repository
+                                               if repository.source_revision else None),
+                        )
+                        evidence[(outcome.key, link.source)] = GuidanceRevisionEvidence(
+                            entity_key=outcome.key, name=outcome.name, source=link.source,
+                            url=cited.url(),
+                        )
         return list(evidence.values())
 
     async def add_observation(

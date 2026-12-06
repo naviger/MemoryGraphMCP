@@ -24,6 +24,7 @@ STARTER_GUIDANCE = """# Working on this project
 - Record material decisions with rationale, consequences, and source evidence.
 - Keep tasks current and record unfinished work before ending a session.
 - Use complete_project_task with implementation commits and the checks actually run or skipped.
+- For each commit implementing a new ADR, include that ADR's project-linked graph entity key in implemented_adr_keys.
 - Distinguish local implementation, merge, and deployment. Close tasks after verifying the requested outcome.
 
 Add project-specific conventions and constraints as they are established.

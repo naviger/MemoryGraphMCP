@@ -58,6 +58,7 @@ class TaskCommit(BaseModel):
 
     repository_key: MemoryKey
     sha: GitCommit
+    implemented_adr_keys: list[MemoryKey] = Field(default_factory=list, max_length=30)
     branch: EntityName | None = None
     delivery: Literal["local", "merged", "deployed"] = "local"
     delivery_url: HttpUrl | None = None

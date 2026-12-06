@@ -153,7 +153,12 @@ class ProjectWorkspaceRepository:
                     "passed", "failed", "skipped", "build_status",
                 }))
         completion = {
-            "commits": [commit.model_dump(mode="json") for commit in update.commits],
+            "commits": [
+                commit.model_dump(
+                    mode="json", exclude=set() if commit.implemented_adr_keys else {"implemented_adr_keys"},
+                )
+                for commit in update.commits
+            ],
             "checks": [check.model_dump(mode="json") for check in update.checks],
             "ci_runs": ci_runs,
             "evidence_gap": update.evidence_gap,
@@ -188,6 +193,12 @@ class ProjectWorkspaceRepository:
                     capture_key = architecture_key(
                         "capture", project, "commit", f"{commit.repository_key}:{commit.sha}",
                     )
+                    edges = tx.collection(self.graph._edges)
+                    for adr_key in commit.implemented_adr_keys:
+                        adr = self.graph._require_entity_type(nodes, adr_key, "ADR")
+                        if not adr.get("memory_key") or self.graph._direct_projects(nodes, edges, adr_key) != {project}:
+                            raise ArchitectureGraphError("Implementation ADRs must be linked directly to this project")
+                        related.append(adr_key)
                     captured = nodes.get(capture_key)
                     if (captured and captured["entity_type"] == "Observation"
                             and captured.get("metadata", {}).get("capture_project") == project):
