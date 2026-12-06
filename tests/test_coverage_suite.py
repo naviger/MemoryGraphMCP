@@ -13,7 +13,6 @@ from app.config.logging import configure_logging
 from app.config.settings import Settings
 from app.config.telemetry import configure_telemetry, instrument_fastapi
 from app.domain.models import GraphTraversalRequest, MemoryDocument, MemorySearchHit, MemorySearchRequest, RelatedEntity
-from app.main import create_application, main
 from app.mcp.prompts.templates import (
     build_arangodb_repository_prompt,
     build_fastapi_service_prompt,
@@ -112,7 +111,7 @@ def test_settings_aliases_and_validation() -> None:
     assert settings.keycloak_jwks_uri.endswith("certs")
     assert settings.effective_jwt_audience == "memorygraphmcp"
     assert settings.mcp_mount_path == "/mcp"
-    normalized = Settings(mcp_mount_path="mcp")
+    normalized = Settings(_env_file=None, auth_required=False, mcp_mount_path="mcp")
     assert normalized.mcp_mount_path == "/mcp"
     assert Settings(auth_required=False).auth_required is False
 
@@ -216,7 +215,7 @@ def test_logging_and_telemetry() -> None:
     configure_telemetry(settings2)
 
 
-def test_main_app_factory_and_health_routes(monkeypatch) -> None:
+def test_main_app_factory_and_health_routes(monkeypatch, application_module) -> None:
     class Repo:
         def ensure_storage_ready(self):
             return None
@@ -230,7 +229,7 @@ def test_main_app_factory_and_health_routes(monkeypatch) -> None:
     monkeypatch.setattr("app.main.instrument_fastapi", lambda app: None)
 
     settings = Settings(auth_required=False, http_host="127.0.0.1", http_port=8765)
-    app = create_application(settings)
+    app = application_module.create_application(settings)
     assert any(getattr(route, "path", None) == "/healthz" for route in app.router.routes)
     assert any(getattr(route, "path", None) == "/readyz" for route in app.router.routes)
 
@@ -242,7 +241,7 @@ def test_main_app_factory_and_health_routes(monkeypatch) -> None:
 
     monkeypatch.setattr("app.main.get_settings", lambda: settings)
     monkeypatch.setattr("app.main.uvicorn.run", lambda *args, **kwargs: None)
-    main()
+    application_module.main()
 
 
 def test_mcp_component_registration_and_server_build(monkeypatch) -> None:
