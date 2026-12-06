@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from app.domain.exceptions import AuthenticationError
-from app.domain.models import (
-    GraphTraversalRequest,
-    MemoryDocument,
-    MemorySearchHit,
-    MemorySearchRequest,
-    RelatedEntity,
-)
+from app.domain.models import MemoryDocument, MemorySearchHit, MemorySearchRequest, GraphTraversalRequest, RelatedEntity
 from app.mcp.tools.search import register_search_tools
 from app.services.search_service import MemorySearchService
 

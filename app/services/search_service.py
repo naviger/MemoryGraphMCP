@@ -8,16 +8,10 @@ from typing import Literal
 import anyio
 import structlog
 
-from app.domain.models import (
-    GraphTraversalRequest,
-    MemoryKind,
-    MemorySearchHit,
-    MemorySearchRequest,
-    RelatedEntity,
-)
-from app.repositories.protocol import MemoryRepository
+from app.domain.models import GraphTraversalRequest, MemorySearchHit, MemorySearchRequest, MemoryKind, RelatedEntity
 from app.services.embeddings import EmbeddingArtifact, EmbeddingService
 from app.services.observability import MemoryObservability
+from app.repositories.protocol import MemoryRepository
 
 logger = structlog.get_logger(__name__)
 

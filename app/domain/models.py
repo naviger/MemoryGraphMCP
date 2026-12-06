@@ -5,16 +5,7 @@ from datetime import date as CalendarDate
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    AliasChoices,
-    AwareDatetime,
-    BaseModel,
-    ConfigDict,
-    Field,
-    SerializeAsAny,
-    StringConstraints,
-    model_validator,
-)
+from pydantic import AliasChoices, AwareDatetime, BaseModel, ConfigDict, Field, SerializeAsAny, StringConstraints, model_validator
 
 from app.domain.keys import MemoryKey as MemoryKey
 from app.domain.knowledge_capture import CaptureReviewItem
