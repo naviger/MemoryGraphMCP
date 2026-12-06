@@ -91,8 +91,8 @@ function TypePicker({ selected, setSelected }) {
 }
 
 function TimelineKey({ counts, selected }) {
-  return <section className="timeline-key" aria-label="Timeline key">
-    <strong>Key</strong> <span className="muted">Events in selected dates</span>
+  return <details className="timeline-key" aria-label="Timeline key">
+    <summary><strong>Key</strong> <span className="muted">Events in selected dates</span></summary>
     <div className="timeline-key-groups">{Object.entries(GROUPS).map(([group, kinds]) => (
       <section key={group} aria-label={group} className={TYPE_COLORS[kinds[0]]}>
         <h3>{group}</h3>
@@ -105,17 +105,19 @@ function TimelineKey({ counts, selected }) {
         })}</ul>
       </section>
     ))}</div>
-  </section>;
+  </details>;
 }
 
 const CODE_ACTIONS = { created: 'Created', changed: 'Changed', deleted: 'Deleted' };
 const CODE_SOURCES = { github: 'GitHub', local: 'Local only', all: 'All' };
 const AXIS_HEIGHT = 36;
 
-function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, footer }) {
+function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, footer, testing, legend }) {
   const id = useId();
   const [heights, setHeights] = useState({});
   const dateRail = useRef(null);
+  const testingRail = useRef(null);
+  const dock = useRef(null);
   const verticalViewport = useRef(null);
   const [horizontalOffset, setHorizontalOffset] = useState(0);
   const [railWidth, setRailWidth] = useState(0);
@@ -146,12 +148,14 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, 
 
   useLayoutEffect(() => {
     dateRail.current.scrollLeft = scroller.current.scrollLeft;
+    testingRail.current.scrollLeft = scroller.current.scrollLeft;
     setHorizontalOffset(scroller.current.scrollLeft);
   }, [layout.width, railWidth, scroller]);
 
   function syncScroll(event) {
     const left = event.currentTarget.scrollLeft;
     dateRail.current.scrollLeft = left;
+    testingRail.current.scrollLeft = left;
     setHorizontalOffset(left);
     onScroll(event);
   }
@@ -159,11 +163,12 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, 
   useLayoutEffect(() => {
     const viewport = verticalViewport.current;
     function fitViewport() {
-      viewport.style.maxHeight = `${Math.max(94, window.innerHeight - viewport.getBoundingClientRect().top - 16)}px`;
+      viewport.style.maxHeight = `${Math.max(94, window.innerHeight - viewport.getBoundingClientRect().top - dock.current.offsetHeight - 16)}px`;
     }
     fitViewport();
     const observer = new ResizeObserver(fitViewport);
     observer.observe(viewport.closest('.project-timeline'));
+    observer.observe(dock.current);
     window.addEventListener('resize', fitViewport);
     return () => {
       observer.disconnect();
@@ -174,14 +179,6 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, 
   const maxOffset = Math.max(0, layout.width - railWidth);
   return <div className="timeline-columns">
     <div className="timeline-ruler-shell">
-      <div className="timeline-scrollbar-row">
-        <div />
-        <div className="timeline-scrollbar" style={{ width: railWidth }}>
-          <input type="range" aria-label="Scroll timeline horizontally" disabled={maxOffset === 0}
-            min="0" max={Math.ceil(maxOffset)} value={Math.min(Math.round(horizontalOffset), Math.ceil(maxOffset))}
-            onChange={(event) => { scroller.current.scrollLeft = Number(event.target.value); }} />
-        </div>
-      </div>
       <div className="timeline-ruler">
         <div className="timeline-row-header"><strong>Activity</strong></div>
         <div ref={dateRail} className="timeline-date-rail" style={{ width: railWidth }} aria-label="Timeline dates">
@@ -210,6 +207,22 @@ function TimelineColumns({ rows, axis, layout, connections, scroller, onScroll, 
         </div>
       </div>
       {footer && <div className="timeline-footer">{footer}</div>}
+    </div>
+    <div ref={dock} className="timeline-bottom">
+      <div className="timeline-scrollbar-row">
+        <div className="timeline-row-header"><strong>Testing by day</strong></div>
+        <div>
+          <div ref={testingRail} className="timeline-date-rail timeline-testing-rail" style={{ width: railWidth }}>
+            {testing}
+          </div>
+        <div className="timeline-scrollbar" style={{ width: railWidth }}>
+          <input type="range" aria-label="Scroll timeline horizontally" disabled={maxOffset === 0}
+            min="0" max={Math.ceil(maxOffset)} value={Math.min(Math.round(horizontalOffset), Math.ceil(maxOffset))}
+            onChange={(event) => { scroller.current.scrollLeft = Number(event.target.value); }} />
+        </div>
+        </div>
+      </div>
+      {legend}
     </div>
   </div>;
 }
@@ -710,11 +723,6 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
         content: <CodeFileTrack file={file} layout={layout} navigate={navigate} />,
       };
     }),
-    {
-      id: 'testing', label: <strong>Testing by day</strong>,
-      content: <DailyTesting days={testDays} layout={layout} projectKey={projectKey} navigate={navigate}
-        showCI={showCI} showChecks={showChecks} />,
-    },
   ];
   return <section className="detail project-timeline" aria-label="Project timeline">
     <div className="timeline-controls">
@@ -735,8 +743,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       onScroll={(event) => {
         scrollPosition.current = event.currentTarget.scrollLeft;
         maybeLoadOlder();
-      }} footer={<>
-    <TimelineKey counts={page.counts} selected={selected} />
+      }} testing={<DailyTesting days={testDays} layout={layout} projectKey={projectKey}
+        navigate={navigate} showCI={showCI} showChecks={showChecks} />}
+      legend={<TimelineKey counts={page.counts} selected={selected} />} footer={<>
     <ArchitectureInventory entities={entities} selected={selected} navigate={navigate} />
     {page.loading && <p className="muted" role="status">Loading activity…</p>}
     {!page.loading && !page.error && !invalidDates && !page.entries.length &&
