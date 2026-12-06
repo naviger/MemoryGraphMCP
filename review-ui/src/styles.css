@@ -852,3 +852,4 @@ html:has(.project-timeline), body:has(.project-timeline) { overflow-y: hidden; }
 .timeline-bottom .timeline-key { margin: 0; padding: .35rem .65rem; }
 .timeline-key summary { cursor: pointer; }
 .timeline-bottom .timeline-key-groups { max-height: 23dvh; overflow-y: auto; margin-top: .4rem; }
+.timeline-commit-graph .timeline-pr-result-edge { stroke-dasharray: 5 5; }

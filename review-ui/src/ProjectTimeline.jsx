@@ -671,7 +671,7 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
           {history?.error && <span role="status">{history.error}</span>}
           {history?.data && <span className="muted">
             {historyEvents.length ? `GitHub · ${history.data.branch}` : 'No GitHub changes in these dates.'}
-            {history.data.truncated && ' · Showing recent history'}
+            {history.data.truncated && ' · Partial history'}
           </span>}
         </>}
         {codeSource !== 'github' && <span className="muted">{code.length ? `${code.length} local files` : 'No local file changes in these dates.'}</span>}
@@ -681,8 +681,9 @@ export function ProjectTimeline({ projectKey, entities, token, navigate, onUnaut
       </div>,
     },
     ...(!codeCollapsed && graphCommits.length ? [{
-      id: 'git-graph', label: <strong>Commit graph</strong>,
-      content: <GitHubCommitGraph commits={graphCommits} layout={layout} branch={history.data.branch}
+      id: 'git-graph', label: <div><strong>Commit graph</strong><div className="muted">Solid · parent<br />Dashed · PR result</div></div>,
+      content: <GitHubCommitGraph commits={graphCommits} pullConnections={history.data.pull_connections}
+        layout={layout} branch={history.data.branch}
         activeChange={activeChange} selectChange={setActiveChange} />,
     }] : []),
     ...(!codeCollapsed && historyEvents.length ? [
