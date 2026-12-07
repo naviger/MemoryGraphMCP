@@ -44,9 +44,19 @@ class ProjectWorkspaceRepository:
     def entities(self, project):
         return self.graph.project_scope(project, strict_scope=True).entities
 
-    def audit_export(self, project, window):
-        events = self.graph.project_audit_events(project, window.start, window.end)
-        return build_audit_bundle(project, window, events), len(events)
+    def audit_export(self, project, window, actor):
+        request_id = uuid4().hex
+        try:
+            events = self.graph.project_audit_events(project, window.start, window.end)
+            bundle = build_audit_bundle(project, window, events)
+        except ArchitectureGraphError:
+            self.graph.record_audit_export(project, window, actor, request_id, "failed")
+            raise
+        self.graph.record_audit_export(project, window, actor, request_id, "generated", len(events))
+        return bundle, len(events)
+
+    def retention_report(self, project):
+        return self.graph.project_retention_report(project)
 
     def task(self, project, key):
         if not any(

@@ -66,15 +66,26 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             "draft_available": bool(executor.local.url),
         }
 
-    @router.get("/{project}/audit-export")
-    async def audit_export(project: MemoryKey, window: Annotated[AuditExportWindow, Query()],
-                           request: Request):
+    def require_audit_admin(project, request):
         claims = getattr(request.state, "auth_claims", {})
         actor = writer_subject(claims)
         if actor is None or access_role(claims) != "admin":
-            raise HTTPException(403, "An administrator must export project audit events")
+            raise HTTPException(403, "An administrator must access project audit and retention data")
         authorize(project, request)
-        archive, count = await invoke(workspace.audit_export, project, window)
+        return actor
+
+    @router.get("/{project}/retention-report")
+    async def retention_report(project: MemoryKey, request: Request, response: Response):
+        require_audit_admin(project, request)
+        report = await invoke(workspace.retention_report, project)
+        response.headers["Cache-Control"] = "no-store"
+        return report
+
+    @router.get("/{project}/audit-export")
+    async def audit_export(project: MemoryKey, window: Annotated[AuditExportWindow, Query()],
+                           request: Request):
+        actor = require_audit_admin(project, request)
+        archive, count = await invoke(workspace.audit_export, project, window, actor)
         structlog.get_logger().info(
             "project_audit_exported", project_key=project, actor=actor,
             start=window.start.isoformat(), end=window.end.isoformat(), records=count,
