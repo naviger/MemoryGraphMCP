@@ -14,6 +14,7 @@ AUDIT_EVENT_TYPES = (
     "task.completed",
     "test.run.finished",
     "project.guidance.published",
+    "project.audit.exported",
 )
 AUDIT_EXPORT_LIMIT = 10_000
 
@@ -46,7 +47,7 @@ def build_audit_bundle(project, window, events):
         },
         "event_types": AUDIT_EVENT_TYPES,
         "coverage_limits": [
-            "Only persisted tracker task events, CI outcomes, and project guidance publications",
+            "Tracker task events, CI outcomes, guidance publications, and prior export receipts",
             "No local workspace-only task changes, identity-provider events, or unattributed records",
             "No raw payloads, prompts, guidance text, credential data, or usage receipts",
         ],

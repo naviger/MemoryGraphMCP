@@ -224,4 +224,66 @@ def test_project_audit_export_is_scoped_and_redacted(application_module, live_pr
         overflow = client.get(route, params=window, headers=admin)
         assert overflow.status_code == 409
         assert "shorter window" in overflow.json()["detail"]
-    assert journal.count() == before
+    assert journal.count() == before + 3
+    receipts = list(journal.find({"event_type": "project.audit.exported"}))
+    assert sorted((r["project_key"], r["outcome"], r["records"]) for r in receipts) == [
+        ("alpha", "failed", None), ("alpha", "generated", 3), ("beta", "generated", 1),
+    ]
+    assert all(r["actor_id"] == "admin" for r in receipts)
+    assert all((r["start"], r["end"]) == ("2026-01-01", "2026-01-02") for r in receipts)
+    today = datetime.now(timezone.utc).date()
+    events = graph.project_audit_events("alpha", today, today + timedelta(days=1))
+    assert {e["outcome"] for e in events if e["type"] == "project.audit.exported"} == {
+        "failed", "generated",
+    }
+
+
+
+def test_retention_report_counts_protection_without_writes(application_module, live_projects):
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    db = graph._database()
+    journal = db.collection(graph._events)
+    nodes = db.collection(graph._entities)
+    edges = db.collection(graph._edges)
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=181)).isoformat()
+    for key, stamp, project, held in (
+        ("obs-aged", old, "alpha", False),
+        ("obs-held", old, "alpha", True),
+        ("obs-linked", old, "alpha", False),
+        ("obs-unknown", None, "alpha", False),
+        ("obs-recent", now.isoformat(), "alpha", False),
+        ("obs-beta", old, "beta", False),
+        ("obs-boundary", (now - timedelta(days=180) + timedelta(seconds=30)).isoformat(),
+         "alpha", False),
+    ):
+        nodes.insert({"_key": key, "entity_type": "Observation", "timestamp": stamp,
+                      "metadata": {"retention_hold": held}})
+        edges.insert({"_from": f"{graph._entities}/{project}",
+                      "_to": f"{graph._entities}/{key}"})
+    edges.insert({"_from": f"{graph._entities}/{tasks['alpha'].key}",
+                  "_to": f"{graph._entities}/obs-linked"})
+    for key, project, stamp in (
+        ("usage-aged", "alpha", old),
+        ("usage-recent", "alpha", (now - timedelta(days=89)).isoformat()),
+        ("usage-unscoped", None, old),
+        ("checkpoint", "alpha", old),
+    ):
+        journal.insert({"_key": key, "project_key": project, "timestamp": stamp,
+                        "event_type": "capture.checkpoint" if key == "checkpoint" else "retrieval.usage"})
+    before = (journal.count(), nodes.count(), edges.count())
+    route = "/api/review/projects/alpha/retention-report"
+    with TestClient(application_module.create_application(settings)) as client:
+        assert client.get(route, headers=headers_for(settings, "writer", "write")).status_code == 403
+        response = client.get(route, headers=headers_for(settings, "admin", "write"))
+        assert response.status_code == 200, response.text
+        report = response.json()
+        assert report["mode"] == "report_only"
+        assert report["observations"] == {
+            "aged": 1, "protected": 2, "unknown_age": 1, "within_window": 2,
+        }
+        assert report["retrieval_usage"] == {
+            "aged": 1, "protected": 0, "unknown_age": 0, "within_window": 1,
+        }
+    assert (journal.count(), nodes.count(), edges.count()) == before

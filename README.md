@@ -602,9 +602,18 @@ recorded time; guidance uses its publication time.
 
 The export covers tracker task events, CI outcomes and project guidance
 publications. It excludes local workspace-only task changes, identity-provider
-activity, unattributed events, raw payloads and guidance text. Successful bundle
-generation is logged. The endpoint does not write a bundle to server storage or
-modify the database.
+activity, unattributed events, raw payloads and guidance text. The endpoint
+persists an audit receipt for each generated bundle or rejected export window
+that exceeded the record limit. Subsequent exports can include those receipts.
+The receipt describes bundle generation rather than client download completion.
+The endpoint does not retain the ZIP on the server.
+
+Administrators can preview the proposed age rules using
+`GET /api/review/projects/{project}/retention-report`. The API returns aggregate
+counts for project-linked observations (180 days) and attributed retrieval
+receipts (90 days). Separately linked or held observations are protected, and
+records with an unknown date are counted separately. This report describes two
+record classes and performs no cleanup.
 
 ### Automated knowledge capture
 

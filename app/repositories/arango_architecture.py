@@ -852,7 +852,16 @@ class ArangoArchitectureRepository:
                 FILTER at >= DATE_TIMESTAMP(@start) AND at < DATE_TIMESTAMP(@end)
                 SORT at ASC, event._key ASC
                 LIMIT @limit
-                LET detail = guidance
+                LET export = event.event_type == "project.audit.exported"
+                LET detail = export
+                    ? {
+                        actor_id: event.actor_id,
+                        outcome: event.outcome,
+                        start: event.start,
+                        end: event.end,
+                        records: event.records
+                    }
+                    : guidance
                     ? {actor_id: event.approved_by, guidance_version: event.version}
                     : ci
                         ? {
@@ -880,6 +889,72 @@ class ArangoArchitectureRepository:
         if len(rows) > AUDIT_EXPORT_LIMIT:
             raise ArchitectureGraphError("Audit window contains too many events. Use a shorter window.")
         return rows
+
+    def record_audit_export(self, project, window, actor, request_id, outcome, records=None):
+        with self._transaction(with_events=True) as tx:
+            self._require_entity_type(tx.collection(self._entities), project, "Project")
+            tx.collection(self._events).insert({
+                "_key": f"audit-export-{request_id}",
+                "event_type": "project.audit.exported",
+                "project_key": project,
+                "actor_id": actor,
+                **window.model_dump(mode="json"),
+                "outcome": outcome,
+                "records": records,
+                "recorded_at": datetime.now(UTC).isoformat(),
+            })
+
+    def project_retention_report(self, project):
+        database = self._database()
+        self._require_entity_type(database.collection(self._entities), project, "Project")
+        return next(database.aql.execute(
+            """
+            LET now = DATE_NOW()
+            LET observationCutoff = DATE_TIMESTAMP(DATE_SUBTRACT(now, 180, "days"))
+            LET usageCutoff = DATE_TIMESTAMP(DATE_SUBTRACT(now, 90, "days"))
+            LET observations = (
+                FOR edge IN @@edges
+                    FILTER edge._from == @project_id OR edge._to == @project_id
+                    LET id = edge._from == @project_id ? edge._to : edge._from
+                    COLLECT entityId = id
+                    LET node = DOCUMENT(@@entities, PARSE_IDENTIFIER(entityId).key)
+                    FILTER node != null AND node._id == entityId AND node.entity_type == "Observation"
+                    LET at = IS_STRING(node.timestamp) ? DATE_TIMESTAMP(node.timestamp) : null
+                    LET linked = FIRST(
+                        FOR reference IN @@edges
+                            FILTER reference._from == entityId OR reference._to == entityId
+                            FILTER reference._from != @project_id AND reference._to != @project_id
+                            LIMIT 1
+                            RETURN true
+                    )
+                    RETURN linked OR node.metadata.retention_hold
+                        ? "protected" : at == null ? "unknown_age"
+                        : at < observationCutoff ? "aged" : "within_window"
+            )
+            LET usage = (
+                FOR event IN @@events
+                    FILTER event.project_key == @project AND event.event_type == "retrieval.usage"
+                    LET at = IS_STRING(event.timestamp) ? DATE_TIMESTAMP(event.timestamp) : null
+                    RETURN event.retention_hold ? "protected" : at == null ? "unknown_age"
+                        : at < usageCutoff ? "aged" : "within_window"
+            )
+            LET buckets = ["protected", "unknown_age", "aged", "within_window"]
+            RETURN {
+                as_of: DATE_ISO8601(now),
+                mode: "report_only",
+                observations: MERGE(FOR bucket IN buckets RETURN {
+                    [bucket]: LENGTH(FOR state IN observations FILTER state == bucket RETURN 1)
+                }),
+                retrieval_usage: MERGE(FOR bucket IN buckets RETURN {
+                    [bucket]: LENGTH(FOR state IN usage FILTER state == bucket RETURN 1)
+                })
+            }
+            """,
+            bind_vars={
+                "@entities": self._entities, "@edges": self._edges, "@events": self._events,
+                "project": project, "project_id": f"{self._entities}/{project}",
+            },
+        ))
 
     def known_test_run_ids(self, repository_key: str, run_ids: list[str]) -> set[str]:
         if not run_ids:
