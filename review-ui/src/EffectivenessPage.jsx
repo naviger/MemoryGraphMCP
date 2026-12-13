@@ -74,6 +74,7 @@ const DELIVERY = [
   ['Tasks completed', 'tasks_completed'], ['Tasks abandoned', 'tasks_abandoned'],
   ['Currently completed tasks', 'current_completed_tasks'], ['Currently abandoned tasks', 'current_abandoned_tasks'],
   ['Agent-generated changes', 'agent_changes'], ['Human-generated changes', 'human_changes'],
+  ['Unattributed changes', 'unattributed_changes'],
   ['Agent first-pass success', 'first_pass_percent', '%', 'first_pass_samples'],
   ['Agent retry count', 'retries', '', 'retry_samples'],
   ['Agent retry rate', 'retry_percent', '%', 'retry_samples'],
@@ -222,7 +223,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
     report.delivery.first_pass_samples
       ? `${count(report.delivery.first_pass_percent, '%')} of measured agent changes succeeded on their first recorded attempt.`
       : report.delivery.agent_changes
-        ? 'Agent changes were reported. None has a first-attempt outcome or matching exact-commit CI evidence in this scope.'
+        ? 'Agent changes were recorded, but none has the outcome evidence required to measure first-pass success in this scope.'
         : 'No changes were explicitly attributed to an agent in this scope, so first-pass success cannot be measured.',
     trace.denominator
       ? trace.numerator === trace.denominator
@@ -269,7 +270,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
         ['Tasks completed in period', count(report.delivery.tasks_completed),
           `${count(report.delivery.current_completed_tasks)} currently completed across all dates`, 'neutral'],
         ['Agent first-pass success', report.delivery.first_pass_samples ? count(report.delivery.first_pass_percent, '%') : 'No data',
-          `${count(report.delivery.first_pass_samples)} of ${count(report.delivery.agent_changes)} attributed changes measured`, 'neutral'],
+          `${count(report.delivery.first_pass_samples)} of ${count(report.delivery.first_pass_eligible_changes)} agent outcome records measured`, 'neutral'],
         ['Traceability', trace.denominator ? count(trace.percent, '%') : 'No data',
           trace.denominator ? `${trace.numerator} of ${trace.denominator} expected links present` : 'No eligible records',
           trace.denominator ? trace.numerator < trace.denominator ? 'gap' : 'covered' : 'neutral'],
@@ -282,8 +283,9 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
             <option value="tasks_completed">Completed tasks</option>
             <option value="agent_changes">Agent changes</option>
             <option value="human_changes">Human changes</option>
+            <option value="unattributed_changes">Unattributed changes</option>
           </select></label>
-          <MetricChart compact title="Weekly delivery" description="Latest weeks with recorded delivery events. Weeks start Monday, UTC."
+          <MetricChart compact title="Weekly delivery" description="Weeks start Monday, UTC. Changes include reported outcomes and task-linked commits. When a commit has no reported date, it counts in the week the task completed."
             rows={(report.delivery_trend ?? []).map((week) => ({ label: shortDay(week.week_start), value: week[trendMetric] }))} />
         </section>
       </div>

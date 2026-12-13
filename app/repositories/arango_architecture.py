@@ -1912,6 +1912,12 @@ class ArangoArchitectureRepository:
                     FILTER node != null AND node.index_state != "stale"
                     RETURN {key, name: node.name, type: node.entity_type, kind: node.role, memory_key: node.memory_key,
                             status: node.status, started_at: node.started_at, ended_at: node.ended_at,
+                            completion_commits: (
+                                FOR commit IN (node.entity_type == "Task"
+                                    ? NOT_NULL(node.metadata.task_completion.commits, []) : [])
+                                    FILTER @repository_key == null OR commit.repository_key == @repository_key
+                                    RETURN KEEP(commit, ["repository_key", "sha", "change_actor"])
+                            ),
                             enforcement: node.enforcement_status,
                             documented: (IS_STRING(node.rule) AND LENGTH(node.rule) > 0
                                 AND IS_STRING(node.authority) AND LENGTH(node.authority) > 0)
@@ -2486,7 +2492,8 @@ class ArangoArchitectureRepository:
                 FILTER @repository == null OR repo == @repository
                 LET at = NOT_NULL(outcome.occurred_at, row.occurred_at, row.timestamp, row.payload.finished_at, row.recorded_at)
                 LET day = at == null ? null : LEFT(DATE_ISO8601(at), 10)
-                FILTER (@start == null OR day >= @start) AND (@end == null OR day <= @end)
+                FILTER row.event_type == "development.outcome"
+                    OR ((@start == null OR day >= @start) AND (@end == null OR day <= @end))
                 FILTER row.event_type IN ["development.outcome", "task.completed", "task.upserted", "retrieval.usage", "test.run.finished"]
                 RETURN KEEP(row, ["event_type", "outcome", "payload", "task_key", "context_tokens", "savings_tokens",
                     "occurred_at", "recorded_at"])

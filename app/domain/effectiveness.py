@@ -114,6 +114,7 @@ class DeliveryWeek(BaseModel):
     week_start: date
     agent_changes: int = 0
     human_changes: int = 0
+    unattributed_changes: int = 0
     tasks_completed: int = 0
 
 

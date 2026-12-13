@@ -1,4 +1,5 @@
 """Project and repository evidence rollups with explicit denominators."""
+import re
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from statistics import mean
@@ -150,7 +151,46 @@ def _agent_check_outcomes(reports: list[DevelopmentOutcome], events: list[dict])
     return first_pass, retries
 
 
-def delivery_trend(reports: list[DevelopmentOutcome], outcomes: dict) -> list[DeliveryWeek]:
+def recorded_changes(nodes, reports, query):
+    """Merge explicit outcomes with known implementation commits in the selected scope."""
+    observed = {}
+    attributions = {}
+    report_times = {}
+
+    for node in nodes:
+        if not node.get("ended_at"):
+            continue
+        timestamp = datetime.fromisoformat(node["ended_at"])
+        if timestamp.tzinfo is None:
+            continue
+        for commit in node.get("completion_commits", []):
+            key = (commit["repository_key"], commit["sha"].lower())
+            observed[key] = min(timestamp, observed.get(key, timestamp))
+            if commit.get("change_actor"):
+                attributions.setdefault(key, set()).add(commit["change_actor"])
+
+    for report in reports:
+        change_id = report.change_id
+        if re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", change_id):
+            change_id = change_id.lower()
+        key = (report.repository_key, change_id)
+        report_times[key] = min(report.occurred_at, report_times.get(key, report.occurred_at))
+        attributions.setdefault(key, set()).add(report.actor)
+
+    changes = []
+    for key, timestamp in (observed | report_times).items():
+        if in_period(timestamp, query):
+            actors = attributions.get(key, set())
+            changes.append((timestamp, next(iter(actors)) if len(actors) == 1 else "unattributed"))
+    return changes
+
+
+def in_period(timestamp, query):
+    day = timestamp.astimezone(UTC).date()
+    return (query.start is None or day >= query.start) and (query.end is None or day <= query.end)
+
+
+def delivery_trend(changes, outcomes: dict) -> list[DeliveryWeek]:
     buckets = {}
 
     def bucket(timestamp: datetime) -> DeliveryWeek:
@@ -158,12 +198,14 @@ def delivery_trend(reports: list[DevelopmentOutcome], outcomes: dict) -> list[De
         monday = day - timedelta(days=day.weekday())
         return buckets.setdefault(monday, DeliveryWeek(week_start=monday))
 
-    for report in reports:
-        week = bucket(report.occurred_at)
-        if report.actor == "agent":
+    for timestamp, actor in changes:
+        week = bucket(timestamp)
+        if actor == "agent":
             week.agent_changes += 1
-        else:
+        elif actor == "human":
             week.human_changes += 1
+        else:
+            week.unattributed_changes += 1
     for timestamp, status in outcomes.values():
         if status == "completed":
             bucket(timestamp).tasks_completed += 1
@@ -176,10 +218,7 @@ def task_finishes(nodes, reports, events, query):
     durations = {}
 
     def finish(key, timestamp, status, started=None):
-        if not timestamp or timestamp.tzinfo is None:
-            return
-        day = timestamp.astimezone(UTC).date()
-        if (query.start and day < query.start) or (query.end and day > query.end):
+        if not timestamp or timestamp.tzinfo is None or not in_period(timestamp, query):
             return
         if key in results and results[key][0] > timestamp:
             return
@@ -299,10 +338,13 @@ class EffectivenessService:
             project.key, query.repository_key, query.start.isoformat() if query.start else None,
             query.end.isoformat() if query.end else None,
         )
-        evaluations = [DevelopmentOutcome.model_validate(row["outcome"]) for row in events
-                       if row["event_type"] == "development.outcome"]
-        reports = [report for report in evaluations if not report.memory_evaluation]
-        change_counts = Counter(report.actor for report in reports)
+        historical = [DevelopmentOutcome.model_validate(row["outcome"]) for row in events
+                      if row["event_type"] == "development.outcome"]
+        evaluations = [report for report in historical if in_period(report.occurred_at, query)]
+        all_reports = [report for report in historical if not report.memory_evaluation]
+        reports = [report for report in all_reports if in_period(report.occurred_at, query)]
+        changes = recorded_changes(nodes, all_reports, query)
+        change_counts = Counter(actor for _, actor in changes)
         checked, retry_data = _agent_check_outcomes(reports, events)
         task_results, task_duration = task_finishes(nodes, reports, events, query)
         finished = Counter(status for _, status in task_results.values())
@@ -340,6 +382,8 @@ class EffectivenessService:
                 "current_completed_tasks": sum(node["type"] == "Task" and node["status"] == "done" for node in nodes),
                 "current_abandoned_tasks": sum(node["type"] == "Task" and node["status"] == "cancelled" for node in nodes),
                 "agent_changes": change_counts["agent"], "human_changes": change_counts["human"],
+                "unattributed_changes": change_counts["unattributed"],
+                "first_pass_eligible_changes": sum(report.actor == "agent" for report in reports),
                 "first_pass_percent": rate(sum(checked), len(checked)).percent,
                 "first_pass_samples": len(checked),
                 "retries": sum(retry_data) if retry_data else None,
@@ -371,10 +415,10 @@ class EffectivenessService:
             traceability_items=traceability,
             economics=economics(events, reports, query.input_price_per_million),
             memory_quality=memory_quality(evaluations),
-            delivery_trend=delivery_trend(reports, task_results),
+            delivery_trend=delivery_trend(changes, task_results),
             methodology={
                 "inventory": "Current graph snapshot. Repository scope includes indexed entities and directly linked evidence. Historical selectors apply to dated activity.",
-                "delivery": "Unique changes explicitly reported as agent or human. Agent first-pass and retry rates use reported outcomes or the earliest imported CI run with a first attempt for the exact commit and repository. CI retries count imported non-cancelled reruns. Task finishes count dated task states, applied tracker events, and reported outcomes once per task in the UTC period. Duration requires an explicit start.",
+                "delivery": "Reported changes and dated task implementation commits are counted once per repository and change ID. Reported timestamps take precedence over task completion dates. Missing or conflicting authorship is unattributed. Agent first-pass and retry rates use explicit agent outcome records and, where available, exact-commit CI. CI retries count imported non-cancelled reruns. Task finishes count dated task states, applied tracker events, and reported outcomes once per task in the UTC period. Duration requires an explicit start.",
                 "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test. ADR evidence counts unique ADR-to-code or ADR-to-test pairs; summary rates use all scoped ADRs.",
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
                 "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",
