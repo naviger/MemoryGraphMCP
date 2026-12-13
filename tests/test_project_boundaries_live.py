@@ -868,3 +868,33 @@ def test_keycloak_grant_and_revoke_audit_drill(application_module, live_projects
                        and event["actor_id"] and event["realm_id"] == realm_id for event in a_events)
             assert export(beta) == []
             print("Keycloak audit drill: alpha grant/revoke exported, beta 0; replay inserted 0 and matched 2 duplicates.")
+
+
+def test_effectiveness_counts_workspace_completion_in_linked_repository(application_module, live_projects):
+    from app.domain.architecture import ArchitectureIndex, ArchitectureLink, Repository, Service
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    repo = Repository(key="source", name="Source repository", role="source")
+    graph.replace_index(ArchitectureIndex(
+        repository=repo.name, repository_key=repo.key, namespace=repo.name,
+        entities=[repo, Service(key="svc", name="Indexed service", repository_key=repo.key)], links=[],
+    ))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key=repo.key, relationship_type="defines", source="fixture"))
+    day = datetime.now(timezone.utc).date().isoformat()
+    workspace.task_update("alpha", tasks["alpha"].key, TaskUpdate(
+        status="done", outcome="Completed through the workspace",
+        commits=[{"repository_key": repo.key, "sha": "a"*40}],
+    ), "fixture")
+    with TestClient(application_module.create_application(settings)) as client:
+        for scope in ({}, {"repository_key": repo.key}):
+            response = client.get("/api/review/effectiveness", headers=headers_for(settings, "admin", "write"),
+                                  params={"project_key": "alpha", "start": day, "end": day, **scope})
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["delivery"]["tasks_completed"] == 1
+            assert data["delivery"]["current_completed_tasks"] == 1
+            assert data["delivery"]["first_pass_samples"] == 0
+            assert data["traceability_items"] == [
+                {"key": "svc", "name": "Indexed service", "kind": "Service", "covered": False},
+            ]

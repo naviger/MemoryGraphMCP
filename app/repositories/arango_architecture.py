@@ -1873,7 +1873,8 @@ class ArangoArchitectureRepository:
         return False
 
     def effectiveness_graph(
-        self, project: str, allowed: list[str], repositories: list[str], repository: str | None, *, strict_scope: bool = False,
+        self, project: str, allowed: list[str], repositories: list[str], repository: str | None, *,
+        repository_key: str | None = None, strict_scope: bool = False,
     ) -> dict:
         rows = self._database().aql.execute(
             """
@@ -1886,8 +1887,10 @@ class ArangoArchitectureRepository:
             LET seeds = @repository == null ? @allowed : (
                 FOR node IN @@entities
                     FILTER node._key IN @allowed
-                    FILTER node.repository == @repository OR
-                        (node.entity_type == "Repository" AND node.role == "source" AND node.name == @repository)
+                    FILTER node._key == @repository_key OR (@repository_key != null AND node.repository_key == @repository_key)
+                        OR (node.repository_key == null AND node.repository == @repository)
+                        OR (node.entity_type == "Task" AND @repository_key IN
+                            NOT_NULL(node.metadata.task_completion.commits[*].repository_key, []))
                     RETURN node._key
             )
             LET nearby = (
@@ -1907,8 +1910,9 @@ class ArangoArchitectureRepository:
                 FOR key IN keys
                     LET node = DOCUMENT(@entities_name, key)
                     FILTER node != null AND node.index_state != "stale"
-                    RETURN {key, type: node.entity_type, kind: node.role, memory_key: node.memory_key,
-                            status: node.status, enforcement: node.enforcement_status,
+                    RETURN {key, name: node.name, type: node.entity_type, kind: node.role, memory_key: node.memory_key,
+                            status: node.status, started_at: node.started_at, ended_at: node.ended_at,
+                            enforcement: node.enforcement_status,
                             documented: (IS_STRING(node.rule) AND LENGTH(node.rule) > 0
                                 AND IS_STRING(node.authority) AND LENGTH(node.authority) > 0)
                                 OR (node.entity_type == "Goal" AND LENGTH(node.success_criteria) > 0),
@@ -1925,7 +1929,7 @@ class ArangoArchitectureRepository:
             """,
             bind_vars={
                 "@entities": self._entities, "@edges": self._edges, "entities_name": self._entities,
-                "strict": strict_scope, "project": project, "allowed": allowed, "repositories": repositories, "repository": repository,
+                "strict": strict_scope, "project": project, "allowed": allowed, "repositories": repositories, "repository": repository, "repository_key": repository_key,
             },
         )
         return next(iter(rows))
@@ -2480,7 +2484,8 @@ class ArangoArchitectureRepository:
                 LET outcome = IS_OBJECT(row.outcome) ? row.outcome : {}
                 LET repo = NOT_NULL(outcome.repository_key, row.repository_key, row.payload.repository_key)
                 FILTER @repository == null OR repo == @repository
-                LET day = LEFT(NOT_NULL(outcome.occurred_at, row.occurred_at, row.timestamp, row.payload.finished_at, row.recorded_at), 10)
+                LET at = NOT_NULL(outcome.occurred_at, row.occurred_at, row.timestamp, row.payload.finished_at, row.recorded_at)
+                LET day = at == null ? null : LEFT(DATE_ISO8601(at), 10)
                 FILTER (@start == null OR day >= @start) AND (@end == null OR day <= @end)
                 FILTER row.event_type IN ["development.outcome", "task.completed", "task.upserted", "retrieval.usage", "test.run.finished"]
                 RETURN KEEP(row, ["event_type", "outcome", "payload", "task_key", "context_tokens", "savings_tokens",

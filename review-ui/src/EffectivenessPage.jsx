@@ -101,10 +101,41 @@ const ECONOMICS = [
   ]),
 ];
 
+function percentagePointChange(baseline, assisted) {
+  if (baseline.percent == null || assisted.percent == null) return 'No comparison';
+  const difference = Math.round((assisted.percent - baseline.percent) * 10) / 10;
+  if (!difference) return 'No difference';
+  return `${difference > 0 ? '+' : '−'}${amount(Math.abs(difference))} percentage points`;
+}
+
+function tokenSavingsText(report) {
+  const { token_savings: tokens, context_reduction_percent: reduction } = report.economics;
+  if (tokens.value == null) return 'No comparable token measurements for this scope.';
+  if (tokens.value === 0) return `Comparable requests used the same estimated context across ${count(tokens.samples)} measurements.`;
+  const more = tokens.value < 0;
+  const relative = reduction.value == null ? ''
+    : ` (${amount(Math.abs(reduction.value), '%')} ${more ? 'more' : 'fewer'} than the full-document baseline)`;
+  return `Comparable requests ${more ? 'used' : 'saved'} about ${count(Math.abs(tokens.value))} ${more ? 'extra ' : ''}tokens${relative} across ${count(tokens.samples)} measurements.`;
+}
+
+function TraceabilityDetails({ report }) {
+  const items = report.traceability_items ?? [];
+  if (!items.length) return null;
+  const gaps = items.filter((item) => !item.covered);
+  const displayed = gaps.length ? gaps : items;
+  return <details className="traceability-details">
+    <summary>{gaps.length ? 'See records with missing traceability links' : 'See traceability records'}</summary>
+    <ul className="metric-insights">{displayed.map((item) => (
+      <li key={item.key}>
+        <a href={`/entities/${encodeURIComponent(item.key)}?project=${encodeURIComponent(report.project_key)}`}>{item.name}</a>
+        {' · '}{item.kind} · {item.covered ? 'Link recorded' : item.kind === 'Service' ? 'Missing implementation ADR link' : 'Missing validating test suite link'}
+      </li>
+    ))}</ul>
+  </details>;
+}
+
 function MemoryQuality({ report }) {
   const quality = report.memory_quality;
-  const tokens = report.economics.token_savings;
-  const reduction = report.economics.context_reduction_percent;
   const rows = [
     ['Applicable decision found', 'decision_accuracy'],
     ['Correct revision cited', 'revision_accuracy'],
@@ -113,12 +144,14 @@ function MemoryQuality({ report }) {
   return <section className="detail table-scroll effectiveness-metrics">
     <h2>Does memory improve the work?</h2>
     {quality?.matched_pairs > 0 ? <>
+      <p>Matched trials compare the same task using repository files alone or with project memory. Higher percentages are better. Fewer corrections are better.</p>
       <table className="confidence-history">
-        <thead><tr><th scope="col">Outcome</th><th scope="col">Repository only</th><th scope="col">Memory-assisted</th></tr></thead>
+        <thead><tr><th scope="col">Outcome</th><th scope="col">Repository only</th><th scope="col">Memory-assisted</th><th scope="col">Change with memory</th></tr></thead>
         <tbody>{rows.map(([label, key]) => <tr key={key}>
           <th scope="row">{label}</th>
           <td><HealthScore score={quality.repository[key]} /></td>
           <td><HealthScore score={quality.memorygraph[key]} /></td>
+          <td>{percentagePointChange(quality.repository[key], quality.memorygraph[key])}</td>
         </tr>)}
         <tr><th scope="row">Average corrections per completed task</th>
           <td>{amount(quality.repository.average_corrections)}</td>
@@ -134,9 +167,7 @@ function MemoryQuality({ report }) {
     </> : <p>No matched task comparisons recorded.</p>}
     {quality?.unmatched_trials > 0 && <p>{quality.unmatched_trials} trial records excluded because their pair was missing, duplicated, or did not match the controls.</p>}
     <h3>Retrieval efficiency</h3>
-    {tokens.value == null ? <p>No comparable token measurements.</p> :
-      <p>{amount(Math.abs(tokens.value))} {tokens.value < 0 ? 'extra tokens used' : 'tokens saved'} across {tokens.samples} comparable retrievals
-        {reduction.value != null && ` · ${amount(reduction.value, '%')} net context reduction`}.</p>}
+    <p>{tokenSavingsText(report)}</p>
   </section>;
 }
 
@@ -186,16 +217,19 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
   const showKnowledge = !section || section === 'knowledge';
   const heading = section === 'costs' ? 'Costs' : section === 'knowledge' ? 'Knowledge health' : 'Engineering effectiveness';
   const report = reports?.[0];
+  const trace = report?.health.traceability_score;
   const insights = report && [
     report.delivery.first_pass_samples
-      ? `About ${count(report.delivery.first_pass_percent, '%')} of agent changes with check evidence passed on the first attempt (${count(report.delivery.first_pass_samples)} changes measured).`
-      : 'First-pass success needs reported outcomes or imported CI linked to agent changes.',
-    report.health.traceability_score.denominator
-      ? `${report.health.traceability_score.numerator} of ${report.health.traceability_score.denominator} services and active constraints have the expected ADR or test link.`
-      : 'Traceability will appear when this scope has services or active constraints.',
-    report.economics.token_savings.value == null
-      ? 'There are no comparable token measurements for this period.'
-      : `Comparable requests ${report.economics.token_savings.value < 0 ? 'used' : 'saved'} about ${count(Math.abs(report.economics.token_savings.value))} ${report.economics.token_savings.value < 0 ? 'extra ' : ''}tokens across ${count(report.economics.token_savings.samples)} measurements.`,
+      ? `${count(report.delivery.first_pass_percent, '%')} of measured agent changes succeeded on their first recorded attempt.`
+      : report.delivery.agent_changes
+        ? 'Agent changes were reported. None has a first-attempt outcome or matching exact-commit CI evidence in this scope.'
+        : 'No changes were explicitly attributed to an agent in this scope, so first-pass success cannot be measured.',
+    trace.denominator
+      ? trace.numerator === trace.denominator
+        ? 'Every measured service and active constraint has its expected link.'
+        : `${count(trace.denominator - trace.numerator)} of ${count(trace.denominator)} measured records are missing traceability links. Services need an ADR implementation link. Active constraints need a validating test suite.`
+      : 'This scope has no eligible service records or active constraints to measure.',
+    tokenSavingsText(report),
   ];
   const scopeLabel = (scope, index) => reports[0].project_key === reports[1]?.project_key
     ? (scope.repository_name || (index ? 'Comparison period' : 'Primary period')) : scope.project_name;
@@ -227,11 +261,20 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
     {error ? <p role="alert" className="status error">{error}</p> : !reports ? (
       <p role="status">{submitted.primary.project_key ? 'Loading engineering evidence…' : 'Choose a project to view its metrics.'}</p>
     ) : <>
-      {showDelivery && <><MetricSummary metrics={[
-        ['Completed tasks', count(report.delivery.tasks_completed)],
-        ['Agent first-pass success', count(report.delivery.first_pass_percent, '%')],
-        ['Traceability', count(report.health.traceability_score.percent, '%')],
+      {showDelivery && <>
+      <p className="muted effectiveness-summary-scope">{report.project_name} · {report.repository_name ?? 'All repositories'}
+        {' · '}{report.start ?? 'All history'}{report.end ? ` through ${report.end}` : report.start ? ' onward' : ''}
+        {(report.start || report.end) && ' (UTC)'}</p>
+      <MetricSummary metrics={[
+        ['Tasks completed in period', count(report.delivery.tasks_completed),
+          `${count(report.delivery.current_completed_tasks)} currently completed across all dates`, 'neutral'],
+        ['Agent first-pass success', report.delivery.first_pass_samples ? count(report.delivery.first_pass_percent, '%') : 'No data',
+          `${count(report.delivery.first_pass_samples)} of ${count(report.delivery.agent_changes)} attributed changes measured`, 'neutral'],
+        ['Traceability', trace.denominator ? count(trace.percent, '%') : 'No data',
+          trace.denominator ? `${trace.numerator} of ${trace.denominator} expected links present` : 'No eligible records',
+          trace.denominator ? trace.numerator < trace.denominator ? 'gap' : 'covered' : 'neutral'],
       ]} insights={insights} />
+      <TraceabilityDetails report={report} />
       <MemoryQuality report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">

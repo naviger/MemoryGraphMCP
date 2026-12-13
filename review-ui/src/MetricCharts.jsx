@@ -9,7 +9,9 @@ export const shortDay = (day) => dates.format(new Date(`${day}T00:00:00Z`));
 export function MetricSummary({ metrics, insights }) {
   return <section className="detail metric-section" aria-label="Summary and insights">
     <dl className="metric-summary">
-      {metrics.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      {metrics.map(([label, value, detail, tone]) => <div key={label} data-tone={tone}>
+        <dt>{label}</dt><dd>{value}</dd>{detail && <dd className="metric-summary-detail">{detail}</dd>}
+      </div>)}
     </dl>
     <h3>What stands out</h3>
     <ul className="metric-insights">{insights.map((insight) => <li key={insight}>{insight}</li>)}</ul>
