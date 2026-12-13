@@ -34,6 +34,7 @@ from app.domain.context_usage import (
     UsageScope,
     UsageSummary,
 )
+from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.exceptions import ADRError, ArchitectureGraphError, RevalidationError
 from app.domain.models import (
     ADRConflictResolution,
@@ -330,6 +331,14 @@ def build_review_router(
         await measure(request, response, actual, query.query, matches,
                       project=query.project_key, baseline=document_baseline(hit.document for hit in hits),
                       entities=len(matches), path=f"{query.mode} → {actual.lower()} excerpts")
+        return result
+
+    @router.get("/projects/{key}/delivery-evidence")
+    async def get_project_delivery_evidence(key: MemoryKey, response: Response) -> ProjectDeliveryEvidence:
+        result = await details.get_project_delivery_evidence(key)
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/projects/{key}/timeline")

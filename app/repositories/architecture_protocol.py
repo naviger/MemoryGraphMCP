@@ -19,6 +19,7 @@ from app.domain.architecture import (
     Repository,
 )
 from app.domain.architecture_events import GraphEvent, GraphEventReceipt, TrackerActivity
+from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.knowledge_capture import CaptureReviewItem
 from app.domain.project_changes import BranchCleanup
 from app.domain.project_guidance import (
@@ -33,6 +34,8 @@ class ArchitectureRepository(Protocol):
     def ensure_storage_ready(self) -> None: ...
 
     def project_scope(self, key: str, *, include_details: bool = True) -> ProjectScope: ...
+
+    def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None: ...
 
     def project_source_repositories(self, key: str) -> list[Repository]: ...
 

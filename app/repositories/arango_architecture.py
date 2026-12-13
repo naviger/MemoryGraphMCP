@@ -47,6 +47,7 @@ from app.domain.capture_checkpoint import (
 )
 from app.domain.context_usage import UsageOutcome, UsageReceipt, UsageScope
 from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
+from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup
@@ -1754,6 +1755,77 @@ class ArangoArchitectureRepository:
             },
         )
         return next(iter(rows))
+
+    def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None:
+        rows = self._database().aql.execute(
+            """
+            WITH @@entities
+            LET owner = DOCUMENT(@project_id)
+            FILTER owner != null AND owner.entity_type == "Project"
+            LET components = (
+                FOR node, edge IN 1..1 ANY @project_id @@edges
+                    FILTER node.entity_type == "RuntimeComponent" AND node.index_state != "stale"
+                    FILTER edge.relationship_type IN ["belongs_to_project", "defines"]
+                    RETURN DISTINCT {key: node._key, name: node.name}
+            )
+            LET deployments = (
+                FOR node IN @@entities
+                    FILTER node.entity_type == "Deployment" AND node.project_key == @project
+                    SORT DATE_TIMESTAMP(node.verified_at) DESC, node._key
+                    LET targets = (
+                        FOR component, edge IN 1..1 OUTBOUND node._id @@edges
+                            FILTER edge.relationship_type == "deploys"
+                            FILTER component._key IN components[*].key
+                            RETURN DISTINCT component._key
+                    )
+                    LET linked = (
+                        FOR run, edge IN 1..1 OUTBOUND node._id @@edges
+                            FILTER edge.relationship_type == "validated_by"
+                            RETURN DISTINCT run._key
+                    )
+                    LET exact = (
+                        FOR run IN @@entities
+                            FILTER run.entity_type == "TestRun" AND run.project_key == @project
+                            FILTER run.revision.repository_key == node.revision.repository_key
+                            FILTER run.revision.commit == node.revision.commit
+                            FILTER run.revision_basis != "pr_head"
+                            SORT DATE_TIMESTAMP(run.finished_at) DESC, run._key
+                            RETURN run
+                    )
+                    LET passing = FIRST(FOR run IN exact FILTER run.status == "passed" AND run._key IN linked RETURN run)
+                    LET failure = FIRST(FOR run IN exact FILTER run.status == "failed" RETURN run)
+                    LET unexpected = LENGTH(MINUS(linked, (
+                        FOR run IN exact FILTER run.status == "passed" RETURN run._key
+                    ))) > 0
+                    RETURN {
+                        targets,
+                        evidence: {
+                            deployment: node,
+                            ci_status: unexpected ? "conflicting" : passing ? "verified" : failure ? "failed" : "missing",
+                            ci_run: unexpected ? null : (passing ? passing : failure)
+                        }
+                    }
+            )
+            LET unassigned = (
+                FOR item IN deployments FILTER LENGTH(item.targets) == 0 RETURN item.evidence
+            )
+            RETURN {
+                components: (
+                    FOR component IN components
+                        SORT LOWER(component.name), component.key
+                        LET latest = FIRST(FOR item IN deployments
+                            FILTER component.key IN item.targets RETURN item.evidence)
+                        RETURN MERGE(component, {evidence: latest})
+                ),
+                unassigned: SLICE(unassigned, 0, 25),
+                unassigned_count: LENGTH(unassigned)
+            }
+            """,
+            bind_vars={"@entities": self._entities, "@edges": self._edges,
+                       "project_id": f"{self._entities}/{project}", "project": project},
+        )
+        row = next(iter(rows), None)
+        return ProjectDeliveryEvidence.model_validate(row) if row is not None else None
 
     def project_timeline(
         self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],
