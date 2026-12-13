@@ -61,8 +61,11 @@ function HealthScore({ score }) {
 function EstimateCell({ estimate, format }) {
   return <>
     <strong>{estimate.value == null ? '—' : format(estimate.value)}</strong>
-    <p className="muted">{estimate.confidence == null ? 'Confidence unavailable' : `Confidence ${amount(estimate.confidence * 100, '%')}`}
-      {estimate.samples > 0 && ` · ${estimate.samples} evidence items`}</p>
+    {estimate.baseline_coverage
+      ? <p className="muted">{baselineCoverageText(estimate.baseline_coverage)}</p>
+      : estimate.samples > 0 && <p className="muted">
+        {estimate.confidence != null && `Reported confidence ${amount(estimate.confidence * 100, '%')} · `}
+        {count(estimate.samples)} evidence items</p>}
   </>;
 }
 
@@ -119,6 +122,28 @@ function tokenSavingsText(report) {
   return `Comparable requests ${more ? 'used' : 'saved'} about ${count(Math.abs(tokens.value))} ${more ? 'extra ' : ''}tokens${relative} across ${count(tokens.samples)} measurements.`;
 }
 
+function baselineCoverageText(coverage) {
+  const percent = coverage.percent == null ? '' : ` (${amount(coverage.percent, '%')})`;
+  return `Baseline coverage is ${count(coverage.numerator)} of ${count(coverage.denominator)} retrievals${percent}`;
+}
+
+function observedReduction(value) {
+  if (value === 0) return 'same estimated context';
+  return `${amount(Math.abs(value), '%')} ${value < 0 ? 'more' : 'less'} context`;
+}
+
+function RetrievalEfficiency({ report }) {
+  const { baseline_coverage: coverage, observed_range: range } = report.economics.context_reduction_percent;
+  return <section className="detail effectiveness-metrics">
+    <h2>Retrieval efficiency</h2>
+    <p>{tokenSavingsText(report)}</p>
+    {coverage && <p>{baselineCoverageText(coverage)}.</p>}
+    {range && <p>{range[0] === range[1]
+      ? `Measured requests used ${observedReduction(range[0])}.`
+      : `Measured requests ranged from ${observedReduction(range[0])} to ${observedReduction(range[1])}.`}</p>}
+  </section>;
+}
+
 function TraceabilityDetails({ report }) {
   const items = report.traceability_items ?? [];
   if (!items.length) return null;
@@ -142,7 +167,8 @@ function MemoryQuality({ report }) {
     ['Correct revision cited', 'revision_accuracy'],
     ['Task completed', 'completed'],
   ];
-  return <section className="detail table-scroll effectiveness-metrics">
+  return <details className="detail table-scroll effectiveness-metrics">
+    <summary>Quality checks</summary>
     <h2>Does memory improve the work?</h2>
     {quality?.matched_pairs > 0 ? <>
       <p>Matched trials compare the same task using repository files alone or with project memory. Higher percentages are better. Fewer corrections are better.</p>
@@ -167,9 +193,7 @@ function MemoryQuality({ report }) {
       </p>
     </> : <p>No matched task comparisons recorded.</p>}
     {quality?.unmatched_trials > 0 && <p>{quality.unmatched_trials} trial records excluded because their pair was missing, duplicated, or did not match the controls.</p>}
-    <h3>Retrieval efficiency</h3>
-    <p>{tokenSavingsText(report)}</p>
-  </section>;
+  </details>;
 }
 
 function MetricsTable({ title, reports, rows, render }) {
@@ -230,7 +254,6 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
         ? 'Every measured service and active constraint has its expected link.'
         : `${count(trace.denominator - trace.numerator)} of ${count(trace.denominator)} measured records are missing traceability links. Services need an ADR implementation link. Active constraints need a validating test suite.`
       : 'This scope has no eligible service records or active constraints to measure.',
-    tokenSavingsText(report),
   ];
   const scopeLabel = (scope, index) => reports[0].project_key === reports[1]?.project_key
     ? (scope.repository_name || (index ? 'Comparison period' : 'Primary period')) : scope.project_name;
@@ -276,7 +299,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
           trace.denominator ? trace.numerator < trace.denominator ? 'gap' : 'covered' : 'neutral'],
       ]} insights={insights} />
       <TraceabilityDetails report={report} />
-      <MemoryQuality report={report} />
+      <RetrievalEfficiency report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">
           <label className="metric-control">Weekly measure <select value={trendMetric} onChange={(event) => setTrendMetric(event.target.value)}>
@@ -322,6 +345,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
           {ECONOMICS.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{reports[0].economics[key].methodology}</dd></div>)}
         </dl>
       </details>
+      {showDelivery && <MemoryQuality report={report} />}
     </>}
   </>;
 }
