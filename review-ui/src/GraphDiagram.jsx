@@ -7,7 +7,7 @@ import {
 import '@xyflow/react/dist/style.css';
 import { SimilarRecords } from './SimilarRecords.jsx';
 import { CodeEvidenceLink, DetailLink } from './Details.jsx';
-import { nodeShape } from './nodeCategories.js';
+import { nodeShape, nodeTypeLabel } from './nodeCategories.js';
 
 const RING_GAP = 130;
 const NODE_CLEARANCE = 120;
@@ -53,7 +53,7 @@ function GraphNode({ data }) {
       <Handle type="target" position={Position.Left} isConnectable={false} className="graph-handle" />
       <button type="button" className="viewer-node nodrag nopan" aria-pressed={selected} data-centered={depth === 0}
         onClick={(event) => onSelect(entity, event.currentTarget)}
-        title={`${entity.entity_type} · ${entity.source_path || entity.name} · ${depth === 0 ? 'Graph center' : `${depth} ${depth === 1 ? 'hop' : 'hops'}`}`}>
+        title={`${nodeTypeLabel(entity.entity_type, entity.role)} · ${entity.source_path || entity.name} · ${depth === 0 ? 'Graph center' : `${depth} ${depth === 1 ? 'hop' : 'hops'}`}`}>
         <NodeMarker type={entity.entity_type} />
         <span className="viewer-node-name">{entity.name}</span>
       </button>
@@ -156,7 +156,10 @@ function layout(graph, relationships, hiddenTypes) {
 
 function NodeDetails({ entity, centered, onClose, onFocus, navigate, token, onUnauthorized }) {
   const facts = [
-    ['Role', entity.role],
+    ['Observation kind', entity.kind],
+    ['Revision', entity.revision?.commit],
+    ['Run ID', entity.run_id],
+    ['Verified at', entity.verified_at],
     ['Repository', entity.repository],
     ['Source path', entity.source_path],
     ['Qualified name', entity.qualified_name],
@@ -174,7 +177,7 @@ function NodeDetails({ entity, centered, onClose, onFocus, navigate, token, onUn
 
   return (
     <DetailsPanel title={entity.name} closeLabel="Close node details" onClose={onClose}
-      category={<><NodeMarker type={entity.entity_type} /> {entity.entity_type}</>}>
+      category={<><NodeMarker type={entity.entity_type} /> {nodeTypeLabel(entity.entity_type, entity.role)}</>}>
       {(entity.summary || entity.rule || entity.description) && <p className="graph-node-description">{entity.summary || entity.rule || entity.description}</p>}
       {facts.length > 0 && <dl className="graph-node-facts">
         {facts.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

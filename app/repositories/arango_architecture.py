@@ -20,7 +20,9 @@ from app.domain.architecture import (
     ArchitectureRelationship,
     ArchitectureSearch,
     ArchitectureTrace,
+    CodeRevision,
     Constraint,
+    Deployment,
     ConstraintInput,
     ConversationSummary,
     EntityType,
@@ -31,6 +33,7 @@ from app.domain.architecture import (
     RelationshipType,
     Repository,
     Task,
+    TestRunNode,
     architecture_key,
 )
 from app.domain.architecture_events import (
@@ -128,6 +131,8 @@ class ArangoArchitectureRepository:
     def put_entity(self, entity: ArchitectureEntity) -> ArchitectureEntity:
         if isinstance(entity, Execution):
             raise ArchitectureGraphError("Task executions are managed by the task workflow")
+        if isinstance(entity, (Deployment, TestRunNode)):
+            raise ArchitectureGraphError("Deployment and CI evidence are managed by the delivery workflow")
         if isinstance(entity, Observation):
             raise ArchitectureGraphError(
                 "Use add_observation to record an observation and its links"
@@ -974,16 +979,38 @@ class ArangoArchitectureRepository:
         )
         return {ids_by_key[key] for key in existing}
 
+    def publish_test_run_node(self, transaction, key: str, run: TestRun) -> None:
+        node = TestRunNode(
+            key=key, name=f"CI run {run.run_id}", project_key=run.project_key,
+            revision=CodeRevision(repository_key=run.repository_key, commit=run.commit),
+            run_id=run.run_id, status=run.status, finished_at=run.finished_at,
+        )
+        self.put_delivery_node(transaction, node, run.repository_key, run.finished_at)
+
+    def put_delivery_node(self, transaction, node, repository_key, timestamp):
+        transaction.collection(self._entities).insert(
+            self._entity_payload(node), overwrite_mode="ignore",
+        )
+        edges = transaction.collection(self._edges)
+        for source, relation in ((node.project_key, "defines"), (repository_key, "references")):
+            payload = self._edge_payload(
+                ArchitectureLink(source_key=source, target_key=node.key,
+                                 relationship_type=relation, source="delivery-evidence"),
+                timestamp.isoformat(),
+            )
+            edges.insert(payload, overwrite_mode="ignore")
+
     def put_test_run(self, run: TestRun) -> TestRun:
         key = architecture_key("test-run", run.source, run.repository_key, run.run_id)
         payload = run.model_dump(mode="json")
-        with self._transaction(with_events=True, read_edges=True) as transaction:
+        with self._transaction(with_events=True, write_edges=True) as transaction:
             events = transaction.collection(self._events)
             existing = events.get(key)
             if existing is not None:
                 previous = TestRun.model_validate(existing["payload"])
                 if previous != run:
                     raise ArchitectureGraphError("This test run ID already has a different payload")
+                self.publish_test_run_node(transaction, key, previous)
                 return previous
             nodes = transaction.collection(self._entities)
             self._require_entity_type(nodes, run.project_key, "Project")
@@ -1014,6 +1041,7 @@ class ArangoArchitectureRepository:
                 "affected_entity_keys": [run.project_key, run.repository_key],
                 "payload": payload,
             })
+            self.publish_test_run_node(transaction, key, run)
         return run
 
     def read_fix_workflow(

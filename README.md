@@ -590,6 +590,31 @@ Snapshots cover current approved project knowledge. The database retains
 guidance drafts, earlier publications, global guidance, supersession links,
 and search embeddings.
 
+### Graph inventory and delivery evidence
+
+The graph distinguishes source repositories, persistence adapters, application
+services, runtime components, test suites, CI runs, and verified deployments.
+The graph initially hides modules, classes, and functions. The node type
+filters can reveal them while inspecting code-level dependencies.
+
+New CI and deployment evidence appears as project-scoped graph nodes. Their
+revision identifies both the repository and the exact commit. A deployment
+links to passing CI only when the recorded evidence identifies the same commit.
+
+After reindexing a checkout, a local operator can refresh runtime components,
+database collections, governance records, and historical delivery evidence
+using the deployed application's database settings:
+
+```sh
+curl -fsS http://127.0.0.1:3100/openapi.json -o /tmp/mgmcp-openapi.json
+python -m scripts.refresh_memorygraph_inventory --project PROJECT \
+  --repository SOURCE_REPOSITORY --openapi /tmp/mgmcp-openapi.json
+```
+
+Use the OpenAPI document from the deployment being inventoried. The refresh
+adds repeatable graph projections from recorded evidence. Routes excluded from
+OpenAPI are covered only when the source index can identify them.
+
 ### Project audit export
 
 Authenticated administrators can download one project's audit events from
