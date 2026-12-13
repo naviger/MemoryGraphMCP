@@ -491,7 +491,7 @@ function App() {
             <div className="graph-host" hidden={route?.destination !== 'graph'}>
               <GraphPage key={`${projectKey}/${graphTarget}`} initialFocus={graphTarget || projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={expireSession}
-                returnTo={route?.destination === 'graph' ? window.history.state?.returnTo : null} />
+                active={route?.destination === 'graph'} returnTo={route?.destination === 'graph' ? window.history.state?.returnTo : null} />
             </div>
           )}
           {route?.destination === 'help' && <HelpPage topicKey={route.key} projectKey={projectKey}

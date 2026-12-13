@@ -64,7 +64,7 @@ function EntityName({ entity }) {
     <strong>{entity.name}</strong>{entity.source_path && <small>{entity.source_path}</small>}</>;
 }
 
-export function GraphPage({ initialFocus, projectKey, token, navigate, onUnauthorized, returnTo }) {
+export function GraphPage({ initialFocus, projectKey, token, navigate, onUnauthorized, returnTo, active = true }) {
   const [model, setModel] = useState(null);
   const [modelError, setModelError] = useState('');
   const [query, setQuery] = useState('');
@@ -224,7 +224,7 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
             </div>
           </div>
           {graphError ? <p role="alert">{graphError}</p> : graph ? (
-            <GraphDiagram graph={graph} relationships={model?.relationships ?? NO_RELATIONSHIPS}
+            <GraphDiagram graph={graph} active={active} relationships={model?.relationships ?? NO_RELATIONSHIPS}
               hiddenTypes={hiddenTypes} selected={selected} onSelect={selectNode}
               onSelectEdge={selectEdge} onClose={closeDetails} onFocus={focusNode} navigate={navigate}
               token={token} onUnauthorized={onUnauthorized} />

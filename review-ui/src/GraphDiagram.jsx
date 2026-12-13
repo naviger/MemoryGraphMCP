@@ -241,7 +241,7 @@ function EdgeDetails({ relationship, onClose, navigate }) {
   );
 }
 
-export function GraphDiagram({ graph, relationships, hiddenTypes = EMPTY, selected, onSelect, onSelectEdge, onClose, onFocus, navigate, token, onUnauthorized }) {
+export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY, selected, onSelect, onSelectEdge, onClose, onFocus, navigate, token, onUnauthorized }) {
   const diagram = useMemo(() => layout(graph, relationships, hiddenTypes), [graph, relationships, hiddenTypes]);
   const nodes = [...diagram.nodes.values()].map(({ entity, depth, x, y }) => ({
     id: entity.key,
@@ -280,42 +280,47 @@ export function GraphDiagram({ graph, relationships, hiddenTypes = EMPTY, select
         <DetailLink destination={graph.center.virtual ? 'records' : 'entities'}
           entityKey={graph.center.virtual ? graph.center.memory_key : graph.center.key} navigate={navigate}>Open center node</DetailLink>
       </div>
-      <div className="diagram-viewer" role="region" aria-label="Interactive node and edge diagram"
-        onKeyDown={(event) => { if (event.key === 'Escape' && selected) onClose(); }}>
-        <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
-          nodeOrigin={ORIGIN} minZoom={0.1} maxZoom={3} nodesDraggable={false} nodesConnectable={false}
-          nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} zoomOnDoubleClick={false}>
-          <CenterViewport radius={diagram.radius} />
-          <Background gap={20} color="#cddde5" />
-          <ViewportPortal>
-            {diagram.rings.map(({ radius, depth }) => (
-              <span key={depth} aria-hidden="true" className="viewer-ring"
-                style={{ width: radius * 2, height: radius * 2, left: -radius, top: -radius }} />
-            ))}
-          </ViewportPortal>
-          <Controls showInteractive={false} />
-        </ReactFlow>
-        {selected?.node && <NodeDetails key={selected.node.key} entity={selected.node}
-          centered={selected.node.key === graph.center.key} onClose={onClose} onFocus={onFocus}
-          navigate={navigate} token={token} onUnauthorized={onUnauthorized} />}
-        {activeEdge && <EdgeDetails key={selected.edgeId} relationship={{ ...activeEdge,
-          from: diagram.nodes.get(activeEdge.from).entity, to: diagram.nodes.get(activeEdge.to).entity,
-        }} onClose={onClose} navigate={navigate} />}
+      <div className="diagram-layout">
+        <div className="diagram-viewer" role="region" aria-label="Interactive node and edge diagram"
+          onKeyDown={(event) => { if (event.key === 'Escape' && selected) onClose(); }}>
+          <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
+            nodeOrigin={ORIGIN} minZoom={0.1} maxZoom={3} nodesDraggable={false} nodesConnectable={false}
+            nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} zoomOnDoubleClick={false}>
+            <CenterViewport radius={diagram.radius} />
+            <Background gap={20} color="#cddde5" />
+            <ViewportPortal>
+              {diagram.rings.map(({ radius, depth }) => (
+                <span key={depth} aria-hidden="true" className="viewer-ring"
+                  style={{ width: radius * 2, height: radius * 2, left: -radius, top: -radius }} />
+              ))}
+            </ViewportPortal>
+            <Controls showInteractive={false} />
+          </ReactFlow>
+          {selected?.node && <NodeDetails key={selected.node.key} entity={selected.node}
+            centered={selected.node.key === graph.center.key} onClose={onClose} onFocus={onFocus}
+            navigate={navigate} token={token} onUnauthorized={onUnauthorized} />}
+        </div>
+        <div className="diagram-relationship-panel">
+          {diagram.edges.size > 0 && (
+            <details className="diagram-edges" key={`${graph.center.key}/${active}`}>
+              <summary>Relationship details</summary>
+              <ul>{[...diagram.edges].map(([key, { from, to, kind, edge }]) => (
+                <li key={key}><strong>{diagram.nodes.get(from).entity.name}</strong>{' '}
+                  <button type="button" className="graph-edge-list-button" aria-pressed={selected?.edgeId === key}
+                    onClick={(event) => onSelectEdge(key, event.currentTarget)}><code>{kind}</code></button>{' '}
+                  <strong>{diagram.nodes.get(to).entity.name}</strong>
+                  <small>{edge.source} · Confidence {edge.confidence}</small>
+                </li>
+              ))}</ul>
+            </details>
+          )}
+          {activeEdge && <EdgeDetails key={selected.edgeId} relationship={{ ...activeEdge,
+            from: diagram.nodes.get(activeEdge.from).entity, to: diagram.nodes.get(activeEdge.to).entity,
+          }} onClose={onClose} navigate={navigate} />}
+        </div>
       </div>
       {diagram.edges.size === 0 && <p className="muted">{graph.center.virtual ? 'This record has no linked graph node.' : 'No relationships match this view.'}</p>}
       {graph.truncated && diagram.nodes.size > 1 && <p role="status">Showing {graph.paths.length} paths sampled by hop. Narrow the type or hop filters to explore a smaller neighborhood.</p>}
-      {diagram.edges.size > 0 && (
-        <details className="diagram-edges">
-          <summary>Relationship details</summary>
-          <ul>{[...diagram.edges].map(([key, { from, to, kind, edge }]) => (
-            <li key={key}><strong>{diagram.nodes.get(from).entity.name}</strong>{' '}
-              <button type="button" className="graph-edge-list-button" aria-pressed={selected?.edgeId === key}
-                onClick={(event) => onSelectEdge(key, event.currentTarget)}><code>{kind}</code></button>{' '}<strong>{diagram.nodes.get(to).entity.name}</strong>
-              <small>{edge.source} · Confidence {edge.confidence}</small>
-            </li>
-          ))}</ul>
-        </details>
-      )}
     </>
   );
 }

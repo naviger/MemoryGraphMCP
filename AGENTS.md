@@ -29,3 +29,9 @@ past agent executions available as read-only history.
 ## References in responses
 
 - Always name the type of object you reference and include a direct link when one is available. For example, identify a Git commit, pull request, task, or file before giving its SHA, number, or name.
+
+## Graph UI
+
+- Open graph views with Relationship details collapsed. Put the relationship panel beside
+  the graph when the available width can support both without overlap. Otherwise place it
+  below the graph. Expanding or collapsing the list must preserve the graph canvas height.
