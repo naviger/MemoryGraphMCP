@@ -842,7 +842,7 @@ def build_review_router(
         response: Response, request: Request,
         entity_type: EntityType | None = None,
         hops: Annotated[int, Query(ge=1, le=MAX_GRAPH_HOPS)] = DEFAULT_GRAPH_HOPS,
-        entity_types: Annotated[list[EntityType] | None, Query(max_length=18)] = None,
+        entity_types: Annotated[list[EntityType] | None, Query(max_length=len(get_args(EntityType)))] = None,
         project_key: MemoryKey | None = None,
     ) -> ArchitectureNeighborhood:
         result = await details.get_neighborhood(

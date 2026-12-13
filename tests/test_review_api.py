@@ -134,6 +134,8 @@ def review_api(monkeypatch, request):
             )
 
         def trace(self, request):
+            if {"TestRun", "Deployment", "RuntimeComponent"} <= set(request.entity_types):
+                return []
             if request.entity_types == ["SourceFile", "Service"]:
                 if request.depth == 1:
                     return []
@@ -506,6 +508,12 @@ def test_graph_explorer_exposes_typed_search_and_direct_relationships(review_api
     model = review_api.get(f"{base}/metamodel", headers=reader).json()
     assert {"Project", "Repository", "ADR"} <= set(model["entity_types"])
     assert model["relationships"]["implements"] == "implemented_by"
+    full_graph = review_api.get(
+        f"{base}/entities/graph-adr",
+        params={"entity_types": model["entity_types"]}, headers=reader,
+    )
+    assert full_graph.status_code == 200, full_graph.text
+    assert full_graph.json()["center"]["key"] == "graph-adr"
     search = review_api.get(f"{base}/entities?entity_type=Service", headers=reader)
     assert search.status_code == 200
     assert [node["key"] for node in search.json()] == ["service"]
