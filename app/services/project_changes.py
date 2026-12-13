@@ -10,12 +10,16 @@ from app.config.settings import Settings
 from app.domain.architecture import Project
 from app.domain.project_changes import (
     ChangeCI,
+    ChangeFile,
+    ChangeReview,
+    ExactChangeCI,
     ChangeRepository,
     ChangeView,
     ProjectChange,
     ProjectChanges,
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
+from app.services.github_history import read_files
 
 _LIMIT = 25
 _SLUG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -87,6 +91,50 @@ class ProjectChangesService:
             repositories=repos, changes=changes,
             unavailable_repositories=sorted(unavailable), limit_per_repository=_LIMIT,
         )
+
+    async def review(self, project: str, repository: str, commit: str) -> ChangeReview | None:
+        repos = await anyio.to_thread.run_sync(self._repositories, project)
+        if repos is None:
+            return None
+        repo = next((item for item in repos if item.key == repository), None)
+        if repo is None:
+            raise LookupError("Repository is not linked to this project.")
+        files, partial = await anyio.to_thread.run_sync(
+            self.graph.captured_change_files, project, repo.key, commit,
+        )
+        source = "capture" if files else "unavailable"
+        if repo.github and (not files or partial):
+            headers = {"Accept": "application/vnd.github+json"}
+            token = self.settings.ci_github_read_token
+            if token and token.get_secret_value():
+                headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+            async with httpx.AsyncClient(
+                base_url=f"https://api.github.com/repos/{repo.github}/", headers=headers, timeout=10,
+            ) as github:
+                try:
+                    response = await read_files(github, "commit", commit)
+                except (httpx.HTTPError, KeyError, TypeError, ValueError):
+                    pass
+                else:
+                    files = [ChangeFile.model_validate(item.model_dump()) for item in response.files]
+                    source, partial = "github", response.truncated
+        paths = sorted({path for item in files for path in (item.path, item.previous_path) if path})
+        impact, runs = await asyncio.gather(
+            anyio.to_thread.run_sync(self.graph.change_impact, project, repo.key, paths),
+            anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit]),
+        )
+        run = runs.get(commit)
+        ci = None
+        if run and run.revision_basis != "pr_head":
+            run_id, attempt = run.run_id.split(":")
+            url = run.evidence_url or (f"https://github.com/{repo.github}/actions/runs/{run_id}/attempts/{attempt}"
+                                       if repo.github else None)
+            ci = ExactChangeCI(
+                run_id=run.run_id, status=run.status, url=url, finished_at=run.finished_at,
+                counts_reported=run.counts_reported, passed=run.passed, failed=run.failed, skipped=run.skipped,
+            )
+        return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
+                            files_truncated=partial, impact=impact, exact_ci=ci)
 
     async def _history(
         self, github: httpx.AsyncClient, project: str, view: ChangeView, repo: ChangeRepository,

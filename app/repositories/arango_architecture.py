@@ -50,7 +50,7 @@ from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
-from app.domain.project_changes import BranchCleanup
+from app.domain.project_changes import BranchCleanup, ChangeFile, ChangeImpact
 from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery, TimelineTestDay
 from app.domain.project_guidance import (
     GuidanceDraft, GuidanceRevision, GuidanceRevisionEvidence,
@@ -1485,6 +1485,107 @@ class ArangoArchitectureRepository:
             },
         )
         return [Repository.model_validate({**row, "key": row["_key"]}) for row in rows]
+
+    def change_impact(self, project: str, repository: str, paths: list[str]) -> ChangeImpact:
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        allowed = {entity.key for entity in scope.entities}
+        if repository not in allowed:
+            return ChangeImpact()
+        repo = self.read_entity(repository)
+        rows = self._database().aql.execute(
+            """
+            WITH @@nodes
+            LET code = (
+                FOR node IN @@nodes
+                    FILTER node._key IN @allowed AND node.source_path IN @paths AND node.index_state == "current"
+                    FILTER node.repository_key == @repository OR (node.repository_key == null AND node.repository == @name)
+                    RETURN node
+            )
+            LET endpoints = UNION_DISTINCT(
+                (FOR node IN code FILTER node.entity_type == "ApiEndpoint" RETURN node._id),
+                (FOR edge IN @@edges
+                    FILTER edge._from IN code[*]._id AND edge.relationship_type == "implements"
+                    LET endpoint = DOCUMENT(edge._to)
+                    FILTER endpoint._key IN @allowed AND endpoint.entity_type == "ApiEndpoint"
+                    FILTER endpoint.index_state != "stale"
+                    RETURN edge._to)
+            )
+            LET components = (
+                FOR edge IN @@edges
+                    FILTER edge._to IN endpoints AND edge.relationship_type == "defines"
+                    LET node = DOCUMENT(edge._from)
+                    FILTER node._key IN @allowed AND node.entity_type == "RuntimeComponent"
+                    RETURN DISTINCT node._id
+            )
+            LET related = UNION_DISTINCT(code[*]._id, endpoints, components)
+            LET callers = (
+                FOR edge IN @@edges
+                    FILTER edge._to IN code[*]._id AND edge._from NOT IN related
+                    FILTER edge.relationship_type == "uses"
+                    RETURN DISTINCT edge._from
+            )
+            LET rules = (
+                FOR edge IN @@edges
+                    FILTER edge._from IN related AND edge.relationship_type IN ["implements", "constrained_by"]
+                    LET node = DOCUMENT(edge._to)
+                    FILTER node._key IN @allowed AND node.entity_type IN ["ADR", "Constraint"]
+                    RETURN DISTINCT node._id
+            )
+            LET coverage = (
+                FOR edge IN @@edges
+                    FILTER edge._from IN UNION_DISTINCT(rules, related) AND edge.relationship_type == "validated_by"
+                    LET suite = DOCUMENT(edge._to)
+                    FILTER suite.entity_type == "TestSuite"
+                    RETURN DISTINCT edge._to
+            )
+            LET groups = (
+                FOR ids IN [callers, components, rules, coverage]
+                    RETURN (
+                        FOR id IN ids
+                            LET node = DOCUMENT(id)
+                            FILTER node._key IN @allowed AND node.index_state != "stale"
+                            SORT LOWER(node.name), node._key
+                            LIMIT 31
+                            RETURN {key: node._key, name: node.name,
+                                    entity_type: node.entity_type, source_path: node.source_path}
+                    )
+            )
+            RETURN {matched_paths: SORTED_UNIQUE(code[*].source_path),
+                    indexed_commits: SORTED_UNIQUE(REMOVE_VALUE(code[*].source_revision.commit, null)),
+                    callers: groups[0], components: groups[1], rules: groups[2],
+                    coverage: groups[3]}
+            """,
+            bind_vars={"@nodes": self._entities, "@edges": self._edges, "allowed": sorted(allowed),
+                       "repository": repository, "name": repo.name if repo else "", "paths": paths},
+        )
+        row = next(iter(rows))
+        group_names = ("callers", "components", "rules", "coverage")
+        truncated = any(len(row[name]) > 30 for name in group_names)
+        for name in group_names:
+            row[name] = row[name][:30]
+        return ChangeImpact.model_validate({
+            **row, "indexed_at": getattr(repo, "last_indexed_at", None), "truncated": truncated,
+        })
+
+    def captured_change_files(self, project: str, repository: str, commit: str) -> tuple[list[ChangeFile], bool]:
+        rows = self._database().aql.execute(
+            """
+            FOR node IN @@nodes
+                FILTER node.source == "commit" AND node.metadata.capture_project == @project
+                LET change = node.metadata.change_details
+                FILTER change.repository_key == @repository AND change.revision == @commit
+                SORT change.truncated ASC, node.timestamp DESC
+                LIMIT 1
+                RETURN change
+            """,
+            bind_vars={"@nodes": self._entities, "project": project, "repository": repository, "commit": commit},
+        )
+        change = next(iter(rows), None) or {}
+        paths = change.get("changed_files") or []
+        statuses = change.get("file_changes") or {}
+        return [ChangeFile(path=path, status=statuses.get(path)) for path in paths[:300]], bool(
+            change.get("truncated") or len(paths) > 300
+        )
 
     def timeline_change_evidence(self, project: str, repository: str, shas: list[str], paths: list[str]) -> dict:
         scope = self.project_scope(project, strict_scope=True, include_details=False)

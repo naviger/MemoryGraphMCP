@@ -406,3 +406,50 @@ def test_deployment_receipt_links_only_exact_project_ci(live_projects):
     assert evidence.ci_status == "verified" and evidence.ci_run.run_id == "71:1"
     assert evidence.deployment.environment == "Isolated local main"
     assert not graph.project_delivery_evidence("beta").components[0].receipts
+
+
+def test_change_impact_joins_project_code_callers_runtime_and_linked_coverage(live_projects):
+    from app.domain.architecture import (
+        ApiEndpoint, ArchitectureADR, ArchitectureLink, Function, Repository, RuntimeComponent, TestSuite,
+    )
+
+    _, workspace, _ = live_projects
+    graph = workspace.graph
+    graph.put_entity(Repository(key="impact-repo", name="Impact source", role="source"))
+    for node in (
+        Function(key="impact-handler", name="Handler", qualified_name="app.api.handler", source_path="app/api.py",
+                 repository_key="impact-repo", index_state="current"),
+        Function(key="impact-caller", name="Caller", qualified_name="app.client.caller", source_path="app/client.py",
+                 repository_key="impact-repo", index_state="current"),
+        ApiEndpoint(key="impact-endpoint", name="GET /items", method="GET", path="/items"),
+        RuntimeComponent(key="impact-runtime", name="Runtime"),
+        ArchitectureADR(key="impact-adr", name="Decision"),
+        TestSuite(key="impact-suite", name="Coverage"),
+        TestSuite(key="foreign-suite", name="Foreign coverage"),
+    ):
+        if isinstance(node, Function):
+            graph._database().collection(graph._entities).insert(graph._entity_payload(node))
+        else:
+            graph.put_entity(node)
+    for left, right, kind in (
+        ("impact-repo", "alpha", "belongs_to_project"),
+        ("impact-endpoint", "alpha", "belongs_to_project"),
+        ("impact-runtime", "alpha", "belongs_to_project"),
+        ("impact-adr", "alpha", "belongs_to_project"),
+        ("impact-suite", "alpha", "belongs_to_project"),
+        ("foreign-suite", "beta", "belongs_to_project"),
+        ("impact-caller", "impact-handler", "uses"),
+        ("impact-handler", "impact-endpoint", "implements"),
+        ("impact-runtime", "impact-endpoint", "defines"),
+        ("impact-handler", "impact-adr", "implements"),
+        ("impact-adr", "impact-suite", "validated_by"),
+        ("impact-adr", "foreign-suite", "validated_by"),
+    ):
+        graph.put_link(ArchitectureLink(source_key=left, target_key=right, relationship_type=kind, source="fixture"))
+    result = graph.change_impact("alpha", "impact-repo", ["app/api.py"])
+    assert result.matched_paths == ["app/api.py"]
+    assert [node.key for node in result.callers] == ["impact-caller"]
+    assert [node.key for node in result.components] == ["impact-runtime"]
+    assert [node.key for node in result.rules] == ["impact-adr"]
+    assert [node.key for node in result.coverage] == ["impact-suite"]
+    assert not graph.change_impact("beta", "impact-repo", ["app/api.py"]).coverage

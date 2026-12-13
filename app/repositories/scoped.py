@@ -9,7 +9,7 @@ _PROJECT_READ = {
     "project_source_repositories", "recent_tracker_activity", "change_test_runs",
     "change_branch_cleanups", "read_fix_workflow", "latest_test_run", "latest_passing_test_run",
     "read_test_run", "read_test_run_for_commit", "list_test_runs", "recurring_test_failures",
-    "list_guidance_versions", "project_delivery_evidence",
+    "list_guidance_versions", "project_delivery_evidence", "change_impact", "captured_change_files",
 }
 _TEST_DETAIL = {"latest_test_run", "latest_passing_test_run", "read_test_run"}
 
