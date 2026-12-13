@@ -10,8 +10,19 @@ from app.repositories.factory import build_repository
 
 def migrate(graph, *, apply=False):
     counts = Counter()
-    with graph._transaction() as tx:
-        nodes = {node["_key"]: node for node in tx.collection(graph._entities).all()}
+    with graph._transaction(with_events=True, write_edges=True) as tx:
+        entities = tx.collection(graph._entities)
+        nodes = {node["_key"]: node for node in entities.all()}
+        for event in tx.collection(graph._events).find({"event_type": "test.run.finished"}):
+            node = nodes.get(event["_key"])
+            if not node or node["entity_type"] != "TestRun":
+                continue
+            basis = event["payload"].get("revision_basis", "artifact")
+            if basis == node.get("revision_basis"):
+                continue
+            counts["test_run_revision_basis"] += 1
+            if apply:
+                entities.update({"_key": node["_key"], "revision_basis": basis})
         collection = tx.collection(graph._edges)
         edges = list(collection.all())
         outcomes = {
@@ -59,6 +70,14 @@ def migrate(graph, *, apply=False):
                   and right in a.get("metadata", {}).get("blocked_by_task_keys", [])):
                 write(edge, left, right, "blocked_by")
             elif kind == "related_to":
+                if source in {"user-requested project repository registration",
+                              "user-confirmed Sextant project and repository association"}:
+                    if types == ("Project", "Repository") and b.get("role") == "source":
+                        write(edge, right, left, "belongs_to_project")
+                        continue
+                    if types == ("Repository", "Project") and a.get("role") == "source":
+                        write(edge, left, right, "belongs_to_project")
+                        continue
                 if types[1] == "Observation":
                     left, right, a = right, left, b
                 if a["entity_type"] == "Observation" and (
