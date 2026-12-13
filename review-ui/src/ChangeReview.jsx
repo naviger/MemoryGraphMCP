@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
+import { scopedEvidenceHref } from './evidenceLinks.js';
 import { PreviewLink } from './RecordInspector.jsx';
 
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -38,6 +39,9 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
   const data = state?.data;
   const ci = data?.exact_ci;
   const impact = data?.impact;
+  const savedQueries = scopedEvidenceHref(`/projects/${encodeURIComponent(projectKey)}`, projectKey, commit, {
+    tab: 'saved-evidence-queries',
+  });
   return <section ref={panel} tabIndex={-1} className="detail change-review" aria-label="Change Review">
     <header className="change-toolbar">
       <h3>Change Review <code title={commit}>{commit.slice(0, 12)}</code></h3>
@@ -47,6 +51,7 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
     {state?.error && <p role="alert" className="status error">{state.error}</p>}
     {data && <>
       <p>{data.repository.name} · Reviewed commit <code>{data.commit}</code></p>
+      <p><a href={savedQueries} onClick={(event) => navigate(event, savedQueries)}>Open saved evidence queries for this commit</a></p>
       <section>
         <h4>Tests actually run for this exact commit</h4>
         {ci ? <>

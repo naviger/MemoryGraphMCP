@@ -21,6 +21,8 @@ from app.domain.architecture import (
     ArchitectureNeighborhood,
     ArchitectureSearch,
     EntityType,
+    GitCommit,
+    RelationshipType,
     Project,
 )
 from app.domain.architecture_events import TrackerOverview
@@ -35,6 +37,7 @@ from app.domain.context_usage import (
     UsageSummary,
 )
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
+from app.domain.evidence_queries import ObservationSubjects
 from app.domain.exceptions import ADRError, ArchitectureGraphError, RevalidationError
 from app.domain.models import (
     ADRConflictResolution,
@@ -345,10 +348,33 @@ def build_review_router(
         return result
 
     @router.get("/projects/{key}/delivery-evidence")
-    async def get_project_delivery_evidence(key: MemoryKey, response: Response) -> ProjectDeliveryEvidence:
-        result = await details.get_project_delivery_evidence(key)
+    async def get_project_delivery_evidence(
+        key: MemoryKey, response: Response, revision: GitCommit | None = None,
+    ) -> ProjectDeliveryEvidence:
+        result = await details.get_project_delivery_evidence(key, revision)
         if result is None:
             raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/observation-subjects")
+    async def get_project_observation_subjects(
+        key: MemoryKey, response: Response, revision: GitCommit | None = None,
+    ) -> ObservationSubjects:
+        result = await details.get_project_observation_subjects(key, revision)
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/relationship")
+    async def get_project_relationship(
+        key: MemoryKey, response: Response, source: MemoryKey, target: MemoryKey,
+        kind: RelationshipType, provenance: Annotated[str | None, Query(max_length=500)] = None,
+    ) -> ArchitectureNeighborhood:
+        result = await details.get_project_relationship(key, source, target, kind, provenance)
+        if result is None:
+            raise HTTPException(404, "Relationship not found in this project")
         response.headers["Cache-Control"] = "no-store"
         return result
 

@@ -255,7 +255,11 @@ select {
 .evidence-gaps li + li { margin-top: 5px; }
 .claim-citations { display: flex; flex-wrap: wrap; gap: 3px 14px; }
 
+.runtime-impact-table { table-layout: fixed; }
+.runtime-impact-table thead th:first-child { width: 24%; }
+.runtime-impact-table thead th:nth-child(2) { width: 34%; }
 .graph-workspace { display: grid; gap: 1rem; }
+.graph-workspace[data-evidence-relationship] { grid-template-columns: minmax(0, 1fr); }
 .graph-panel { display: grid; gap: .85rem; min-width: 0; padding: clamp(14px, 2vw, 23px); background: white; border: 1px solid var(--line); border-radius: 12px; }
 .graph-panel h2 { font-size: 1.15rem; }
 .graph-panel label, .graph-search { display: grid; gap: .35rem; }

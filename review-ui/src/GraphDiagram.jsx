@@ -221,15 +221,15 @@ function relationshipLabel(kind, from, to) {
   return kind.replaceAll('_', ' ');
 }
 
-function EdgeDetails({ relationship, onClose, navigate }) {
+function EdgeDetails({ relationship, onClose, navigate, scope }) {
   const { from, to, kind, edge } = relationship;
   const symmetric = kind === 'related_to';
   return (
     <DetailsPanel title={relationshipLabel(kind, from, to)} category="Relationship" closeLabel="Close relationship details" onClose={onClose}>
       <dl className="graph-node-facts">
         <div><dt>Direction</dt><dd>{symmetric ? 'Bidirectional' : 'From → To'}</dd></div>
-        <div><dt>{symmetric ? 'Node 1' : 'From'}</dt><dd><DetailLink destination="entities" entityKey={from.key} navigate={navigate}>{from.name}</DetailLink> <small>({from.entity_type})</small></dd></div>
-        <div><dt>{symmetric ? 'Node 2' : 'To'}</dt><dd><DetailLink destination="entities" entityKey={to.key} navigate={navigate}>{to.name}</DetailLink> <small>({to.entity_type})</small></dd></div>
+        <div><dt>{symmetric ? 'Node 1' : 'From'}</dt><dd><DetailLink destination="entities" entityKey={from.key} navigate={navigate} scope={scope}>{from.name}</DetailLink> <small>({from.entity_type})</small></dd></div>
+        <div><dt>{symmetric ? 'Node 2' : 'To'}</dt><dd><DetailLink destination="entities" entityKey={to.key} navigate={navigate} scope={scope}>{to.name}</DetailLink> <small>({to.entity_type})</small></dd></div>
         <div><dt>Source</dt><dd>{edge.source}</dd></div>
         <div><dt>Confidence</dt><dd>{edge.confidence}</dd></div>
         {edge.source_revision && <div><dt>Indexed commit</dt><dd><code>{edge.source_revision.commit}</code></dd></div>}
@@ -241,8 +241,10 @@ function EdgeDetails({ relationship, onClose, navigate }) {
   );
 }
 
-export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY, selected, onSelect, onSelectEdge, onClose, onFocus, navigate, token, onUnauthorized }) {
+export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY, selected, onSelect, onSelectEdge, onClose, onFocus, navigate, token, onUnauthorized, selectFirstEdge, projectKey, projectRevision }) {
   const diagram = useMemo(() => layout(graph, relationships, hiddenTypes), [graph, relationships, hiddenTypes]);
+  const selectedId = selected?.edgeId ?? (selectFirstEdge && selected == null ? diagram.edges.keys().next().value : undefined);
+  const scope = projectKey && (selectFirstEdge || projectRevision) ? { projectKey, revision: projectRevision } : null;
   const nodes = [...diagram.nodes.values()].map(({ entity, depth, x, y }) => ({
     id: entity.key,
     type: 'architecture',
@@ -257,7 +259,7 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
   }
   const edges = [...parallelEdges.values()].flatMap((ids) => ids.map((id, index) => {
     const { from, to, kind } = diagram.edges.get(id);
-    const selectedEdge = selected?.edgeId === id;
+    const selectedEdge = selectedId === id;
     const fromName = diagram.nodes.get(from).entity.name;
     const toName = diagram.nodes.get(to).entity.name;
     return {
@@ -271,7 +273,7 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
       },
     };
   }));
-  const activeEdge = diagram.edges.get(selected?.edgeId);
+  const activeEdge = diagram.edges.get(selectedId);
   const layoutRef = useRef(null);
   const relationshipsRef = useRef(null);
   const hasRelationships = diagram.edges.size > 0;
@@ -299,11 +301,11 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
       <div className="diagram-toolbar">
         <p>{diagram.nodes.size} {diagram.nodes.size === 1 ? 'node' : 'nodes'} · {diagram.edges.size} {diagram.edges.size === 1 ? 'edge' : 'edges'}</p>
         <DetailLink destination={graph.center.virtual ? 'records' : 'entities'}
-          entityKey={graph.center.virtual ? graph.center.memory_key : graph.center.key} navigate={navigate}>Open center node</DetailLink>
+          entityKey={graph.center.virtual ? graph.center.memory_key : graph.center.key} navigate={navigate} scope={scope}>Open center node</DetailLink>
       </div>
       <div className="diagram-layout" ref={layoutRef}>
         <div className="diagram-viewer" role="region" aria-label="Interactive node and edge diagram"
-          onKeyDown={(event) => { if (event.key === 'Escape' && selected) onClose(); }}>
+          onKeyDown={(event) => { if (event.key === 'Escape' && (selected || activeEdge)) onClose(); }}>
           <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
             nodeOrigin={ORIGIN} minZoom={0.1} maxZoom={3} nodesDraggable={false} nodesConnectable={false}
             nodesFocusable={false} edgesFocusable={false} elementsSelectable={false} zoomOnDoubleClick={false}>
@@ -327,7 +329,7 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
               <summary>Relationship details</summary>
               <ul>{[...diagram.edges].map(([key, { from, to, kind, edge }]) => (
                 <li key={key}><strong>{diagram.nodes.get(from).entity.name}</strong>{' '}
-                  <button type="button" className="graph-edge-list-button" aria-pressed={selected?.edgeId === key}
+                  <button type="button" className="graph-edge-list-button" aria-pressed={selectedId === key}
                     onClick={(event) => onSelectEdge(key, event.currentTarget)}><code>{kind}</code></button>{' '}
                   <strong>{diagram.nodes.get(to).entity.name}</strong>
                   <small>{edge.source} · Confidence {edge.confidence}</small>
@@ -335,9 +337,9 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
               ))}</ul>
             </details>
           )}
-          {activeEdge && <EdgeDetails key={selected.edgeId} relationship={{ ...activeEdge,
+          {activeEdge && <EdgeDetails key={selectedId} relationship={{ ...activeEdge,
             from: diagram.nodes.get(activeEdge.from).entity, to: diagram.nodes.get(activeEdge.to).entity,
-          }} onClose={onClose} navigate={navigate} />}
+          }} onClose={onClose} navigate={navigate} scope={scope} />}
         </div>
       </div>
       {diagram.edges.size === 0 && <p className="muted">{graph.center.virtual ? 'This record has no linked graph node.' : 'No relationships match this view.'}</p>}

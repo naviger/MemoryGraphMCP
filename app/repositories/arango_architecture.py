@@ -16,6 +16,7 @@ from app.domain.architecture import (
     ArchitectureEntity,
     ArchitectureIndex,
     ArchitectureLink,
+    ArchitectureNeighborhood,
     ArchitecturePath,
     ArchitectureRelationship,
     ArchitectureSearch,
@@ -48,6 +49,7 @@ from app.domain.capture_checkpoint import (
 from app.domain.context_usage import UsageOutcome, UsageReceipt, UsageScope
 from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
+from app.domain.evidence_queries import ObservationSubject, ObservationSubjects
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup, ChangeFile, ChangeImpact
@@ -1924,7 +1926,7 @@ class ArangoArchitectureRepository:
             outages=row["outages"][:25], outages_truncated=len(row["outages"]) > 25,
         )
 
-    def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None:
+    def project_delivery_evidence(self, project: str, revision: str | None = None) -> ProjectDeliveryEvidence | None:
         rows = self._database().aql.execute(
             """
             WITH @@entities
@@ -1939,6 +1941,7 @@ class ArangoArchitectureRepository:
             LET deployments = (
                 FOR node IN @@entities
                     FILTER node.entity_type == "Deployment" AND node.project_key == @project
+                    FILTER @revision == null OR node.revision.commit == @revision
                     SORT DATE_TIMESTAMP(node.verified_at) DESC, node._key
                     LET targets = (
                         FOR component, edge IN 1..1 OUTBOUND node._id @@edges
@@ -2000,10 +2003,71 @@ class ArangoArchitectureRepository:
             }
             """,
             bind_vars={"@entities": self._entities, "@edges": self._edges,
-                       "project_id": f"{self._entities}/{project}", "project": project},
+                       "project_id": f"{self._entities}/{project}", "project": project, "revision": revision},
         )
         row = next(iter(rows), None)
         return ProjectDeliveryEvidence.model_validate(row) if row is not None else None
+
+    def project_observation_subjects(self, project: str, revision: str | None) -> ObservationSubjects | None:
+        if not isinstance(self.read_entity(project), Project):
+            return None
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        rows = list(self._database().aql.execute(
+            """
+            WITH @@nodes
+            FOR observation_key IN @keys
+                LET obs = DOCUMENT(@node_collection, observation_key)
+                FILTER obs.entity_type == "Observation"
+                LET revision = obs.source_revision.repository_key IN @keys ? obs.source_revision : null
+                FILTER @revision == null OR revision.commit == @revision
+                SORT DATE_TIMESTAMP(obs.timestamp) DESC, obs._key
+                LET subjects = (
+                    FOR subject, edge IN 1..1 OUTBOUND obs._id @@edges
+                        FILTER edge.relationship_type == "about" AND (subject._key == @project OR subject._key IN @keys)
+                        COLLECT key = subject._key, name = subject.name, type = subject.entity_type
+                        SORT LOWER(name), key
+                        RETURN {key, name, entity_type: type}
+                )
+                FILTER LENGTH(subjects) > 0
+                LIMIT 51
+                RETURN MERGE(KEEP(obs, ["name", "summary", "source", "timestamp", "evidence"]),
+                             {key: observation_key, subjects, source_revision: revision})
+            """,
+            bind_vars={"@nodes": self._entities, "@edges": self._edges, "node_collection": self._entities,
+                       "keys": [item.key for item in scope.entities], "revision": revision, "project": project},
+        ))
+        return ObservationSubjects(
+            observations=[ObservationSubject.model_validate(row) for row in rows[:50]],
+            truncated=len(rows) > 50,
+        )
+
+    def project_relationship(
+        self, project: str, source: str, target: str, kind: RelationshipType, provenance: str | None,
+    ) -> ArchitectureNeighborhood | None:
+        if not isinstance(self.read_entity(project), Project):
+            return None
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        keys = {project, *(node.key for node in scope.entities)}
+        if source not in keys or target not in keys:
+            return None
+        row = next(iter(self._database().aql.execute(
+            """
+            FOR edge IN @@edges
+                FILTER edge.source_key == @source AND edge.target_key == @target
+                FILTER edge.relationship_type == @kind
+                FILTER @provenance == null OR edge.source == @provenance
+                SORT edge.confidence DESC, edge.updated_at DESC, edge._key
+                LIMIT 1
+                RETURN edge
+            """,
+            bind_vars={"@edges": self._edges, "source": source, "target": target,
+                       "kind": kind, "provenance": provenance},
+        )), None)
+        center, other = self.read_entity(source), self.read_entity(target)
+        if row is None or center is None or other is None:
+            return None
+        path = ArchitecturePath(entity=other, nodes=[center, other], relationships=[row])
+        return ArchitectureNeighborhood(center=center, paths=[path], truncated=False)
 
     def project_timeline(
         self, project: str, allowed: list[str], query: ProjectTimelineQuery, document_entries: list[dict],

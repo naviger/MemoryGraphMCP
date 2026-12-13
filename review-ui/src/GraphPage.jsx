@@ -2,6 +2,7 @@ import { ContextHelp } from './ContextHelp.jsx';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
+import { scopedEvidenceHref } from './evidenceLinks.js';
 import { GraphDiagram, NodeMarker } from './GraphDiagram.jsx';
 import { CATEGORIZED_TYPES, NODE_TYPE_CATEGORIES, nodeTypeLabel } from './nodeCategories.js';
 
@@ -64,7 +65,7 @@ function EntityName({ entity }) {
     <strong>{entity.name}</strong>{entity.source_path && <small>{entity.source_path}</small>}</>;
 }
 
-export function GraphPage({ initialFocus, projectKey, token, navigate, onUnauthorized, returnTo, active = true }) {
+export function GraphPage({ initialFocus, projectKey, token, navigate, onUnauthorized, returnTo, active = true, revision, relationshipTarget, relationshipKind, relationshipProvenance }) {
   const [model, setModel] = useState(null);
   const [modelError, setModelError] = useState('');
   const [query, setQuery] = useState('');
@@ -124,7 +125,12 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
     if (requestedTypes) requestedTypes.split(',').forEach((type) => params.append('entity_types', type));
     if (projectKey) params.set('project_key', projectKey);
     const options = { token, signal: request.signal };
-    const load = focus.startsWith('record:')
+    const exact = relationshipTarget && projectKey && focus === initialFocus;
+    const relationship = new URLSearchParams({ source: focus, target: relationshipTarget ?? '', kind: relationshipKind ?? '' });
+    if (relationshipProvenance) relationship.set('provenance', relationshipProvenance);
+    const load = exact
+      ? reviewRequest(`/projects/${encodeURIComponent(projectKey)}/relationship?${relationship}`, options)
+      : focus.startsWith('record:')
       ? reviewRequest(`/records/${encodeURIComponent(focus.slice(7))}`, options).then(({ record }) => ({
           center: { key: focus, name: record.title, description: record.decision || record.content,
             entity_type: 'Memory record', memory_key: record.key, virtual: true },
@@ -139,7 +145,8 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
         else setGraphError(error.message);
       });
     return () => request.abort();
-  }, [focus, hops, requestedTypes, projectKey, token, onUnauthorized]);
+  }, [focus, hops, requestedTypes, projectKey, token, onUnauthorized,
+    initialFocus, relationshipTarget, relationshipKind, relationshipProvenance]);
 
   function selectNode(entity, trigger) {
     selectionTrigger.current = trigger;
@@ -152,16 +159,20 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
   }
 
   function closeDetails() {
-    setSelected(null);
+    setSelected({});
     selectionTrigger.current?.focus();
   }
 
   function focusNode(key) {
     if (key === focus) return;
     setGraph(null);
+    setSelected(null);
     setGraphError('');
     setFocus(key);
   }
+
+  const exact = Boolean(relationshipTarget && projectKey && focus === initialFocus);
+  const neighborhoodHref = focus && scopedEvidenceHref(`/graph/${encodeURIComponent(focus)}`, projectKey, revision);
 
   return (
     <div className="graph-page">
@@ -173,10 +184,11 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
         }}>Back to previous view</a>
       </nav>}
       <header className="page-heading"><div><div className="heading-with-help"><h1>Graph</h1><ContextHelp topic="graph" /></div>
-        <p>Explore architecture nodes and follow their relationships.</p></div></header>
+        {revision && <p>Selected commit <code>{revision}</code></p>}
+        {!exact && <p>Explore architecture nodes and follow their relationships.</p>}</div></header>
       {modelError && <p role="alert">{modelError}</p>}
-      <div className="graph-workspace">
-        <section className="graph-panel graph-sidebar" aria-label="Find nodes">
+      <div className="graph-workspace" data-evidence-relationship={exact || undefined}>
+        {!exact && <section className="graph-panel graph-sidebar" aria-label="Find nodes">
           <div className="graph-picker">
             <h2>Find nodes</h2>
             <form className="graph-search" onSubmit={(event) => {
@@ -206,11 +218,12 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
                 onReset={setHiddenTypes} />
             </div>
           )}
-        </section>
+        </section>}
         <section className="graph-panel graph-view" aria-label="Node neighborhood">
           <div className="graph-view-heading">
-            <h2>Neighborhood</h2>
-            <div className="graph-controls">
+            <h2>{exact ? 'Evidence relationship' : 'Neighborhood'}</h2>
+            {exact ? <a href={neighborhoodHref} onClick={(event) => navigate(event, neighborhoodHref)}>Explore neighborhood</a>
+              : <div className="graph-controls">
             <label>Maximum hops
               <select value={hops} onChange={(event) => {
                 setGraph(null);
@@ -221,11 +234,12 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
                   .map((count) => <option key={count}>{count}</option>)}
               </select>
             </label>
-            </div>
+            </div>}
           </div>
           {graphError ? <p role="alert">{graphError}</p> : graph ? (
             <GraphDiagram graph={graph} active={active} relationships={model?.relationships ?? NO_RELATIONSHIPS}
-              hiddenTypes={hiddenTypes} selected={selected} onSelect={selectNode}
+              hiddenTypes={exact ? undefined : hiddenTypes} selected={selected} selectFirstEdge={exact}
+              projectRevision={revision} projectKey={projectKey} onSelect={selectNode}
               onSelectEdge={selectEdge} onClose={closeDetails} onFocus={focusNode} navigate={navigate}
               token={token} onUnauthorized={onUnauthorized} />
           ) : <p role="status">{focus ? 'Loading relationships…' : 'Choose a node to explore its relationships.'}</p>}
