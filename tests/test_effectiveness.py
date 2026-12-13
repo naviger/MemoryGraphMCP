@@ -93,12 +93,37 @@ def test_delivery_trend_uses_utc_mondays_and_deduplicated_task_finishes():
     monday = datetime(2026, 11, 16, 1, tzinfo=UTC)
     sunday = monday - timedelta(days=1)
     trend = delivery_trend(
-        [change(occurred_at=monday), change(actor="human", occurred_at=sunday)],
+        [(monday, "agent"), (sunday, "human"), (monday, "unattributed")],
         {"finished": (monday, "completed"), "abandoned": (monday, "abandoned")},
     )
     assert [week.week_start.isoformat() for week in trend] == ["2026-11-09", "2026-11-16"]
     assert trend[0].human_changes == 1
     assert trend[1].agent_changes == 1 and trend[1].tasks_completed == 1
+    assert trend[1].unattributed_changes == 1
+
+
+def test_reported_and_task_changes_count_once_and_keep_unknown_attribution():
+    from app.services.effectiveness import recorded_changes
+
+    sha, unknown, conflict = "a" * 40, "b" * 40, "c" * 40
+    reported = datetime(2026, 10, 4, tzinfo=UTC)
+    completed = reported + timedelta(days=2)
+    commits = [{"repository_key": "repo", "sha": key} for key in (sha, unknown, conflict)]
+    commits.append({"repository_key": "other", "sha": sha, "change_actor": "human"})
+    nodes = [
+        {"ended_at": completed.isoformat(), "completion_commits": commits},
+        {"ended_at": completed.isoformat(), "completion_commits": [
+            {"repository_key": "repo", "sha": conflict, "change_actor": "human"},
+        ]},
+    ]
+    reports = [change(change_id=sha.upper(), occurred_at=reported),
+               change(change_id=conflict, occurred_at=completed)]
+    assert recorded_changes(nodes, reports, SimpleNamespace(start=completed.date(), end=None)) == [
+        (completed, "unattributed"), (completed, "unattributed"), (completed, "human"),
+    ]
+    assert recorded_changes(nodes, reports, SimpleNamespace(start=None, end=reported.date())) == [
+        (reported, "agent"),
+    ]
 
 
 def test_memory_quality_requires_matched_controls_and_completed_correction_pairs():

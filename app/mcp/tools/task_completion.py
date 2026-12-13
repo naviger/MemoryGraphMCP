@@ -28,6 +28,7 @@ def register_task_completion(mcp: FastMCP, workspace: ProjectWorkspaceRepository
         """Default task closure tool. Supply exact implementation SHAs and checks actually run.
         For each commit, supply implemented_adr_keys for project ADR graph entities that the
         commit implements. This records exact revision evidence for guidance automatically.
+        Supply change_actor when the author of the change is known.
         If a commit or verification is unavailable or inapplicable, explain why in evidence_gap.
         """
         actor = require_writer()

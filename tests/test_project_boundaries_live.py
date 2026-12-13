@@ -884,7 +884,10 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
     day = datetime.now(timezone.utc).date().isoformat()
     workspace.task_update("alpha", tasks["alpha"].key, TaskUpdate(
         status="done", outcome="Completed through the workspace",
-        commits=[{"repository_key": repo.key, "sha": "a"*40}],
+        commits=[
+            {"repository_key": repo.key, "sha": "a"*40},
+            {"repository_key": repo.key, "sha": "b"*40, "change_actor": "agent"},
+        ],
     ), "fixture")
     with TestClient(application_module.create_application(settings)) as client:
         for scope in ({}, {"repository_key": repo.key}):
@@ -895,6 +898,10 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
             assert data["delivery"]["tasks_completed"] == 1
             assert data["delivery"]["current_completed_tasks"] == 1
             assert data["delivery"]["first_pass_samples"] == 0
+            assert data["delivery"]["agent_changes"] == 1
+            assert data["delivery"]["unattributed_changes"] == 1
+            assert data["delivery_trend"][-1]["agent_changes"] == 1
+            assert data["delivery_trend"][-1]["unattributed_changes"] == 1
             assert data["traceability_items"] == [
                 {"key": "svc", "name": "Indexed service", "kind": "Service", "covered": False},
             ]
