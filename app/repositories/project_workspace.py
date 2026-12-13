@@ -114,7 +114,7 @@ class ProjectWorkspaceRepository:
         with self.graph._transaction() as tx:
             self.graph._require_entity_type(tx.collection(self.graph._entities), project, "Project")
             self.put(tx, node)
-            self.link(tx, project, node.key, "defines", now)
+            self.link(tx, project, node.key, "has_project_member", now)
             if draft.kind == "Constraint":
                 self.link(tx, node.key, project, "constrains", now)
         return node
@@ -138,8 +138,9 @@ class ProjectWorkspaceRepository:
             metadata=metadata,
         )
         self.put(tx, observation)
-        self.link(tx, project, key, "defines", now)
+        self.link(tx, project, key, "has_project_member", now)
         self.link(tx, task.key, key, "produced", now)
+        self.link(tx, key, task.key, "about", now)
         for target in dict.fromkeys(related):
             self.link(tx, key, target, "references", now)
         return key
@@ -359,7 +360,7 @@ class ProjectWorkspaceRepository:
                 edge[other]
                 for endpoint, other in (("_from", "target_key"), ("_to", "source_key"))
                 for edge in edges.find({endpoint: project_id})
-                if edge["relationship_type"] in {"defines", "related_to", "references"}
+                if edge["relationship_type"] in {"defines", "related_to", "references", "belongs_to_project"}
             }
             ordered = []
             for key in task_keys:
@@ -648,7 +649,7 @@ class ProjectWorkspaceRepository:
                     }
                 ),
             )
-            self.link(tx, project, job.key, "defines", now)
+            self.link(tx, project, job.key, "has_project_member", now)
             self.link(tx, task.key, job.key, "produced", now)
             self.link(tx, job.key, review.key, "references", now)
             self.link(tx, job.key, source.key, "references", now)
@@ -868,12 +869,12 @@ class ProjectWorkspaceRepository:
                     }
                 ),
             )
-            self.link(tx, project, job.key, "defines", now)
+            self.link(tx, project, job.key, "has_project_member", now)
             if job.repair_review_key:
                 self.link(tx, job.key, job.repair_review_key, "references", now)
             if job.patch_execution_key:
                 self.link(tx, job.key, job.patch_execution_key, "references", now)
-            self.link(tx, project, agent_key, "defines", now)
+            self.link(tx, project, agent_key, "has_project_member", now)
             self.link(tx, task.key, job.key, "produced", now)
             self.link(tx, job.key, agent_key, "uses", now)
         return job
@@ -1078,7 +1079,7 @@ class ProjectWorkspaceRepository:
                             project_key=job.project_key,
                         )
                         self.put(tx, artifact)
-                        self.link(tx, job.project_key, key, "defines", now)
+                        self.link(tx, job.project_key, key, "has_project_member", now)
                         self.link(tx, job.key, key, "produced", now)
                         artifact_keys.append(key)
                     context = [key for key in prior.context_keys if nodes.get(key)]

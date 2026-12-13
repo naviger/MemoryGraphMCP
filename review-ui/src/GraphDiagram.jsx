@@ -215,11 +215,17 @@ function DetailsPanel({ title, category, closeLabel, onClose, children }) {
   );
 }
 
+function relationshipLabel(kind, from, to) {
+  if (kind === 'validated_by' && to.entity_type === 'TestSuite') return 'has test coverage from';
+  if (kind === 'validated_by' && from.entity_type === 'Deployment') return 'validated by passing CI';
+  return kind.replaceAll('_', ' ');
+}
+
 function EdgeDetails({ relationship, onClose, navigate }) {
   const { from, to, kind, edge } = relationship;
   const symmetric = kind === 'related_to';
   return (
-    <DetailsPanel title={kind} category="Relationship" closeLabel="Close relationship details" onClose={onClose}>
+    <DetailsPanel title={relationshipLabel(kind, from, to)} category="Relationship" closeLabel="Close relationship details" onClose={onClose}>
       <dl className="graph-node-facts">
         <div><dt>Direction</dt><dd>{symmetric ? 'Bidirectional' : 'From → To'}</dd></div>
         <div><dt>{symmetric ? 'Node 1' : 'From'}</dt><dd><DetailLink destination="entities" entityKey={from.key} navigate={navigate}>{from.name}</DetailLink> <small>({from.entity_type})</small></dd></div>
@@ -261,7 +267,7 @@ export function GraphDiagram({ graph, relationships, hiddenTypes = EMPTY, select
       data: {
         selected: selectedEdge, onSelect: onSelectEdge,
         offset: (index - (ids.length - 1) / 2) * 40 * (from < to ? 1 : -1),
-        label: `${fromName} ${kind.replaceAll('_', ' ')} ${toName}`,
+        label: `${fromName} ${relationshipLabel(kind, diagram.nodes.get(from).entity, diagram.nodes.get(to).entity)} ${toName}`,
       },
     };
   }));

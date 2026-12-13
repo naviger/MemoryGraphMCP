@@ -31,7 +31,8 @@ _GROUPS = {"ADR": "relevant_adrs", "Constraint": "relevant_constraints",
 _RELATED = {
     "implements", "implemented_by", "constrains", "constrained_by", "validates",
     "validated_by", "supports_goal", "supported_by", "uses", "used_by", "references",
-    "referenced_by", "supersedes", "superseded_by",
+    "referenced_by", "supersedes", "superseded_by", "about", "subject_of",
+    "deploys", "deployed_by", "depends_on", "depended_on_by", "blocked_by", "blocks",
 }
 _STOP = set("what how why is are to of a the for an and which do does can in as on show tell me current tests test service goal happens every where behavior record records".split())
 

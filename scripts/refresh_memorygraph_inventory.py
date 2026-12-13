@@ -59,7 +59,7 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
             key=architecture_key("memorygraphmcp-inventory", project, identity or name),
             name=name, description=description,
         ))
-        link(project, node.key, "defines")
+        link(project, node.key, "has_project_member")
         return node.key
 
     api = register(RuntimeComponent, "MemoryGraphMCP API", "HTTP and MCP application server.")
@@ -68,13 +68,13 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
     worker = register(RuntimeComponent, "Capture worker", "Runs within the API and processes capture streams.")
     review = register(RuntimeComponent, "Review UI", "Browser interface and reverse proxy for the API.")
     ollama = register(RuntimeComponent, "Ollama", "Generates embeddings for the local API.")
-    link(review, api, "uses")
+    link(review, api, "depends_on")
     if settings.embedding_provider == "ollama":
-        link(api, ollama, "uses")
-    link(api, db, "uses")
-    link(api, keycloak, "uses")
+        link(api, ollama, "depends_on")
+    link(api, db, "depends_on")
+    link(api, keycloak, "depends_on")
     link(api, worker, "defines")
-    link(worker, db, "uses")
+    link(worker, db, "depends_on")
 
     endpoint_count = 0
     if openapi:
@@ -92,7 +92,7 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
                         description="Observed in the deployed MemoryGraphMCP OpenAPI document.",
                     ))
                     link(api, node.key, "defines")
-                    link(project, node.key, "defines")
+                    link(project, node.key, "has_project_member")
                 endpoint_count += 1
 
     collection_names = {
@@ -134,7 +134,7 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
             authority="Deployed code and required GitHub Tests", enforcement_status=enforcement,
             constrained_entity_keys=[api], test_suite_keys=[suites[isolation]] if isolation in suites else [],
         ))
-        link(project, key, "defines")
+        link(project, key, "has_project_member")
 
     graph.save_project_goal(Goal(
         key=architecture_key("memorygraphmcp-inventory", project, "verified-retention"),
@@ -175,7 +175,7 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
                 deployment = workspace.record_deployment(tx, project, task.key, commit, matching_runs, task.ended_at)
                 if commit.sha == verified_revision:
                     for component in (api, review):
-                        workspace.link(tx, deployment.key, component, "references", task.ended_at)
+                        workspace.link(tx, deployment.key, component, "deploys", task.ended_at)
             deployments += 1
     # Reconcile in one transaction. A refresh without OpenAPI leaves endpoint evidence intact.
     scoped_keys = {project, *(node.key for node in scoped), *(edge["source_key"] for edge in desired.values()),
@@ -194,7 +194,10 @@ def refresh(project, repository, settings, openapi=None, verified_revision=None,
                     continue
                 if source != owner and not {edge["source_key"], edge["target_key"]} <= scoped_keys:
                     continue
-                if openapi is None and (nodes.get(edge["target_key"]) or {}).get("entity_type") == "ApiEndpoint":
+                if openapi is None and any(
+                    (nodes.get(edge[field]) or {}).get("entity_type") == "ApiEndpoint"
+                    for field in ("source_key", "target_key")
+                ):
                     continue
                 edges.delete(edge["_key"])
     if backfill_ci:
