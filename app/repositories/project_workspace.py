@@ -2,6 +2,7 @@
 
 import re
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
@@ -36,6 +37,10 @@ from app.domain.project_workspace import (
     TaskMove,
     TaskUpdate,
     WorkDraft,
+)
+from app.domain.task_completion_review import (
+    CompletionCI, CompletionDeployment, CompletionIssue, CompletionRepository, TaskCompletionReview,
+    assess_completion, declared_prerequisite_keys,
 )
 from app.domain.repair_contract import TestPath
 
@@ -323,6 +328,167 @@ class ProjectWorkspaceRepository:
             for run_key in passing_runs:
                 self.link(tx, deployment.key, run_key, "validated_by", deployment.verified_at)
         return deployment
+
+    def review_task_completion(
+        self, project: str, key: str, draft: TaskUpdate | None, can_write: bool,
+    ) -> TaskCompletionReview:
+        access = current_project_access.get()
+        if access:
+            access.require(project)
+        scope = self.graph.project_scope(project, strict_scope=True, include_details=False)
+        allowed = {node.key for node in scope.entities}
+        task = self.graph.read_entity(key) if key in allowed else None
+        if not isinstance(task, Task):
+            raise ArchitectureGraphError("Task is outside this project")
+        repositories = {
+            repo.key: CompletionRepository(
+                key=repo.key, name=repo.name,
+                github_repository=repo.source_revision.github_repository if repo.source_revision else None,
+            )
+            for repo in self.graph.project_source_repositories(project) if repo.key in allowed
+        }
+        commits = draft.commits if draft else []
+        if any(item.repository_key not in repositories for item in commits):
+            raise ArchitectureGraphError("Implementation commits must use a linked source repository")
+        revisions = [[item.repository_key, item.sha] for item in commits]
+        captures = {
+            (item.repository_key, item.sha): architecture_key("capture", project, "commit", f"{item.repository_key}:{item.sha}")
+            for item in commits
+        }
+        db = self.graph._database()
+        owners = self.graph._direct_projects(db.collection(self.graph._entities), db.collection(self.graph._edges), key)
+        row, = db.aql.execute(
+            """
+            WITH @@nodes
+            LET blockers = (
+                FOR node, edge IN 1..1 OUTBOUND @task_id @@edges
+                    FILTER edge.relationship_type == "blocked_by" AND node.entity_type == "Task"
+                    RETURN DISTINCT node._key
+            )
+            LET prerequisite_keys = MINUS(UNION_DISTINCT(blockers, @declared), [@task])
+            LET produced = (
+                FOR node, edge IN 1..1 OUTBOUND @task_id @@edges
+                    FILTER edge.relationship_type == "produced"
+                    RETURN DISTINCT node._key
+            )
+            LET outcome = FIRST(
+                FOR key IN produced
+                    LET node = DOCUMENT(@node_collection, key)
+                    FILTER node.entity_type == "Observation" AND node.metadata.workspace_project == @project
+                    SORT DATE_TIMESTAMP(node.timestamp) DESC, key
+                    RETURN {key, summary: node.summary}
+            )
+            LET execution = FIRST(
+                FOR node IN @@nodes
+                    FILTER node.entity_type == "Execution" AND node.project_key == @project AND node.task_key == @task
+                    SORT DATE_TIMESTAMP(node.created_at) DESC, node._key
+                    RETURN {key: node._key, state: node.state,
+                            summary: NOT_NULL(node.failure, LAST(NOT_NULL(node.results, [])).summary)}
+            )
+            LET ci_runs = (
+                FOR revision IN @revisions
+                    FOR run IN (
+                        FOR event IN @@events
+                            FILTER event.event_type == "test.run.finished" AND event.project_key == @project
+                            FILTER event.payload.repository_key == revision[0] AND event.payload.commit == revision[1]
+                            FILTER event.payload.revision_basis != "pr_head"
+                            COLLECT workflow = FIRST(SPLIT(event.payload.run_id, ":")) INTO runs = event.payload
+                            LET latest = FIRST(
+                                FOR attempt IN runs
+                                    SORT TO_NUMBER(LAST(SPLIT(attempt.run_id, ":"))) DESC
+                                    LIMIT 1
+                                    RETURN attempt
+                            )
+                            SORT DATE_TIMESTAMP(latest.finished_at) DESC, workflow
+                            LIMIT 25
+                            RETURN KEEP(latest, ["repository_key", "commit", "run_id", "source", "status",
+                                                 "passed", "failed", "skipped", "counts_reported", "evidence_url"])
+                    ) RETURN run
+            )
+            LET deployment_records = (
+                FOR node IN @@nodes
+                    FILTER node.entity_type == "Deployment" AND node.project_key == @project
+                    FILTER node.revision.repository_key IN @repositories
+                    FILTER node._key IN produced OR [node.revision.repository_key, node.revision.commit] IN @revisions
+                           OR node._key IN @cited_deployments OR node.evidence_url IN @cited_urls
+                    SORT DATE_TIMESTAMP(node.verified_at) DESC, node._key
+                    LIMIT 50
+                    RETURN MERGE(KEEP(node, ["name", "environment", "verified_at", "evidence_url"]), {
+                        key: node._key, repository_key: node.revision.repository_key, commit: node.revision.commit,
+                        component_count: LENGTH(NOT_NULL(node.component_receipts, [])),
+                        linked_to_task: node._key IN produced
+                    })
+            )
+            LET captured = (
+                FOR key IN @capture_keys
+                    LET node = DOCUMENT(@node_collection, key)
+                    FILTER node.entity_type == "Observation" AND node.source == "commit"
+                        AND node.metadata.capture_project == @project
+                    RETURN key
+            )
+            LET visible = (
+                FOR key IN prerequisite_keys
+                    FILTER key IN @allowed
+                    LET node = DOCUMENT(@node_collection, key)
+                    FILTER node.entity_type == "Task"
+                    FILTER node.metadata.workspace_project == null OR node.metadata.workspace_project == @project
+                    SORT LOWER(node.name), key
+                    RETURN {key, name: node.name, status: NOT_NULL(node.status, "open"),
+                            source: key IN blockers ? "graph" : "task_record"}
+            )
+            RETURN {
+                prerequisites: visible,
+                unavailable_prerequisites: LENGTH(prerequisite_keys) > LENGTH(visible),
+                recorded_outcome: outcome, latest_execution: execution, ci_runs, deployment_records, captured
+            }
+            """,
+            bind_vars={
+                "@nodes": self.graph._entities, "@edges": self.graph._edges, "@events": self.graph._events,
+                "node_collection": self.graph._entities, "task_id": f"{self.graph._entities}/{key}", "task": key,
+                "project": project, "revisions": revisions, "allowed": sorted(allowed), "repositories": list(repositories),
+                "capture_keys": list(captures.values()),
+                "declared": declared_prerequisite_keys(task.description, task.metadata.get("blocked_by_task_keys")),
+                "cited_deployments": [self._cited_deployment(item.delivery_url) for item in commits if item.delivery_url],
+                "cited_urls": [str(item.delivery_url) for item in commits if item.delivery_url],
+            },
+        )
+        result = TaskCompletionReview(
+            can_complete=can_write and owners == {project} and task.status != "done"
+            and not task.metadata.get("active_execution"),
+            active_execution=bool(task.metadata.get("active_execution")),
+            repositories=list(repositories.values()), prerequisites=row["prerequisites"],
+            unavailable_prerequisites=row["unavailable_prerequisites"], recorded_outcome=row["recorded_outcome"],
+            latest_execution=row["latest_execution"], proposed_outcome=draft.outcome if draft else None,
+            checks=draft.checks if draft else [], evidence_gap=draft.evidence_gap if draft else None,
+            ci_runs=[CompletionCI.model_validate(run) for run in row["ci_runs"]],
+            deployments=[CompletionDeployment.model_validate(item) for item in row["deployment_records"]],
+        )
+        for commit in commits:
+            capture = captures[commit.repository_key, commit.sha]
+            captured = capture in row["captured"]
+            result.commits.append(TaskCommitEvidence(
+                **commit.model_dump(), repository_name=repositories[commit.repository_key].name,
+                capture_status="unlinked" if captured else "awaiting_capture", capture_key=capture if captured else None,
+            ))
+        result.issues = assess_completion(result)
+        for commit in commits:
+            if commit.delivery != "deployed":
+                continue
+            cited_key = self._cited_deployment(commit.delivery_url)
+            cited = [item for item in result.deployments if item.key == cited_key]
+            if not cited:
+                cited = [item for item in result.deployments if item.evidence_url == str(commit.delivery_url)]
+            if cited and all((item.repository_key, item.commit) != (commit.repository_key, commit.sha) for item in cited):
+                result.issues.append(CompletionIssue(kind="conflicting", message=(
+                    f"The cited deployment record names a different repository or commit than {commit.sha[:12]}."
+                )))
+        return result
+
+    @staticmethod
+    def _cited_deployment(url):
+        path = urlsplit(str(url)).path
+        match = re.fullmatch(r"/entities/([a-zA-Z0-9_-]+)/?", path)
+        return match[1] if match else None
 
     def task_completion_evidence(self, task: Task) -> TaskCompletionEvidence | None:
         if task.status != "done":

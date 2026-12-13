@@ -1,3 +1,4 @@
+import { TaskCompletionReview } from './TaskCompletionReview.jsx';
 import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { DetailLink } from './Details.jsx';
@@ -247,30 +248,6 @@ function TaskExecutionHistory({ task, send, close, navigate }) {
   </section>;
 }
 
-function CompleteTask({ task, close, saveState }) {
-  const [outcome, setOutcome] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  async function save(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError('');
-    try {
-      await saveState(task, 'done', outcome);
-      close();
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
-  }
-  return <form className="detail workspace-form" onSubmit={save}>
-    <h3>Complete {task.name}</h3>
-    <label>Outcome and evidence<textarea required value={outcome}
-      maxLength={8000} rows={4} onChange={(event) => setOutcome(event.target.value)} /></label>
-    <div className="workspace-actions"><button className="button primary" disabled={busy}>Complete task</button>
-      <button type="button" className="button outlined" onClick={close}>Close</button></div>
-    {error && <p role="alert" className="status error">{error}</p>}
-  </form>;
-}
-
 export default function ProjectWorkspace({ projectKey, token, navigate, onUnauthorized }) {
   const [kind, setKind] = useState('Task');
   const [states, setStates] = useState(['open', 'in_progress']);
@@ -313,11 +290,11 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       direction: current === field && direction === 'ascending' ? 'descending' : 'ascending',
     }));
   }
-  async function saveState(task, status, outcome = null) {
+  async function saveState(task, status) {
     setSaving(true);
     setActionError('');
     try {
-      const updated = await send(`/workspace/tasks/${task.key}`, { status, outcome });
+      const updated = await send(`/workspace/tasks/${task.key}`, { status });
       setData((current) => ({
         ...current, items: current.items.map((item) => item.key === task.key ? updated : item),
       }));
@@ -371,7 +348,14 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       {data?.can_write && <button className="button primary" type="button" onClick={() => setEditor({ type: 'create' })}>Add {kind.toLowerCase()}</button>}
     </div>
     {editor?.type === 'create' && <WorkEditor kind={kind} send={send} refresh={refresh} draftAvailable={data.draft_available} close={() => setEditor(null)} />}
-    {editor?.type === 'state' && <CompleteTask key={editor.task.key} task={editor.task} saveState={saveState} close={() => setEditor(null)} />}
+    {editor?.type === 'state' && <TaskCompletionReview key={editor.task.key} task={editor.task} projectKey={projectKey}
+      token={token} navigate={navigate} onUnauthorized={onUnauthorized} startEditing close={() => setEditor(null)}
+      onCompleted={(updated) => {
+        setData((current) => ({
+          ...current, items: current.items.map((item) => item.key === updated.key ? updated : item),
+        }));
+        setEditor(null);
+      }} />}
     {editor?.type === 'execution' && <TaskExecutionHistory key={editor.task.key} task={editor.task} send={send}
       navigate={navigate} close={() => setEditor(null)} />}
     {error && <p className="status error" role="alert">{error}</p>}

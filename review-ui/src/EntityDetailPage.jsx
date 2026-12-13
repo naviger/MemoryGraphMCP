@@ -1,3 +1,4 @@
+import { TaskCompletionReview } from './TaskCompletionReview.jsx';
 import RuleEvidence from './RuleEvidence.jsx';
 import { ContextHelp } from './ContextHelp.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
@@ -277,6 +278,12 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
                   {entity.index_state && !detail.code_location && <p className="muted">Indexed revision unavailable.</p>}
                   {editProject ? <OpenTaskFields task={entity} save={saveTask} /> :
                     entity.description && <p className="record-content">{entity.description}</p>}
+                  {projectKey && entity.entity_type === 'Task' && entity.status !== 'done' && <TaskCompletionReview
+                    task={entity} projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized}
+                    onCompleted={(updated) => {
+                      setDetail((current) => ({ ...current, entity: updated, task_edit_project_key: null }));
+                      setAttempt((current) => current + 1);
+                    }} />}
                   {detail.task_completion && <TaskCompletionEvidence evidence={detail.task_completion} navigate={navigate} />}
                   {entity.evidence?.length > 0 && <section>
                     <h3>Evidence</h3>

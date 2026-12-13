@@ -18,6 +18,7 @@ from app.domain.capture_checkpoint import CaptureCheckpoint, CaptureHistoryInput
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import SuggestionDecision
 from app.domain.models import MemoryKey
+from app.domain.task_completion_review import TaskCompletionReview
 from app.services.github_history import GitHubFiles, GitHubHistory, HistoryKind, read_files, read_history
 from app.domain.project_workspace import (
     AssistDraft,
@@ -119,6 +120,28 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def move(project: MemoryKey, data: TaskMove, request: Request):
         authorize(project, request, write=True)
         return await invoke(workspace.move_task, project, data)
+
+    @router.get("/{project}/workspace/tasks/{task}/completion-review")
+    async def task_completion_review(
+        project: MemoryKey, task: MemoryKey, request: Request, response: Response,
+    ) -> TaskCompletionReview:
+        actor = authorize(project, request)
+        access = current_project_access.get()
+        can_write = bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write"))
+        result = await invoke(workspace.review_task_completion, project, task, None, can_write)
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.post("/{project}/workspace/tasks/{task}/completion-review")
+    async def preview_task_completion(
+        project: MemoryKey, task: MemoryKey, draft: TaskUpdate, request: Request, response: Response,
+    ) -> TaskCompletionReview:
+        authorize(project, request, write=True)
+        if draft.status != "done":
+            raise HTTPException(422, "Only completion evidence can be reviewed here")
+        result = await invoke(workspace.review_task_completion, project, task, draft, True)
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @router.post("/{project}/workspace/tasks/{task}")
     async def update(project: MemoryKey, task: MemoryKey, data: TaskUpdate, request: Request):
