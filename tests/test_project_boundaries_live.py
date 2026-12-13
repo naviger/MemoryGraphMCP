@@ -535,3 +535,92 @@ def test_saved_evidence_subjects_and_relationships_are_project_scoped(applicatio
         assert client.get(f"{base}/relationship", params={**params, "target": "foreign"}, headers=headers).status_code == 404
         assert client.get(f"{base}/relationship", params={**params, "provenance": "unknown"}, headers=headers).status_code == 404
         assert client.get("/api/review/projects/beta/observation-subjects", headers=headers).status_code == 403
+
+
+def test_rule_evidence_keeps_coverage_and_exact_run_separate(application_module, live_projects):
+    from app.domain.architecture import (
+        ArchitectureADR, ArchitectureIndex, ArchitectureLink, CodeRevision, Constraint, Repository, SourceFile, TestSuite,
+    )
+    from app.domain.test_runs import TestRun
+
+    settings, workspace, _ = live_projects
+    graph = workspace.graph
+    sha, other = "a" * 40, "b" * 40
+    for project in ("alpha", "beta"):
+        repo = f"{project}-source"
+        revision = CodeRevision(repository_key=repo, commit=sha)
+        graph.replace_index(ArchitectureIndex(
+            repository=repo, repository_key=repo, namespace=repo, revision=revision, entities=[
+                Repository(key=repo, name=repo, role="source", source_revision=revision),
+                SourceFile(key=f"{project}-implementation", name="implementation", source_path="app/code.py",
+                           repository_key=repo, source_revision=revision),
+                TestSuite(key=f"{project}-suite", name="boundary suite", source_path="tests/test_boundary.py",
+                          repository_key=repo, source_revision=revision),
+                TestSuite(key=f"{project}-unreported", name="unreported suite", source_path="tests/test_unknown.py",
+                          repository_key=repo, source_revision=revision),
+            ], links=[],
+        ))
+        graph.put_link(ArchitectureLink(source_key=project, target_key=repo, relationship_type="defines", source="fixture"))
+
+    graph.put_entity(ArchitectureADR(key="adr", name="Decision"))
+    graph.put_entity(Constraint(key="constraint", name="Constraint"))
+    for rule in ("adr", "constraint"):
+        graph.put_link(ArchitectureLink(source_key="alpha", target_key=rule, relationship_type="defines", source="fixture"))
+        for suite in ("alpha-suite", "alpha-unreported"):
+            graph.put_link(ArchitectureLink(source_key=rule, target_key=suite,
+                                            relationship_type="validated_by", source="fixture"))
+    graph.put_link(ArchitectureLink(source_key="constraint", target_key="beta-suite",
+                                    relationship_type="validated_by", source="foreign fixture"))
+    now = datetime.now(timezone.utc)
+    run = TestRun(
+        project_key="alpha", repository_key="alpha-source", commit=sha, run_id="42:1",
+        status="passed", finished_at=now, passed=3, failed=0, skipped=1, failures=[],
+        test_files=[{"source_path": "tests/test_boundary.py", "passed": 2, "failed": 0, "skipped": 1}],
+        evidence_url="https://example.test/actions/runs/42/attempts/1",
+    )
+    summary = run.model_copy(update={
+        "passed": 0, "skipped": 0, "test_files": [], "counts_reported": False,
+        "revision_basis": "workflow_head",
+    })
+    assert graph.put_test_run(summary) == summary
+    assert graph.put_test_run(run) == run
+    assert graph.put_test_run(summary) == run
+    graph.put_test_run(run.model_copy(update={
+        "run_id": "43:1", "finished_at": now + timedelta(seconds=1), "revision_basis": "pr_head",
+    }))
+    reader = headers_for(settings, "reader", "read")
+    writer = headers_for(settings, "writer", "write")
+    params = {"repository_key": "alpha-source", "commit": sha}
+    base = "/api/review/projects/alpha/rule-evidence"
+    with TestClient(application_module.create_application(settings)) as client:
+        for key in ("adr", "constraint"):
+            response = client.get(f"{base}/{key}", params=params, headers=reader)
+            assert response.status_code == 200, response.text
+            data = response.json()
+            assert data["applicability"] == ("unconfirmed" if key == "adr" else "constraint")
+            assert data["run"]["run_id"] == "42:1"
+            coverage = {item["node"]["key"]: item for item in data["coverage"]}
+            assert set(coverage) == {"alpha-suite", "alpha-unreported"}
+            assert coverage["alpha-suite"]["result"]["passed"] == 2
+            assert coverage["alpha-suite"]["result"]["skipped"] == 1
+            assert coverage["alpha-unreported"]["result"] is None
+            old = client.get(f"{base}/{key}", params={**params, "commit": other}, headers=reader).json()
+            assert old["run"] is None
+            assert len(old["coverage"]) == 2 and not any(link["result"] for link in old["coverage"])
+        url = f"{base}/constraint/links"
+        link = {**params, "entity_key": "alpha-implementation"}
+        assert client.post(url, headers=reader, json=link).status_code == 403
+        assert client.post(url, headers=writer, json={**link, "commit": other}).status_code == 409
+        assert client.post(url, headers=writer, json={**link, "entity_key": "beta-implementation"}).status_code == 403
+        choices = client.get(f"{base}/constraint/candidates", params=params, headers=writer)
+        assert choices.status_code == 200
+        assert {item["key"] for item in choices.json()} == {"alpha-implementation", "alpha-suite", "alpha-unreported"}
+        attached = client.post(url, headers=writer, json=link)
+        assert attached.status_code == 200, attached.text
+        implementation, = attached.json()["implementation"]
+        assert implementation["relationship"] == "constrains"
+        assert implementation["location"]["revision"]["commit"] == sha
+        linked_suite = client.post(f"{base}/adr/links", headers=writer, json={**link, "entity_key": "alpha-suite"})
+        assert linked_suite.status_code == 200
+        assert linked_suite.json()["applicability"] == "unconfirmed"
+        assert client.get("/api/review/projects/beta/rule-evidence/adr", headers=reader).status_code == 403

@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 from xml.etree import ElementTree
 
 MAX_FAILURES = 500
+MAX_TEST_FILES = 500
 MAX_LABEL = 1000
 _EXCEPTION = re.compile(
     r"^E[ \t]+(?:[\w]+\.)*([A-Za-z_][A-Za-z_0-9]*(?:Error|Exception))\b",
@@ -96,37 +97,31 @@ def build_warnings(path: Path) -> list[dict]:
 def read_report(path: Path) -> dict:
     counts = {"passed": 0, "failed": 0, "skipped": 0}
     failures = []
+    by_file = {}
     if not path.is_file():
-        return {**counts, "failures": failures}
+        return {**counts, "failures": failures, "test_files": []}
     for case in ElementTree.parse(path).iter("testcase"):
         kind = next((tag for tag in ("error", "failure") if case.find(tag) is not None), None)
-        if kind:
-            counts["failed"] += 1
-            if len(failures) < MAX_FAILURES:
-                source = PurePosixPath(case.get("file") or "")
-                source_path = None
-                if source.parts and not source.is_absolute() and ".." not in source.parts:
-                    normalized = str(source)
-                    if len(normalized) <= MAX_LABEL:
-                        source_path = normalized
-                name = ".".join(filter(None, (case.get("classname"), case.get("name"))))
-                detail = {
-                    "kind": kind,
-                    "name": (name or "Unnamed test")[:MAX_LABEL],
-                    "source_path": source_path,
-                }
-                # Keep an exception class only. Pytest can print a chained root cause before
-                # the wrapper exception, so retain the first reported exception.
-                node = case.find(kind)
-                exception = _EXCEPTION.search(node.text or "") if node is not None else None
-                if exception:
-                    detail["exception_type"] = exception[1][:100]
-                failures.append(detail)
-        elif case.find("skipped") is not None:
-            counts["skipped"] += 1
-        else:
-            counts["passed"] += 1
-    return {**counts, "failures": failures}
+        status = "failed" if kind else "skipped" if case.find("skipped") is not None else "passed"
+        counts[status] += 1
+        source = PurePosixPath(case.get("file") or "")
+        source_path = str(source) if source.parts and not source.is_absolute() and ".." not in source.parts else None
+        if source_path and len(source_path) > MAX_LABEL:
+            source_path = None
+        if source_path and (source_path in by_file or len(by_file) < MAX_TEST_FILES):
+            file_counts = by_file.setdefault(source_path, {"passed": 0, "failed": 0, "skipped": 0})
+            file_counts[status] += 1
+        if kind and len(failures) < MAX_FAILURES:
+            name = ".".join(filter(None, (case.get("classname"), case.get("name"))))
+            detail = {"kind": kind, "name": (name or "Unnamed test")[:MAX_LABEL], "source_path": source_path}
+            # Keep the first reported exception class without exporting the traceback.
+            node = case.find(kind)
+            exception = _EXCEPTION.search(node.text or "") if node is not None else None
+            if exception:
+                detail["exception_type"] = exception[1][:100]
+            failures.append(detail)
+    test_files = [{"source_path": name, **results} for name, results in sorted(by_file.items())]
+    return {**counts, "failures": failures, "test_files": test_files}
 
 
 def main(report: Path) -> None:

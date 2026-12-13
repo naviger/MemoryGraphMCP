@@ -1,3 +1,4 @@
+import RuleEvidence from './RuleEvidence.jsx';
 import { ContextHelp } from './ContextHelp.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
 import { SimilarRecords } from './SimilarRecords.jsx';
@@ -207,7 +208,7 @@ function OpenTaskFields({ task, save }) {
   </form>;
 }
 
-export function EntityDetailPage({ route, token, navigate, onUnauthorized, returnTo }) {
+export function EntityDetailPage({ route, projectKey, token, navigate, onUnauthorized, returnTo }) {
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -267,6 +268,7 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
             <article className="detail record-body">
               {record ? <RecordDetails record={record} embedding={detail.embedding} /> : (
                 <>
+                  {entity.entity_type === 'Constraint' && entity.rule && <p className="record-content">{entity.rule}</p>}
                   {entity.source_path && <dl className="facts"><div><dt>Source path</dt><dd><code>{entity.source_path}</code></dd></div></dl>}
                   {detail.code_location && <dl className="facts">
                     <div><dt>Repository key</dt><dd><code>{detail.code_location.revision.repository_key}</code></dd></div>
@@ -283,6 +285,9 @@ export function EntityDetailPage({ route, token, navigate, onUnauthorized, retur
                   {!editProject && !entity.source_path && !entity.description && !detail.code_location && <p className="muted">No additional details recorded.</p>}
                 </>
               )}
+              {projectKey && (record?.kind === 'adr' || ['ADR', 'Constraint'].includes(entity?.entity_type)) && <RuleEvidence
+                entity={entity} project={projectKey} route={route} token={token} navigate={navigate}
+                onUnauthorized={onUnauthorized} />}
             </article>
             <div className="record-related">
               <RelatedEntities links={detail.links} navigate={navigate} />

@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.auth.jwt import profile_name
 from app.auth.permissions import WRITER_REQUIRED, access_role, writer_subject
-from app.auth.project_access import current_project_access
+from app.auth.project_access import ProjectAccessDenied, current_project_access
 from app.domain.architecture import (
     DEFAULT_GRAPH_HOPS,
     FORWARD_RELATIONSHIPS,
@@ -63,6 +63,7 @@ from app.domain.review_details import (
     SearchEmbeddingDiagnostics,
     SimilarRecords,
 )
+from app.domain.rule_evidence import RuleEvidence, RuleEvidenceAttachment, RuleEvidenceNode
 from app.domain.runtime_impact import RuntimeImpact
 from app.domain.test_drafts import (
     DraftApproval,
@@ -356,6 +357,49 @@ def build_review_router(
             raise HTTPException(404, "Project not found")
         response.headers["Cache-Control"] = "no-store"
         return result
+
+    @router.get("/projects/{key}/rule-evidence/{rule}")
+    async def get_rule_evidence(
+        key: MemoryKey, rule: MemoryKey, request: Request, response: Response,
+        repository_key: MemoryKey | None = None, commit: GitCommit | None = None, record: bool = False,
+    ) -> RuleEvidence:
+        access = current_project_access.get()
+        writable = access is None or access.unrestricted or access.grants.get(key) == "write"
+        can_attach = writable and writer_subject(getattr(request.state, "auth_claims", {})) is not None
+        try:
+            result = await details.get_rule_evidence(key, rule, repository_key, commit, can_attach, record)
+        except ArchitectureGraphError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "ADR or constraint not found in this project")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/rule-evidence/{rule}/candidates")
+    async def get_rule_evidence_candidates(
+        key: MemoryKey, rule: MemoryKey, repository_key: MemoryKey, commit: GitCommit,
+        request: Request, query: Annotated[str, Query(max_length=120)] = "",
+    ) -> list[RuleEvidenceNode]:
+        _require_writer(request)
+        access = current_project_access.get()
+        if access:
+            access.require(key, write=True)
+        return await details.rule_evidence_candidates(key, rule, repository_key, commit, query)
+
+    @router.post("/projects/{key}/rule-evidence/{rule}/links")
+    async def attach_rule_evidence(
+        key: MemoryKey, rule: MemoryKey, attachment: RuleEvidenceAttachment, request: Request, response: Response,
+    ) -> RuleEvidence:
+        actor = _require_writer(request)
+        try:
+            result = await details.attach_rule_evidence(key, rule, attachment, actor)
+        except ProjectAccessDenied:
+            raise
+        except ArchitectureGraphError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "ADR or constraint not found in this project")
+        return await get_rule_evidence(key, rule, request, response, attachment.repository_key, attachment.commit)
 
     @router.get("/projects/{key}/observation-subjects")
     async def get_project_observation_subjects(

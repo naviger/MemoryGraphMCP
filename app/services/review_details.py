@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date
 
 import anyio
@@ -12,6 +13,7 @@ from app.domain.architecture import (
     ArchitectureTrace,
     DomainConcept,
     EntityType,
+    GitCommit,
     Task,
     Project,
     RelationshipType,
@@ -32,6 +34,8 @@ from app.domain.review_details import (
     SimilarRecord,
     SimilarRecords,
 )
+from app.domain.rule_evidence import RuleEvidence, RuleEvidenceAttachment, RuleEvidenceNode, RuleEvidenceRun
+from app.services.architecture_service import ArchitectureService
 from app.domain.test_drafts import FixWorkflow
 from app.domain.test_runs import (
     RecurringTestFailures,
@@ -245,6 +249,79 @@ class ReviewDetailService:
             return None
         operation = self.architecture.project_delivery_evidence
         return await anyio.to_thread.run_sync(operation, key, revision)
+
+    async def get_rule_evidence(
+        self, project: str, key: str, repository: str | None, commit: GitCommit | None, can_attach: bool, record: bool = False,
+    ) -> RuleEvidence | None:
+        if self.architecture is None:
+            return None
+        return await anyio.to_thread.run_sync(self._rule_evidence, project, key, repository, commit, can_attach, record)
+
+    def _rule_evidence(
+        self, project: str, key: str, repository: str | None, commit: GitCommit | None, can_attach: bool, record: bool = False,
+    ) -> RuleEvidence | None:
+        linked = self.architecture.rule_evidence_links(project, key, record)
+        if linked is None:
+            return None
+        rule, links = linked
+        repositories = self.architecture.project_source_repositories(project)
+        if repository is None and len(repositories) == 1:
+            repository = repositories[0].key
+        if repository is not None and all(item.key != repository for item in repositories):
+            raise ArchitectureGraphError("Choose a source repository linked to this project")
+        if commit and not repository:
+            raise ArchitectureGraphError("Choose the source repository for this commit")
+
+        implementation = []
+        coverage = []
+        confirmed = []
+        run = None
+        applicability = "constraint" if rule.entity_type == "Constraint" else "unselected"
+        if repository and commit:
+            run = self.architecture.change_test_runs(project, repository, [commit]).get(commit)
+            if rule.entity_type == "ADR":
+                applicability = "unconfirmed"
+                node = self.architecture.read_entity(rule.key)
+                if isinstance(node, ArchitectureADR) and node.memory_key:
+                    source = next(item for item in repositories if item.key == repository)
+                    confirmed = ArchitectureService(self.architecture, self.memory).revision_implementation_for_record(
+                        project, node.memory_key, source, commit,
+                    )
+                    if confirmed:
+                        applicability = "confirmed"
+        test_files = {item.source_path: item for item in run.test_files} if run else {}
+        failures = Counter(item.source_path for item in run.failures) if run else Counter()
+        for link in links:
+            if link.relationship != "validated_by":
+                implementation.append(link)
+                continue
+            revision = link.location.revision if link.location else link.node.source_revision
+            if revision and revision.commit == commit:
+                path = link.location.path if link.location else link.node.source_path
+            else:
+                path = link.node.source_path if link.location is None or link.location.path == link.node.source_path else None
+            if path and repository and repository == (revision.repository_key if revision else link.node.repository_key):
+                link.result = test_files.get(path)
+                link.reported_failures = failures[path]
+            coverage.append(link)
+        return RuleEvidence(
+            rule=rule, repositories=[RuleEvidenceNode.model_validate(item.model_dump()) for item in repositories],
+            repository_key=repository, commit=commit, applicability=applicability, confirmed_implementation=confirmed,
+            implementation=implementation, coverage=coverage,
+            run=RuleEvidenceRun.model_validate(run.model_dump()) if run else None, can_attach=can_attach,
+        )
+
+    async def rule_evidence_candidates(self, project: str, rule: str, repository: str, commit: str, query: str):
+        if self.architecture is None:
+            return []
+        return await anyio.to_thread.run_sync(
+            self.architecture.rule_evidence_candidates, project, rule, repository, commit, query,
+        )
+
+    async def attach_rule_evidence(self, project: str, rule: str, attachment: RuleEvidenceAttachment, actor: str):
+        if self.architecture is None:
+            return None
+        return await anyio.to_thread.run_sync(self.architecture.attach_rule_evidence, project, rule, attachment, actor)
 
     async def get_project_observation_subjects(self, key: str, revision: str | None):
         if self.architecture is None:
