@@ -32,6 +32,7 @@ past agent executions available as read-only history.
 
 ## Graph UI
 
-- Open graph views with Relationship details collapsed. Put the relationship panel beside
-  the graph when the available width can support both without overlap. Otherwise place it
-  below the graph. Expanding or collapsing the list must preserve the graph canvas height.
+- Put Relationship details beside the graph when available width supports both without
+  overlap. It can open initially beside the graph. Place it below the graph at narrower
+  widths and start it collapsed. Expanding or collapsing the list must preserve the graph
+  canvas height.
