@@ -75,6 +75,7 @@ class TestRun(TestRunInput):
     project_key: MemoryKey
     repository_key: MemoryKey
     source: Literal["github-actions"] = "github-actions"
+    evidence_url: str | None = None
 
 
 class TestValidationLink(BaseModel):

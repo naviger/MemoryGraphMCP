@@ -276,8 +276,10 @@ class ProjectWorkspaceRepository:
             run_key = architecture_key(
                 "test-run", run["source"], run["repository_key"], run["run_id"],
             )
-            if run["status"] == "passed" and nodes.get(run_key):
+            if run["status"] == "passed" and run.get("revision_basis") != "pr_head" and nodes.get(run_key):
                 self.link(tx, deployment.key, run_key, "validated_by", verified_at)
+
+        return deployment
 
     def task_completion_evidence(self, task: Task) -> TaskCompletionEvidence | None:
         if task.status != "done":
