@@ -291,8 +291,10 @@ def test_retention_report_counts_protection_without_writes(application_module, l
 
 def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
+    from app.domain.exceptions import ArchitectureGraphError
     from app.domain.test_runs import TestRun
     from scripts.refresh_memorygraph_inventory import refresh
+    from scripts.migrate_graph_edges import migrate
 
     settings, workspace, tasks = live_projects
     graph = workspace.graph
@@ -332,8 +334,22 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     links = list(edges.find({"source_key": deployment.key}))
     assert any(edge["relationship_type"] == "validated_by" and edge["target_key"] == test_run.key
                for edge in links)
-    assert sum(edge["relationship_type"] == "references" for edge in links) == 2
+    assert sum(edge["relationship_type"] == "deploys" for edge in links) == 2
+    other_run = run.model_copy(update={"run_id": "43:1", "commit": "b" * 40})
+    graph.put_test_run(other_run)
+    other_key = next(node.key for node in workspace.entities("alpha")
+                     if node.entity_type == "TestRun" and node.key != test_run.key)
+    with pytest.raises(ArchitectureGraphError, match="exact project and revision"):
+        graph.put_link(ArchitectureLink(source_key=deployment.key, target_key=other_key,
+                                        relationship_type="validated_by", source="fixture"))
+    assert migrate(graph, apply=True)["belongs_to_project"] == 1
+    assert migrate(graph, apply=True) == {}
+    assert graph.project_source_repositories("alpha")[0].key == "audit-source"
+    assert workspace.task_completion_evidence(graph.read_entity(tasks["alpha"].key)) is not None
+    refresh("alpha", "audit-source", settings)
+    assert any(node.entity_type == "ApiEndpoint" for node in workspace.entities("alpha"))
     refresh("alpha", "audit-source", settings, {"paths": {}})
     owned = list(edges.find({"source": "memorygraphmcp-inventory:alpha"}))
     assert not any(graph.read_entity(edge["target_key"]).entity_type == "ApiEndpoint" for edge in owned)
-    assert list(edges.find({"source": "fixture", "target_key": "audit-source"}))
+    assert list(edges.find({"source": "fixture", "source_key": "audit-source",
+                            "target_key": "alpha", "relationship_type": "belongs_to_project"}))

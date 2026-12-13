@@ -229,7 +229,7 @@ async def test_project_goals_and_conversation_summaries_record_typed_links(repos
         for row in edges
     }
     assert refs == {
-        ("customer-api", "security-goal", "defines", "project-goal:security-goal"),
+        ("security-goal", "customer-api", "belongs_to_project", "project-goal:security-goal"),
         ("oidc-adr", "security-goal", "supports_goal", "project-goal:security-goal"),
         ("identity", "security-goal", "supports_goal", "project-goal:security-goal"),
         ("migrate", "security-goal", "supports_goal", "design review"),

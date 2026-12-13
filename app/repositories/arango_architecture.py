@@ -233,7 +233,8 @@ class ArangoArchitectureRepository:
                         return previous
                 raise ArchitectureGraphError(f"Entity key '{observation.key}' is already in use")
 
-            for key in observation.related_entity_keys:
+            linked_keys = dict.fromkeys([*observation.related_entity_keys, *observation.subject_entity_keys])
+            for key in linked_keys:
                 if key == observation.key:
                     raise ArchitectureGraphError("An observation cannot link to itself")
                 if not nodes.has(key):
@@ -241,11 +242,11 @@ class ArangoArchitectureRepository:
 
             result = nodes.insert(self._entity_payload(observation), return_new=True)
             edges = transaction.collection(self._edges)
-            for key in observation.related_entity_keys:
+            for key in linked_keys:
                 link = ArchitectureLink(
                     source_key=observation.key,
                     target_key=key,
-                    relationship_type="related_to",
+                    relationship_type="about" if key in observation.subject_entity_keys else "related_to",
                     source=f"{_OBSERVATION_SOURCE_PREFIX}{observation.key}",
                     confidence=observation.confidence,
                 )
@@ -565,7 +566,7 @@ class ArangoArchitectureRepository:
                 ArchitectureLink(
                     source_key=goal.project_key,
                     target_key=goal.key,
-                    relationship_type="defines",
+                    relationship_type="has_project_member",
                     source=source,
                 )
             ]
@@ -714,7 +715,7 @@ class ArangoArchitectureRepository:
                 LET task_name = FIRST(
                     FOR task, edge IN 1..1 ANY @seed @@edges
                         FILTER task._key == row.task_key AND task.entity_type == "Task"
-                        FILTER edge.relationship_type IN ["defines", "related_to", "references"]
+                        FILTER edge.relationship_type IN ["defines", "related_to", "references", "belongs_to_project"]
                         LIMIT 1
                         RETURN task.name
                 )
@@ -741,7 +742,7 @@ class ArangoArchitectureRepository:
         owners = set()
         for endpoint, other in (("_from", "target_key"), ("_to", "source_key")):
             for edge in edges.find({endpoint: task_id}):
-                if edge["relationship_type"] not in {"defines", "related_to", "references"}:
+                if edge["relationship_type"] not in {"defines", "related_to", "references", "belongs_to_project"}:
                     continue
                 node = nodes.get(edge[other])
                 if node and node["entity_type"] == "Project":
@@ -808,7 +809,7 @@ class ArangoArchitectureRepository:
                         nodes.insert(self._entity_payload(Task(key=event.task_key, created_at=event.occurred_at, **updates)))
                         link = ArchitectureLink(
                             source_key=project_key, target_key=event.task_key,
-                            relationship_type="defines", source="project-tracker",
+                            relationship_type="has_project_member", source="project-tracker",
                         )
                         edges.insert(self._edge_payload(link, now.isoformat()))
                         affected.append(project_key)
@@ -984,7 +985,7 @@ class ArangoArchitectureRepository:
             key=key, name=f"CI run {run.run_id}", project_key=run.project_key,
             revision=CodeRevision(repository_key=run.repository_key, commit=run.commit),
             run_id=run.run_id, status=run.status, finished_at=run.finished_at,
-            evidence_url=run.evidence_url,
+            evidence_url=run.evidence_url, revision_basis=run.revision_basis,
         )
         self.put_delivery_node(transaction, node, run.repository_key, run.finished_at)
         if run.status != "passed" or run.revision_basis == "pr_head":
@@ -1007,10 +1008,10 @@ class ArangoArchitectureRepository:
 
     def put_delivery_node(self, transaction, node, repository_key, timestamp):
         transaction.collection(self._entities).insert(
-            self._entity_payload(node), overwrite_mode="ignore",
+            self._entity_payload(node), overwrite_mode="update",
         )
         edges = transaction.collection(self._edges)
-        for source, relation in ((node.project_key, "defines"), (repository_key, "references")):
+        for source, relation in ((node.project_key, "has_project_member"), (repository_key, "references")):
             payload = self._edge_payload(
                 ArchitectureLink(source_key=source, target_key=node.key,
                                  relationship_type=relation, source="delivery-evidence"),
@@ -1254,13 +1255,38 @@ class ArangoArchitectureRepository:
         with self._transaction() as transaction:
             nodes = transaction.collection(self._entities)
             locations = []
+            endpoints = {}
             for key in (link.source_key, link.target_key):
                 row = nodes.get(key)
                 if row is None:
                     raise ArchitectureGraphError(f"Architecture entity '{key}' was not found")
+                endpoints[key] = row
                 location = _ENTITY.validate_python(row).code_location()
                 if location is not None:
                     locations.append(location.model_dump(mode="json", exclude={"url"}))
+            left = endpoints[payload["source_key"]]
+            right = endpoints[payload["target_key"]]
+            kind = payload["relationship_type"]
+            if kind == "validated_by" and left["entity_type"] == "Deployment":
+                left_revision, right_revision = left["revision"], right.get("revision", {})
+                if (right["entity_type"] != "TestRun" or right.get("status") != "passed"
+                        or right.get("revision_basis") == "pr_head"
+                        or left["project_key"] != right["project_key"]
+                        or any(left_revision[field] != right_revision.get(field)
+                               for field in ("repository_key", "commit"))):
+                    raise ArchitectureGraphError("A deployment requires passing CI for its exact project and revision")
+            required_types = {
+                "belongs_to_project": (None, "Project"),
+                "deploys": ("Deployment", "RuntimeComponent"),
+                "depends_on": ("RuntimeComponent", "RuntimeComponent"),
+                "blocked_by": ("Task", "Task"),
+                "about": ("Observation", None),
+            }
+            if kind in required_types and any(
+                expected is not None and node["entity_type"] != expected
+                for node, expected in zip((left, right), required_types[kind])
+            ):
+                raise ArchitectureGraphError(f"Invalid endpoint types for {kind}")
             edges = transaction.collection(self._edges)
             previous = edges.get(payload["_key"])
             if previous:
@@ -2269,7 +2295,7 @@ class ArangoArchitectureRepository:
             LET direct = (
                 FOR node, edge IN 1..1 ANY @seed @@edges
                     FILTER node.index_state != "stale" AND node.entity_type != "Project"
-                    FILTER @strict ? edge.relationship_type IN ["defines", "related_to", "references"]
+                    FILTER @strict ? edge.relationship_type IN ["defines", "related_to", "references", "belongs_to_project"]
                         : edge.relationship_type != "uses"
                     RETURN DISTINCT node._key
             )
@@ -2378,9 +2404,9 @@ class ArangoArchitectureRepository:
                     )
                     LET task_created_at = node.entity_type == "Task" && node.created_at == null
                         ? FIRST(
-                            FOR owner, edge IN 1..1 INBOUND node._id @@edges
+                            FOR owner, edge IN 1..1 ANY node._id @@edges
                                 FILTER owner.entity_type == "Project"
-                                FILTER edge.relationship_type == "defines"
+                                FILTER edge.relationship_type IN ["defines", "belongs_to_project"]
                                     AND edge.source IN ["project-workspace", "project-tracker"]
                                 FILTER IS_STRING(edge.created_at)
                                 SORT DATE_TIMESTAMP(edge.created_at)
@@ -2516,7 +2542,8 @@ class ArangoArchitectureRepository:
                 LET priority = kind IN ["implements", "implemented_by", "validates",
                     "validated_by", "supersedes", "superseded_by"] ? 0
                     : kind IN ["constrains", "constrained_by", "persists_to", "persisted_by",
-                        "uses", "used_by"] ? 1 : 2
+                        "uses", "used_by", "depends_on", "depended_on_by", "deploys", "deployed_by"] ? 1
+                    : kind == "related_to" ? 3 : 2
                 SORT priority, edge.confidence DESC, entity._key, edge._key
             """
         query += """

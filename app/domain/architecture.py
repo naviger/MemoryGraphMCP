@@ -43,6 +43,16 @@ EntityType = Literal[
 RelationshipType = Literal[
     "implements",
     "implemented_by",
+    "belongs_to_project",
+    "has_project_member",
+    "deploys",
+    "deployed_by",
+    "depends_on",
+    "depended_on_by",
+    "blocked_by",
+    "blocks",
+    "about",
+    "subject_of",
     "defines",
     "defined_in",
     "uses",
@@ -69,6 +79,11 @@ RelationshipType = Literal[
 ]
 
 FORWARD_RELATIONSHIPS = {
+    "belongs_to_project": "has_project_member",
+    "deploys": "deployed_by",
+    "depends_on": "depended_on_by",
+    "blocked_by": "blocks",
+    "about": "subject_of",
     "implements": "implemented_by",
     "defines": "defined_in",
     "uses": "used_by",
@@ -208,6 +223,7 @@ class TestRunNode(ArchitectureNode):
     run_id: str
     status: Literal["passed", "failed", "cancelled"]
     finished_at: AwareDatetime
+    revision_basis: Literal["artifact", "workflow_head", "pr_head"] = "artifact"
     evidence_url: str | None = None
 
 
@@ -337,6 +353,7 @@ class ObservationInput(BaseModel):
     summary: ObservationSummary
     confidence: float = Field(ge=0, le=1)
     related_entity_keys: list[MemoryKey] = Field(min_length=1, max_length=100)
+    subject_entity_keys: list[MemoryKey] = Field(default_factory=list, max_length=100)
 
 
 class Observation(ArchitectureNode):
@@ -347,6 +364,7 @@ class Observation(ArchitectureNode):
     confidence: float = Field(ge=0, le=1)
     timestamp: AwareDatetime
     related_entity_keys: list[MemoryKey] = Field(min_length=1, max_length=100)
+    subject_entity_keys: list[MemoryKey] = Field(default_factory=list, max_length=100)
     recorded_by: str | None = None
     evidence: list[Evidence] = Field(default_factory=list, max_length=50)
     suggestions: list[CaptureSuggestion] = Field(default_factory=list, max_length=50)
