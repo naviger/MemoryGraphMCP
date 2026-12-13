@@ -234,6 +234,11 @@ class ReviewDetailService:
             last_index_date=scope.last_index_date,
         )
 
+    async def get_project_runtime_impact(self, key: str, component: str | None):
+        if self.architecture is None:
+            return None
+        return await anyio.to_thread.run_sync(self.architecture.project_runtime_impact, key, component)
+
     async def get_project_delivery_evidence(self, key: str):
         if self.architecture is None:
             return None

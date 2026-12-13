@@ -356,6 +356,22 @@ ObservationSummary = Annotated[
 ]
 
 
+class RuntimeOutageEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project_key: MemoryKey
+    classification: Literal["incident", "drill"]
+    environment: EntityName
+    started_at: AwareDatetime | None = None
+    recovered_at: AwareDatetime | None = None
+
+    @model_validator(mode="after")
+    def validate_window(self):
+        if self.started_at and self.recovered_at and self.recovered_at < self.started_at:
+            raise ValueError("Recovery cannot precede the outage start")
+        return self
+
+
 class ObservationInput(BaseModel):
     key: MemoryKey | None = None
     source: EntityName
@@ -363,6 +379,8 @@ class ObservationInput(BaseModel):
     confidence: float = Field(ge=0, le=1)
     related_entity_keys: list[MemoryKey] = Field(min_length=1, max_length=100)
     subject_entity_keys: list[MemoryKey] = Field(default_factory=list, max_length=100)
+    runtime_outage: RuntimeOutageEvidence | None = None
+    evidence: list[Evidence] = Field(default_factory=list, max_length=50)
 
 
 class Observation(ArchitectureNode):
@@ -375,6 +393,7 @@ class Observation(ArchitectureNode):
     related_entity_keys: list[MemoryKey] = Field(min_length=1, max_length=100)
     subject_entity_keys: list[MemoryKey] = Field(default_factory=list, max_length=100)
     recorded_by: str | None = None
+    runtime_outage: RuntimeOutageEvidence | None = None
     evidence: list[Evidence] = Field(default_factory=list, max_length=50)
     suggestions: list[CaptureSuggestion] = Field(default_factory=list, max_length=50)
 

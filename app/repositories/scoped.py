@@ -10,6 +10,7 @@ _PROJECT_READ = {
     "change_branch_cleanups", "read_fix_workflow", "latest_test_run", "latest_passing_test_run",
     "read_test_run", "read_test_run_for_commit", "list_test_runs", "recurring_test_failures",
     "list_guidance_versions", "project_delivery_evidence", "change_impact", "captured_change_files",
+    "project_runtime_impact",
 }
 _TEST_DETAIL = {"latest_test_run", "latest_passing_test_run", "read_test_run"}
 
@@ -281,8 +282,12 @@ class ScopedGraph(_Scoped):
             return [_safe_entity(node, entities, docs) for node in result if node.key in entities]
         if name in {"add_observation", "save_project_goal"}:
             entry = args[0]
-            related = (entry.related_entity_keys if name == "add_observation" else
-                       [entry.project_key, *entry.adr_keys, *entry.service_keys, *entry.task_keys])
+            if name == "add_observation":
+                related = [*entry.related_entity_keys, *entry.subject_entity_keys]
+                if entry.runtime_outage:
+                    related.append(entry.runtime_outage.project_key)
+            else:
+                related = [entry.project_key, *entry.adr_keys, *entry.service_keys, *entry.task_keys]
             roots = set(related).intersection(access.grants)
             if len(roots) != 1:
                 raise ProjectAccessDenied()

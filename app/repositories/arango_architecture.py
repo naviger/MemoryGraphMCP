@@ -60,6 +60,7 @@ from app.domain.project_guidance import (
 )
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
+from app.domain.runtime_impact import RuntimeDependency, RuntimeImpact, dependent_paths
 from app.domain.test_runs import (
     FailingAttempt,
     RecurringTestFailure,
@@ -241,8 +242,24 @@ class ArangoArchitectureRepository:
                 if not nodes.has(key):
                     raise ArchitectureGraphError(f"Architecture entity '{key}' was not found")
 
-            result = nodes.insert(self._entity_payload(observation), return_new=True)
             edges = transaction.collection(self._edges)
+            outage = observation.runtime_outage
+            if outage:
+                self._require_entity_type(nodes, outage.project_key, "Project")
+                if not observation.subject_entity_keys or not observation.evidence:
+                    raise ArchitectureGraphError("Runtime outage evidence requires component subjects and a source citation")
+                for key in observation.subject_entity_keys:
+                    self._require_entity_type(nodes, key, "RuntimeComponent")
+                    if self._direct_projects(nodes, edges, key) != {outage.project_key}:
+                        raise ArchitectureGraphError("Runtime outage subjects must belong exclusively to its project")
+                membership = ArchitectureLink(
+                    source_key=observation.key, target_key=outage.project_key,
+                    relationship_type="belongs_to_project",
+                    source=f"{_OBSERVATION_SOURCE_PREFIX}{observation.key}",
+                )
+                edges.insert(self._edge_payload(membership, observation.timestamp.isoformat()))
+
+            result = nodes.insert(self._entity_payload(observation), return_new=True)
             for key in linked_keys:
                 link = ArchitectureLink(
                     source_key=observation.key,
@@ -1856,6 +1873,56 @@ class ArangoArchitectureRepository:
             },
         )
         return next(iter(rows))
+
+    def project_runtime_impact(self, project: str, component: str | None) -> RuntimeImpact | None:
+        rows = self._database().aql.execute(
+            """
+            WITH @@nodes
+            LET owner = DOCUMENT(@project_id)
+            FILTER owner != null AND owner.entity_type == "Project"
+            LET components = (
+                FOR node, edge IN 1..1 ANY @project_id @@edges
+                    FILTER node.entity_type == "RuntimeComponent" AND node.index_state != "stale"
+                    FILTER edge.relationship_type IN ["belongs_to_project", "defines"]
+                    COLLECT key = node._key, name = node.name
+                    SORT LOWER(name), key
+                    RETURN {key, name}
+            )
+            LET selected = @component == null ? FIRST(components).key : @component
+            FILTER selected == null OR selected IN components[*].key
+            LET links = (
+                FOR edge IN @@edges
+                    FILTER edge.relationship_type == "depends_on"
+                    FILTER edge.source_key IN components[*].key AND edge.target_key IN components[*].key
+                    SORT edge.source_key, edge.target_key, edge.confidence DESC, edge.updated_at DESC, edge._key
+                    RETURN KEEP(edge, ["source_key", "target_key", "source", "confidence", "updated_at"])
+            )
+            LET outages = (
+                FOR obs IN @@nodes
+                    FILTER selected != null AND obs.entity_type == "Observation"
+                    FILTER obs.runtime_outage.project_key == @project
+                    FILTER selected IN NOT_NULL(obs.subject_entity_keys, [])
+                    SORT DATE_TIMESTAMP(NOT_NULL(obs.runtime_outage.started_at, obs.timestamp)) DESC, obs._key
+                    LIMIT 26
+                    RETURN MERGE(KEEP(obs, ["name", "source", "summary", "timestamp", "evidence", "runtime_outage"]),
+                                 {key: obs._key})
+            )
+            RETURN {components, selected, links, outages}
+            """,
+            bind_vars={"@nodes": self._entities, "@edges": self._edges, "project": project,
+                       "project_id": f"{self._entities}/{project}", "component": component},
+        )
+        row = next(iter(rows), None)
+        if row is None:
+            return None
+        links = [RuntimeDependency.model_validate(link) for link in row["links"]]
+        selected = row["selected"]
+        return RuntimeImpact(
+            components=row["components"], selected=selected,
+            dependencies=[link for link in links if link.source_key == selected],
+            dependent_paths=dependent_paths(selected, links) if selected else [],
+            outages=row["outages"][:25], outages_truncated=len(row["outages"]) > 25,
+        )
 
     def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None:
         rows = self._database().aql.execute(

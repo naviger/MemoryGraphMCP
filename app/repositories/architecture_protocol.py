@@ -26,6 +26,7 @@ from app.domain.project_guidance import (
     GuidanceRevision, GuidanceRevisionEvidence, GuidanceScope, GuidanceState, PublishedGuidance,
 )
 from app.domain.review_details import ProjectScope
+from app.domain.runtime_impact import RuntimeImpact
 from app.domain.test_drafts import FixWorkflow
 from app.domain.test_runs import RecurringTestFailures, TestRun, TestRunDetail, TestRunHistory
 
@@ -34,6 +35,8 @@ class ArchitectureRepository(Protocol):
     def ensure_storage_ready(self) -> None: ...
 
     def project_scope(self, key: str, *, include_details: bool = True) -> ProjectScope: ...
+
+    def project_runtime_impact(self, project: str, component: str | None) -> RuntimeImpact | None: ...
 
     def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None: ...
 

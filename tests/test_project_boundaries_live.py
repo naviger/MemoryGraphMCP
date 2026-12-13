@@ -101,6 +101,10 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
                 client, headers, "get_project_guidance", {"project_key": "beta"},
             )["isError"]
 
+        impact = client.get("/api/review/projects/alpha/runtime-impact", headers=reader)
+        assert impact.status_code == 200 and impact.json()["components"] == []
+        assert client.get("/api/review/projects/beta/runtime-impact", headers=reader).status_code == 403
+
         evidence = client.get("/api/review/projects/alpha/delivery-evidence", headers=reader)
         assert evidence.status_code == 200
         assert evidence.json() == {"components": [], "unassigned": [], "unassigned_count": 0}
@@ -453,3 +457,37 @@ def test_change_impact_joins_project_code_callers_runtime_and_linked_coverage(li
     assert [node.key for node in result.rules] == ["impact-adr"]
     assert [node.key for node in result.coverage] == ["impact-suite"]
     assert not graph.change_impact("beta", "impact-repo", ["app/api.py"]).coverage
+
+
+def test_runtime_impact_keeps_topology_separate_from_scoped_outage_evidence(live_projects):
+    from app.domain.architecture import ArchitectureLink, Observation, RuntimeComponent, RuntimeOutageEvidence
+    from app.domain.exceptions import ArchitectureGraphError
+
+    _, workspace, _ = live_projects
+    graph = workspace.graph
+    for key, project in (("db", "alpha"), ("api", "alpha"), ("ui", "alpha"), ("foreign", "beta")):
+        graph.put_entity(RuntimeComponent(key=key, name=key.upper()))
+        graph.put_link(ArchitectureLink(source_key=key, target_key=project,
+                                        relationship_type="belongs_to_project", source="fixture"))
+    for left, right in (("api", "db"), ("ui", "api"), ("db", "ui"), ("foreign", "db")):
+        graph.put_link(ArchitectureLink(source_key=left, target_key=right,
+                                        relationship_type="depends_on", source="fixture"))
+    observed = Observation(
+        key="database-drill", name="Database drill", source="test run", summary="API reported database unavailable.",
+        confidence=1, timestamp=datetime.now(timezone.utc), related_entity_keys=["alpha"],
+        subject_entity_keys=["db"], evidence=["Isolated recovery verification"],
+        runtime_outage=RuntimeOutageEvidence(project_key="alpha", classification="drill", environment="isolated"),
+    )
+    with pytest.raises(ArchitectureGraphError, match="exclusively"):
+        graph.add_observation(observed.model_copy(update={"subject_entity_keys": ["foreign"]}))
+    with pytest.raises(ArchitectureGraphError, match="source citation"):
+        graph.add_observation(observed.model_copy(update={"evidence": []}))
+    graph.add_observation(observed)
+    graph.add_observation(observed.model_copy(update={"key": "unstructured-note", "runtime_outage": None}))
+    view = graph.project_runtime_impact("alpha", "db")
+    assert [[edge.source_key for edge in path] for path in view.dependent_paths] == [["api"], ["ui", "api"]]
+    assert [edge.target_key for edge in view.dependencies] == ["ui"]
+    assert [(item.key, item.runtime_outage.classification) for item in view.outages] == [("database-drill", "drill")]
+    assert graph.project_runtime_impact("alpha", "foreign") is None
+    assert graph.project_runtime_impact("beta", "foreign").dependencies == []
+    assert graph.project_runtime_impact("beta", "foreign").outages == []
