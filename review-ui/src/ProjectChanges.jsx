@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
+import ChangeReview from './ChangeReview.jsx';
 
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const statusLabels = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' };
@@ -9,8 +10,24 @@ function GitHubLink({ href, children }) {
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-export default function ProjectChanges({ projectKey, token, onUnauthorized, active }) {
+export default function ProjectChanges({ projectKey, token, onUnauthorized, active, navigate }) {
   const [view, setView] = useState('pulls');
+  const [selection, setSelection] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const repository = params.get('review_repository');
+    const commit = params.get('review_commit');
+    return repository && /^[a-f0-9]{40}$/.test(commit ?? '') ? { repository, commit } : null;
+  });
+
+  function selectChange(change) {
+    setSelection(change);
+    const url = new URL(window.location.href);
+    for (const key of ['repository', 'commit']) {
+      if (change) url.searchParams.set(`review_${key}`, change[key]);
+      else url.searchParams.delete(`review_${key}`);
+    }
+    window.history.replaceState(window.history.state, '', url);
+  }
   const [repositoryKey, setRepositoryKey] = useState('');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -43,6 +60,9 @@ export default function ProjectChanges({ projectKey, token, onUnauthorized, acti
   const pulls = view === 'pulls';
 
   return <div className="change-history">
+    {active && selection && <ChangeReview key={`${selection.repository}/${selection.commit}`}
+      projectKey={projectKey} selection={selection} token={token} navigate={navigate}
+      onUnauthorized={onUnauthorized} onClose={() => selectChange(null)} />}
     <div className="change-toolbar">
       <div role="group" aria-label="Change history view">
         {[['pulls', 'Pull Requests'], ['commits', 'Commits']].map(([value, label]) => (
@@ -90,6 +110,11 @@ export default function ProjectChanges({ projectKey, token, onUnauthorized, acti
                         {change.status && statusLabels[change.status]}{change.status && change.commit && ' · '}
                         {change.commit && <code>{change.commit.slice(0, 8)}</code>}
                       </div>
+                      {change.commit && <button type="button" className="button outlined"
+                        aria-label={`Review ${change.title.split('\n')[0]}`}
+                        onClick={() => selectChange({ repository: change.repository_key, commit: change.commit })}>
+                        Review change
+                      </button>}
                     </td>
                     <td>{byKey.get(change.repository_key)?.name}</td>
                     <td>{change.author || 'Unknown'}</td>

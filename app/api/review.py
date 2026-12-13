@@ -48,7 +48,7 @@ from app.domain.models import (
     ReviewQueueQuery,
 )
 from app.domain.project_timeline import ProjectTimeline, ProjectTimelineQuery
-from app.domain.project_changes import ChangeView, ProjectChanges
+from app.domain.project_changes import ChangeReview, ChangeView, CommitSHA, ProjectChanges
 from app.domain.project_guidance import GuidanceApproval, GuidanceDraftInput, GuidanceEditor
 from app.domain.review_details import (
     ProjectOverview,
@@ -467,6 +467,21 @@ def build_review_router(
             raise HTTPException(503, "Project change history is unavailable")
         try:
             result = await changes.history(key, view, repository_key)
+        except LookupError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/change-review")
+    async def get_change_review(
+        key: MemoryKey, response: Response, repository_key: MemoryKey, commit: CommitSHA,
+    ) -> ChangeReview:
+        if changes is None:
+            raise HTTPException(503, "Project change review is unavailable")
+        try:
+            result = await changes.review(key, repository_key, commit)
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         if result is None:

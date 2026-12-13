@@ -21,7 +21,7 @@ from app.domain.architecture import (
 from app.domain.architecture_events import GraphEvent, GraphEventReceipt, TrackerActivity
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.knowledge_capture import CaptureReviewItem
-from app.domain.project_changes import BranchCleanup
+from app.domain.project_changes import BranchCleanup, ChangeFile, ChangeImpact
 from app.domain.project_guidance import (
     GuidanceRevision, GuidanceRevisionEvidence, GuidanceScope, GuidanceState, PublishedGuidance,
 )
@@ -38,6 +38,10 @@ class ArchitectureRepository(Protocol):
     def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None: ...
 
     def project_source_repositories(self, key: str) -> list[Repository]: ...
+
+    def change_impact(self, project: str, repository: str, paths: list[str]) -> ChangeImpact: ...
+
+    def captured_change_files(self, project: str, repository: str, commit: str) -> tuple[list[ChangeFile], bool]: ...
 
     def change_test_runs(
         self, project: str, repository: str, commits: list[str],

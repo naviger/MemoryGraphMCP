@@ -41,3 +41,48 @@ class ProjectChanges(BaseModel):
     changes: list[ProjectChange]
     unavailable_repositories: list[str]
     limit_per_repository: int
+
+
+class ChangeFile(BaseModel):
+    path: str
+    previous_path: str | None = None
+    status: str | None = None
+    additions: int | None = None
+    deletions: int | None = None
+
+
+class ChangeImpactEntity(BaseModel):
+    key: str
+    name: str
+    entity_type: str
+    source_path: str | None = None
+
+
+class ChangeImpact(BaseModel):
+    indexed_at: AwareDatetime | None = None
+    indexed_commits: list[str] = Field(default_factory=list)
+    matched_paths: list[str] = Field(default_factory=list)
+    callers: list[ChangeImpactEntity] = Field(default_factory=list)
+    components: list[ChangeImpactEntity] = Field(default_factory=list)
+    rules: list[ChangeImpactEntity] = Field(default_factory=list)
+    coverage: list[ChangeImpactEntity] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class ExactChangeCI(ChangeCI):
+    url: str | None = None
+    finished_at: AwareDatetime
+    counts_reported: bool
+    passed: int
+    failed: int
+    skipped: int
+
+
+class ChangeReview(BaseModel):
+    commit: CommitSHA
+    repository: ChangeRepository
+    file_source: Literal["github", "capture", "unavailable"]
+    files: list[ChangeFile]
+    files_truncated: bool
+    impact: ChangeImpact
+    exact_ci: ExactChangeCI | None = None

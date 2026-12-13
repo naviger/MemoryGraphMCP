@@ -309,8 +309,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
       ['Testing', <ProjectTesting projectKey={project.key} token={token} navigate={navigate}
         onUnauthorized={onUnauthorized} active={tab === 'Testing'}
         requestedRun={new URLSearchParams(window.location.search).get('run')} />],
-      ['Source Control', <ProjectChanges projectKey={project.key} token={token}
-        onUnauthorized={onUnauthorized} active={tab === 'Source Control'} />],
       ['Memory documents', <InventoryGroup title="Memory documents" items={project.documents} open renderItem={(doc) => (
         <>
           <PreviewLink entityKey={doc.key} navigate={navigate}>{doc.title}</PreviewLink>
@@ -350,6 +348,7 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({ query: '', asOf: '' });
   const showDelivery = tab === 'Delivery Evidence';
+  const independentTab = showDelivery || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -364,7 +363,7 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
   }
 
   useEffect(() => {
-    if (!projectKey || showDelivery) return;
+    if (!projectKey || independentTab) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ query: filters.query });
     if (filters.asOf) params.set('as_of', filters.asOf);
@@ -377,7 +376,7 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
         else setError(err.message);
       });
     return () => controller.abort();
-  }, [filters, projectKey, showDelivery, token, onUnauthorized]);
+  }, [filters, projectKey, independentTab, token, onUnauthorized]);
 
   const current = project?.key === projectKey ? project : null;
   return (
@@ -386,7 +385,7 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
         <header className="page-heading"><div><div className="heading-with-help"><h1>Project Overview</h1><ContextHelp topic={projectHelpTopics[tab]} /></div>
           <p>Manage project work and explore its architectural memory.</p></div></header>
         {!projectKey && <p className="muted">Choose a project in the top bar to browse its inventory.</p>}
-        {tab !== 'Timeline' && !showDelivery && <form className="detail ask-form" onSubmit={(event) => {
+        {tab !== 'Timeline' && !independentTab && <form className="detail ask-form" onSubmit={(event) => {
           event.preventDefault();
           setFilters({ query: query.trim(), asOf: new FormData(event.currentTarget).get('as_of') });
         }}>
@@ -402,12 +401,13 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
             </button>
           </div>
         </form>}
-        {projectKey && (showDelivery ? (
+        {projectKey && (independentTab ? (
           <>
             {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
-                navigate={navigate} onUnauthorized={onUnauthorized} />
+              {showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
+                navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
+                projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} active />}
             </ProjectSections></div>
           </>
         ) : error ? <p className="status error" role="alert">{error}</p>
