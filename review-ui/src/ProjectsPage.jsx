@@ -278,8 +278,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
     <PreviewLink entityKey={doc.key} navigate={navigate}>{doc.title}</PreviewLink>
   );
   const code = project.entities.filter((item) => CODE_TYPES.has(item.entity_type));
-  const group = TABS.find((name) => GROUPS[name].includes(tab));
-  const subtabs = GROUPS[group];
   const panels = [
       ['Token usage', tab === 'Token usage' && <TokenUsagePage projectKey={project.key}
         token={token} onUnauthorized={onUnauthorized} embedded />],
@@ -308,8 +306,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
         <RepositoryInventory items={code} renderEntity={renderEntity} navigate={navigate} searching={searching} />
         <InventoryGroup title="Cross-project dependencies" items={project.dependencies} renderItem={renderEntity} />
       </>],
-      ['Delivery Evidence', tab === 'Delivery Evidence' && <ProjectDeliveryEvidence key={project.key} projectKey={project.key}
-        token={token} navigate={navigate} onUnauthorized={onUnauthorized} />],
       ['Testing', <ProjectTesting projectKey={project.key} token={token} navigate={navigate}
         onUnauthorized={onUnauthorized} active={tab === 'Testing'}
         requestedRun={new URLSearchParams(window.location.search).get('run')} />],
@@ -326,7 +322,12 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
       ['Review', <ProjectReview projectKey={project.key} entities={project.entities} asOf={asOf} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} active={tab === 'Review'} />],
   ];
-  const panel = panels.find(([name]) => name === tab)?.[1];
+  return <ProjectSections tab={tab} setTab={setTab}>{panels.find(([name]) => name === tab)?.[1]}</ProjectSections>;
+}
+
+function ProjectSections({ tab, setTab, children }) {
+  const group = TABS.find((name) => GROUPS[name].includes(tab));
+  const subtabs = GROUPS[group];
   return <>
     <ProjectTabBar options={TABS} active={group} label="Project sections" prefix="project-section"
       select={(name) => setTab(GROUPS[name][0])} />
@@ -336,18 +337,19 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
         <ProjectTabBar options={subtabs} active={tab} label={`${group} sections`} prefix="project-subsection"
           select={setTab} />
         <div role="tabpanel" id={`project-subsection-panel-${tabSlug(tab)}`}
-          aria-labelledby={`project-subsection-tab-${tabSlug(tab)}`}>{panel}</div>
-      </> : panel}
+          aria-labelledby={`project-subsection-tab-${tabSlug(tab)}`}>{children}</div>
+      </> : children}
     </section>
   </>;
 }
 
-export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requestedTab }) {
+export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab }) {
   const [project, setProject] = useState(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(() => projectTab(requestedTab));
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({ query: '', asOf: '' });
+  const showDelivery = tab === 'Delivery Evidence';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -362,7 +364,7 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
   }
 
   useEffect(() => {
-    if (!projectKey) return;
+    if (!projectKey || showDelivery) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ query: filters.query });
     if (filters.asOf) params.set('as_of', filters.asOf);
@@ -375,7 +377,7 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
         else setError(err.message);
       });
     return () => controller.abort();
-  }, [filters, projectKey, token, onUnauthorized]);
+  }, [filters, projectKey, showDelivery, token, onUnauthorized]);
 
   const current = project?.key === projectKey ? project : null;
   return (
@@ -384,7 +386,7 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
         <header className="page-heading"><div><div className="heading-with-help"><h1>Project Overview</h1><ContextHelp topic={projectHelpTopics[tab]} /></div>
           <p>Manage project work and explore its architectural memory.</p></div></header>
         {!projectKey && <p className="muted">Choose a project in the top bar to browse its inventory.</p>}
-        {tab !== 'Timeline' && <form className="detail ask-form" onSubmit={(event) => {
+        {tab !== 'Timeline' && !showDelivery && <form className="detail ask-form" onSubmit={(event) => {
           event.preventDefault();
           setFilters({ query: query.trim(), asOf: new FormData(event.currentTarget).get('as_of') });
         }}>
@@ -400,7 +402,15 @@ export function ProjectsPage({ projectKey, token, navigate, onUnauthorized, requ
             </button>
           </div>
         </form>}
-        {projectKey && (error ? <p className="status error" role="alert">{error}</p>
+        {projectKey && (showDelivery ? (
+          <>
+            {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
+            <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
+              <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
+                navigate={navigate} onUnauthorized={onUnauthorized} />
+            </ProjectSections></div>
+          </>
+        ) : error ? <p className="status error" role="alert">{error}</p>
           : current ? (
             <>
               <div className="page-heading">

@@ -483,7 +483,7 @@ function App() {
           )}
           {session && (
             <div hidden={route?.destination !== 'projects'}>
-              <ProjectsPage key={projectKey} projectKey={projectKey} token={token} requestedTab={route?.tab}
+              <ProjectsPage key={projectKey} projectKey={projectKey} projectName={projectName} token={token} requestedTab={route?.tab}
                 navigate={navigate} onUnauthorized={expireSession} />
             </div>
           )}
