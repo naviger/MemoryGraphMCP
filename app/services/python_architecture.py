@@ -53,6 +53,7 @@ class _Scope:
     parents: tuple[str, ...] = ()
     imports: dict[str, str] = field(default_factory=dict)
     references: set[str] = field(default_factory=set)
+    routes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -64,7 +65,8 @@ class _PythonFile:
     scopes: list[_Scope] = field(default_factory=list)
     class_roles: dict[str, str] = field(default_factory=dict)
     symbols: dict[str, str] = field(default_factory=dict)
-    routes: dict[str, str] = field(default_factory=dict)
+    router_constructors: set[str] = field(default_factory=set)
+    constants: dict[str, str] = field(default_factory=dict)
 
 
 class _Index:
@@ -138,7 +140,7 @@ class _Declarations(ast.NodeVisitor):
 
     def _visit_body(self, node: ast.AST, key: str, parents: tuple[str, ...]) -> None:
         previous = self.scope
-        scope = _Scope(key, parents, dict(previous.imports))
+        scope = _Scope(key, parents, dict(previous.imports), routes=dict(previous.routes))
         self.file.scopes.append(scope)
         self.scope = scope
         self.generic_visit(node)
@@ -177,7 +179,7 @@ class _Declarations(ast.NodeVisitor):
             return None
         receiver = _dotted(decorator.func.value)
         method = decorator.func.attr
-        if receiver not in self.file.routes or method not in _HTTP_METHODS:
+        if receiver not in self.scope.routes or method not in _HTTP_METHODS:
             return None
         path = _literal_string(
             decorator.args[0]
@@ -186,7 +188,7 @@ class _Declarations(ast.NodeVisitor):
         )
         if path is None or not path.startswith("/"):
             return None
-        path = self.file.routes[receiver].rstrip("/") + path
+        path = self.scope.routes[receiver].rstrip("/") + path
         name = f"{method.upper()} {path}"
         return ApiEndpoint(
             key=architecture_key(function_key, method, path),
@@ -196,6 +198,15 @@ class _Declarations(ast.NodeVisitor):
             source_path=self.file.path,
             metadata={"line": decorator.lineno, "router": receiver},
         )
+
+    def visit_Assign(self, node: ast.Assign) -> None:
+        if isinstance(node.value, ast.Call) and _dotted(node.value.func) in self.file.router_constructors:
+            value = next((kw.value for kw in node.value.keywords if kw.arg == "prefix"), None)
+            prefix = _route_prefix(value, self.file.constants)
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    self.scope.routes[target.id] = prefix
+        self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
@@ -286,7 +297,7 @@ class _Declarations(ast.NodeVisitor):
             self.scope.references.add(node.id)
 
 
-def _routers(tree: ast.Module) -> dict[str, str]:
+def _router_constructors(tree: ast.Module) -> set[str]:
     constructors: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.ImportFrom) and node.module == "fastapi" and node.level == 0:
@@ -302,22 +313,18 @@ def _routers(tree: ast.Module) -> dict[str, str]:
                 if alias.name == "fastapi"
                 for name in ("FastAPI", "APIRouter")
             )
-    routers = {}
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign):
-            targets, value = [node.target], node.value
-        else:
-            continue
-        if isinstance(value, ast.Call) and _dotted(value.func) in constructors:
-            prefix = _literal_string(
-                next((kw.value for kw in value.keywords if kw.arg == "prefix"), None)
-            )
-            routers.update(
-                {target.id: prefix or "" for target in targets if isinstance(target, ast.Name)}
-            )
-    return routers
+    return constructors
+
+
+def _route_prefix(node, constants):
+    if isinstance(node, ast.Name):
+        return constants.get(node.id, "")
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            _route_prefix(part.value if isinstance(part, ast.FormattedValue) else part, constants)
+            for part in node.values
+        )
+    return _literal_string(node) or ""
 
 
 def _module_name(path: PurePosixPath) -> str:
@@ -397,7 +404,14 @@ class PythonArchitectureIndexer:
                 )
             )
             index.link(file_key, module_key, "defines")
-            file = _PythonFile(relative, name, module_key, routes=_routers(tree))
+            constants = {
+                target.id: value
+                for statement in tree.body if isinstance(statement, ast.Assign)
+                if (value := _literal_string(statement.value)) is not None
+                for target in statement.targets if isinstance(target, ast.Name)
+            }
+            file = _PythonFile(relative, name, module_key,
+                               router_constructors=_router_constructors(tree), constants=constants)
             _Declarations(index, file).visit(tree)
             files.append(file)
             if path.name.startswith("test_") or path.name.endswith("_test.py"):

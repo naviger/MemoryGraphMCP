@@ -11,7 +11,9 @@ from app.domain.architecture import (
     Agent,
     ArchitectureLink,
     Artifact,
+    CodeRevision,
     Constraint,
+    Deployment,
     Execution,
     Goal,
     Observation,
@@ -238,6 +240,8 @@ class ProjectWorkspaceRepository:
                         if not adr.get("memory_key") or self.graph._direct_projects(nodes, edges, adr_key) != {project}:
                             raise ArchitectureGraphError("Implementation ADRs must be linked directly to this project")
                         related.append(adr_key)
+                    if commit.delivery == "deployed":
+                        self.record_deployment(tx, project, key, commit, ci_runs, now)
                     captured = nodes.get(capture_key)
                     if (captured and captured["entity_type"] == "Observation"
                             and captured.get("metadata", {}).get("capture_project") == project):
@@ -255,6 +259,25 @@ class ProjectWorkspaceRepository:
             task = task.model_copy(update=changes)
             self.put(tx, task)
         return task
+
+    def record_deployment(self, tx, project, task_key, commit, ci_runs, verified_at):
+        deployment = Deployment(
+            key=architecture_key("deployment", project, task_key, commit.repository_key, commit.sha),
+            name=f"Verified deployment · {commit.sha[:12]}", project_key=project,
+            revision=CodeRevision(repository_key=commit.repository_key, commit=commit.sha),
+            evidence_url=str(commit.delivery_url), verified_at=verified_at,
+        )
+        self.graph.put_delivery_node(tx, deployment, commit.repository_key, verified_at)
+        self.link(tx, task_key, deployment.key, "produced", verified_at)
+        nodes = tx.collection(self.graph._entities)
+        for run in ci_runs:
+            if run["repository_key"] != commit.repository_key or run["commit"] != commit.sha:
+                continue
+            run_key = architecture_key(
+                "test-run", run["source"], run["repository_key"], run["run_id"],
+            )
+            if run["status"] == "passed" and nodes.get(run_key):
+                self.link(tx, deployment.key, run_key, "validated_by", verified_at)
 
     def task_completion_evidence(self, task: Task) -> TaskCompletionEvidence | None:
         if task.status != "done":

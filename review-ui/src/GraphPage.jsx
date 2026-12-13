@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { GraphDiagram, NodeMarker } from './GraphDiagram.jsx';
-import { CATEGORIZED_TYPES, NODE_TYPE_CATEGORIES } from './nodeCategories.js';
+import { CATEGORIZED_TYPES, NODE_TYPE_CATEGORIES, nodeTypeLabel } from './nodeCategories.js';
 
 const NO_RELATIONSHIPS = {};
 
@@ -32,7 +32,7 @@ function NodeTypeCategory({ name, members, hiddenTypes, onToggle, onToggleCatego
       <ul id={listId} hidden={!expanded}>{members.map((type) => (
         <li key={type}><label>
           <input type="checkbox" checked={!hiddenTypes.includes(type)} onChange={() => onToggle(type)} />
-          <NodeMarker type={type} />{type}
+          <NodeMarker type={type} />{nodeTypeLabel(type)}
         </label></li>
       ))}</ul>
     </div>
@@ -60,7 +60,7 @@ function NodeTypeFilters({ types, hiddenTypes, onToggle, onToggleCategory, onRes
 }
 
 function EntityName({ entity }) {
-  return <><span className="graph-kind">{entity.entity_type}{entity.role && ` · ${entity.role}`}</span>
+  return <><span className="graph-kind">{nodeTypeLabel(entity.entity_type, entity.role)}</span>
     <strong>{entity.name}</strong>{entity.source_path && <small>{entity.source_path}</small>}</>;
 }
 
@@ -75,7 +75,7 @@ export function GraphPage({ initialFocus, projectKey, token, navigate, onUnautho
   const [selected, setSelected] = useState(null);
   const selectionTrigger = useRef(null);
   const [hops, setHops] = useState('4');
-  const [hiddenTypes, setHiddenTypes] = useState([]);
+  const [hiddenTypes, setHiddenTypes] = useState(['Module', 'Class', 'Function']);
   const [graph, setGraph] = useState(null);
   const [graphError, setGraphError] = useState('');
   const types = model?.entity_types ?? [];

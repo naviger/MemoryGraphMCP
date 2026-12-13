@@ -26,6 +26,9 @@ EntityType = Literal[
     "ApiEndpoint",
     "DatabaseCollection",
     "TestSuite",
+    "TestRun",
+    "Deployment",
+    "RuntimeComponent",
     "Constraint",
     "Goal",
     "Risk",
@@ -198,6 +201,27 @@ class TestSuite(ArchitectureNode):
     entity_type: Literal["TestSuite"] = "TestSuite"
 
 
+class TestRunNode(ArchitectureNode):
+    entity_type: Literal["TestRun"] = "TestRun"
+    project_key: MemoryKey
+    revision: CodeRevision
+    run_id: str
+    status: Literal["passed", "failed", "cancelled"]
+    finished_at: AwareDatetime
+
+
+class Deployment(ArchitectureNode):
+    entity_type: Literal["Deployment"] = "Deployment"
+    project_key: MemoryKey
+    revision: CodeRevision
+    verified_at: AwareDatetime
+    evidence_url: str
+
+
+class RuntimeComponent(ArchitectureNode):
+    entity_type: Literal["RuntimeComponent"] = "RuntimeComponent"
+
+
 ConstraintRule = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4_000)
 ]
@@ -317,6 +341,7 @@ class ObservationInput(BaseModel):
 class Observation(ArchitectureNode):
     entity_type: Literal["Observation"] = "Observation"
     source: EntityName
+    kind: Literal["commit", "pull_request", "ci", "task_outcome", "finding", "other"]
     summary: ObservationSummary
     confidence: float = Field(ge=0, le=1)
     timestamp: AwareDatetime
@@ -324,6 +349,24 @@ class Observation(ArchitectureNode):
     recorded_by: str | None = None
     evidence: list[Evidence] = Field(default_factory=list, max_length=50)
     suggestions: list[CaptureSuggestion] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="before")
+    @classmethod
+    def classify_source(cls, values):
+        if not isinstance(values, dict) or values.get("kind"):
+            return values
+        source = values.get("source")
+        if not isinstance(source, str):
+            return values
+        if source in {"commit", "pull_request", "ci"}:
+            kind = source
+        elif source in {"project-workspace", "task"}:
+            kind = "task_outcome"
+        elif source in {"conversation", "adr", "index", "constraint"}:
+            kind = "other"
+        else:
+            kind = "finding"
+        return {**values, "kind": kind}
 
 
 class Execution(ArchitectureNode):
@@ -384,6 +427,9 @@ ArchitectureEntity = Annotated[
     | ApiEndpoint
     | DatabaseCollection
     | TestSuite
+    | TestRunNode
+    | Deployment
+    | RuntimeComponent
     | Constraint
     | Goal
     | Risk

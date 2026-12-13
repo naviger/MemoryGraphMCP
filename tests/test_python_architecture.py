@@ -158,3 +158,28 @@ def test_git_index_reads_committed_blobs_even_after_worktree_changes(tmp_path):
     (tmp_path / "untracked.py").write_text("pass\n")
     assert load_commit_sources(tmp_path, first) == (first, {"api.py": "def first(): pass\n"})
     assert load_commit_sources(tmp_path, "HEAD")[1] == {"api.py": "def second(): pass\n"}
+
+
+def test_indexer_captures_routes_inside_a_factory_without_reusing_local_routers():
+    bundle = PythonArchitectureIndexer().build("router-factory", {"api.py": """
+from fastapi import APIRouter
+
+PREFIX = "/api"
+
+def factory():
+    router = APIRouter(prefix=f"{PREFIX}/projects")
+
+    @router.get("/{project}/report")
+    async def report():
+        pass
+
+def other():
+    router = object()
+
+    @router.get("/not-a-route")
+    def unrelated():
+        pass
+"""})
+    assert [node.path for node in bundle.entities if isinstance(node, ApiEndpoint)] == [
+        "/api/projects/{project}/report",
+    ]

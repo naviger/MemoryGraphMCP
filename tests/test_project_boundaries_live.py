@@ -287,3 +287,47 @@ def test_retention_report_counts_protection_without_writes(application_module, l
             "aged": 1, "protected": 0, "unknown_age": 0, "within_window": 1,
         }
     assert (journal.count(), nodes.count(), edges.count()) == before
+
+
+def test_delivery_evidence_appears_in_the_project_graph(live_projects):
+    from app.domain.architecture import ArchitectureLink, Repository
+    from app.domain.test_runs import TestRun
+    from scripts.refresh_memorygraph_inventory import refresh
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    graph.put_entity(Repository(key="audit-source", name="Audit source", role="source"))
+    graph.put_link(ArchitectureLink(
+        source_key="alpha", target_key="audit-source", relationship_type="defines",
+        source="fixture",
+    ))
+    sha = "a" * 40
+    run = TestRun(
+        project_key="alpha", repository_key="audit-source", commit=sha, run_id="42:1",
+        status="passed", finished_at=datetime.now(timezone.utc),
+        passed=3, failed=0, skipped=0, failures=[],
+    )
+    assert graph.put_test_run(run) == run
+    assert graph.put_test_run(run) == run
+    workspace.task_update("alpha", tasks["alpha"].key, TaskUpdate(
+        status="done", outcome="Verified in the fixture stack",
+        commits=[{"repository_key": "audit-source", "sha": sha,
+                  "delivery": "deployed", "delivery_url": "https://example.test/evidence"}],
+    ), "fixture")
+    for _ in range(2):
+        result = refresh("alpha", "audit-source", settings, {
+            "paths": {"/api/review/projects/{project}/audit-export": {"get": {}}},
+        })
+        assert result["test_runs"] == result["deployments"] == 1
+    scoped = workspace.entities("alpha")
+    test_run, = [node for node in scoped if node.entity_type == "TestRun"]
+    deployment, = [node for node in scoped if node.entity_type == "Deployment"]
+    assert graph.read_entity(test_run.key).revision == graph.read_entity(deployment.key).revision
+    assert graph.read_entity(test_run.key).revision.commit == sha
+    assert "RuntimeComponent" in {node.entity_type for node in scoped}
+    assert "ApiEndpoint" in {node.entity_type for node in workspace.entities("alpha")}
+    assert all(node.entity_type not in {"TestRun", "Deployment"}
+               for node in workspace.entities("beta"))
+    links = graph._database().collection(graph._edges).find({"source_key": deployment.key})
+    assert any(edge["relationship_type"] == "validated_by" and edge["target_key"] == test_run.key
+               for edge in links)
