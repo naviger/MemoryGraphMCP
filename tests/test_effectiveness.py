@@ -48,8 +48,12 @@ def test_estimates_use_only_comparable_rows_and_cited_effort():
         ]),
     ], 5)
     assert estimates["token_savings"].value == 150
-    assert estimates["token_savings"].confidence == .33
+    assert estimates["token_savings"].confidence is None
+    assert estimates["token_savings"].baseline_coverage.model_dump() == {
+        "numerator": 2, "denominator": 3, "percent": 66.7,
+    }
     assert estimates["context_reduction_percent"].value == 37.5
+    assert estimates["context_reduction_percent"].observed_range == (-50.0, 66.7)
     assert estimates["model_cost_avoided"].value == .00075
     assert estimates["engineering_hours_avoided"].value == 3
     assert estimates["engineering_hours_avoided"].confidence == .6

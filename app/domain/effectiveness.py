@@ -108,6 +108,8 @@ class Estimate(BaseModel):
     confidence: float | None
     samples: int
     methodology: str
+    baseline_coverage: Rate | None = None
+    observed_range: tuple[float, float] | None = None
 
 
 class DeliveryWeek(BaseModel):

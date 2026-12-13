@@ -89,21 +89,27 @@ def memory_quality(reports: list[DevelopmentOutcome]) -> MemoryQuality:
 
 def economics(events: list[dict], reports: list[DevelopmentOutcome], price: float | None) -> dict[str, Estimate]:
     retrievals = [row for row in events if row["event_type"] == "retrieval.usage"]
-    compared = [row for row in retrievals if row.get("savings_tokens") is not None]
+    compared = [
+        row for row in retrievals
+        if row.get("savings_tokens") is not None and row["context_tokens"] + row["savings_tokens"] > 0
+    ]
     saved = sum(row["savings_tokens"] for row in compared)
     baseline = sum(row["context_tokens"] + row["savings_tokens"] for row in compared)
-    # A model-independent estimator has a 0.5 confidence ceiling. Coverage scales it.
-    confidence = round(0.5 * len(compared) / len(retrievals), 2) if compared else None
+    coverage = rate(len(compared), len(retrievals))
+    reductions = [100 * row["savings_tokens"] / (row["context_tokens"] + row["savings_tokens"])
+                  for row in compared]
     result = {
-        "token_savings": Estimate(value=saved if compared else None, confidence=confidence, samples=len(compared),
+        "token_savings": Estimate(value=saved if compared else None, confidence=None, samples=len(compared),
+                                 baseline_coverage=coverage,
                                  methodology="Sum of comparable full-document baseline minus delivered context estimates."),
         "context_reduction_percent": Estimate(
             value=round(100 * saved / baseline, 1) if baseline else None,
-            confidence=confidence if baseline else None, samples=len(compared),
-            methodology="Aggregate net token savings divided by the comparable full-context baseline."),
+            confidence=None, samples=len(compared), baseline_coverage=coverage,
+            observed_range=(round(min(reductions), 1), round(max(reductions), 1)) if reductions else None,
+            methodology="Aggregate net token savings divided by the comparable full-context baseline. The observed range is the lowest and highest per-request reduction."),
         "model_cost_avoided": Estimate(
             value=round(saved * price / 1_000_000, 6) if compared and price is not None else None,
-            confidence=confidence if price is not None else None, samples=len(compared),
+            confidence=None, samples=len(compared), baseline_coverage=coverage,
             methodology="Net input tokens saved times the supplied USD price per million input tokens."),
     }
     hours = [item for report in reports for item in report.avoided_effort]
@@ -423,6 +429,6 @@ class EffectivenessService:
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
                 "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",
                 "memory_quality": "Reviewer-scored pairs require the same repository, case ID, model, setup, base revision, and expected evidence. Decision and revision rates count a missing citation as incorrect. Corrections are compared only when both runs completed and both counts are recorded. Evaluation trials are excluded from delivery totals.",
-                "economics": "Token confidence has a 0.5 ceiling for model-independent estimates and is scaled by baseline coverage. Effort confidence comes from cited writer estimates. Missing evidence produces a blank metric.",
+                "economics": "Baseline coverage is the share of recorded retrievals with a usable full-document baseline. The model-independent estimates and their observed range describe measured requests. Effort confidence comes from cited writer estimates.",
             },
         )
