@@ -8,6 +8,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from pydantic import BaseModel, model_validator
 
+from app.domain.keycloak_audit import KEYCLOAK_AUDIT_EVENT
+
 
 AUDIT_EVENT_TYPES = (
     "task.upserted",
@@ -15,6 +17,7 @@ AUDIT_EVENT_TYPES = (
     "test.run.finished",
     "project.guidance.published",
     "project.audit.exported",
+    KEYCLOAK_AUDIT_EVENT,
 )
 AUDIT_EXPORT_LIMIT = 10_000
 
@@ -37,18 +40,19 @@ def build_audit_bundle(project, window, events):
         for event in events
     )
     manifest = {
-        "schema_version": 1,
+        "schema_version": 2,
         "project_key": project,
         "window": {
             **window.model_dump(mode="json"),
             "timezone": "UTC",
             "end_exclusive": True,
-            "basis": "recorded_at for tracker and CI events; published_at for guidance",
+            "basis": "recorded_at for tracker and CI events; published_at for guidance; Keycloak event time for imported membership changes",
         },
         "event_types": AUDIT_EVENT_TYPES,
         "coverage_limits": [
             "Tracker task events, CI outcomes, guidance publications, and prior export receipts",
-            "No local workspace-only task changes, identity-provider events, or unattributed records",
+            "Keycloak coverage is limited to imported direct membership grants and revocations for configured project groups",
+            "No local workspace-only task changes, other identity-provider events, or unattributed records",
             "No raw payloads, prompts, guidance text, credential data, or usage receipts",
         ],
         "events": {

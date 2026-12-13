@@ -52,6 +52,7 @@ from app.domain.effectiveness import DevelopmentOutcome, OutcomeReceipt
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.evidence_queries import ObservationSubject, ObservationSubjects
 from app.domain.exceptions import ArchitectureGraphError
+from app.domain.keycloak_audit import KEYCLOAK_AUDIT_EVENT, KeycloakAccessAuditEvent
 from app.domain.knowledge_capture import CaptureReviewItem, SuggestionDecision, SuggestionResolution
 from app.domain.project_changes import BranchCleanup, ChangeFile, ChangeImpact
 from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery, TimelineTestDay
@@ -866,6 +867,32 @@ class ArangoArchitectureRepository:
             })
             return receipt
 
+    def record_keycloak_access_audit(self, events: list[KeycloakAccessAuditEvent], projects: set[str]) -> int:
+        """Record one bounded batch atomically with immutable provider identity."""
+        inserted = 0
+        recorded_at = datetime.now(UTC).isoformat()
+        with self._transaction(with_events=True) as tx:
+            nodes = tx.collection(self._entities)
+            journal = tx.collection(self._events)
+            for project in sorted(projects):
+                self._require_entity_type(nodes, project, "Project")
+            for event in events:
+                if event.project_key not in projects:
+                    raise ArchitectureGraphError("Keycloak event does not have a configured project")
+                data = {
+                    "event_type": KEYCLOAK_AUDIT_EVENT,
+                    **event.model_dump(mode="json"),
+                }
+                key = architecture_key("keycloak-admin-event", event.realm_id, str(event.provider_event_id))
+                existing = journal.get(key)
+                if existing is not None:
+                    if any(existing.get(field) != value for field, value in data.items()):
+                        raise ArchitectureGraphError("A Keycloak event already has different audit evidence")
+                    continue
+                journal.insert({"_key": key, **data, "recorded_at": recorded_at})
+                inserted += 1
+        return inserted
+
     def project_audit_events(self, project, start, end):
         database = self._database()
         self._require_entity_type(database.collection(self._entities), project, "Project")
@@ -876,7 +903,8 @@ class ArangoArchitectureRepository:
                 FILTER event.project_key == @project AND event.event_type IN @types
                 LET guidance = event.event_type == "project.guidance.published"
                 LET ci = event.event_type == "test.run.finished"
-                LET at = DATE_TIMESTAMP(guidance ? event.published_at : event.recorded_at)
+                LET keycloak = event.event_type == @keycloak
+                LET at = DATE_TIMESTAMP(keycloak ? event.occurred_at : guidance ? event.published_at : event.recorded_at)
                 FILTER at >= DATE_TIMESTAMP(@start) AND at < DATE_TIMESTAMP(@end)
                 SORT at ASC, event._key ASC
                 LIMIT @limit
@@ -888,6 +916,19 @@ class ArangoArchitectureRepository:
                         start: event.start,
                         end: event.end,
                         records: event.records
+                    }
+                    : keycloak
+                    ? {
+                        source: "keycloak",
+                        provider_event_id: event.provider_event_id,
+                        realm_id: event.realm_id,
+                        actor_realm_id: event.actor_realm_id,
+                        actor_id: event.actor_id,
+                        target_id: event.target_id,
+                        group_id: event.group_id,
+                        action: event.action,
+                        permission: event.permission,
+                        outcome: "applied"
                     }
                     : guidance
                     ? {actor_id: event.approved_by, guidance_version: event.version}
@@ -909,6 +950,7 @@ class ArangoArchitectureRepository:
                 "@events": self._events,
                 "project": project,
                 "types": list(AUDIT_EVENT_TYPES),
+                "keycloak": KEYCLOAK_AUDIT_EVENT,
                 "start": start.isoformat() + "T00:00:00Z",
                 "end": end.isoformat() + "T00:00:00Z",
                 "limit": AUDIT_EXPORT_LIMIT + 1,

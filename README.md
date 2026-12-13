@@ -626,12 +626,60 @@ checksum, plus the ordered `events.jsonl` file. Tracker and CI events use their
 recorded time; guidance uses its publication time.
 
 The export covers tracker task events, CI outcomes and project guidance
-publications. It excludes local workspace-only task changes, identity-provider
-activity, unattributed events, raw payloads and guidance text. The endpoint
+publications, plus imported Keycloak project-group grants and revocations. It
+excludes local workspace-only task changes, other identity-provider activity,
+unattributed events, raw payloads and guidance text. The endpoint
 persists an audit receipt for each generated bundle or rejected export window
 that exceeded the record limit. Subsequent exports can include those receipts.
 The receipt describes bundle generation rather than client download completion.
 The endpoint does not retain the ZIP on the server.
+
+#### Import Keycloak project-access audit events
+
+Enable **Save admin events** in the Keycloak realm. Event representations are
+unnecessary. Use a dedicated confidential client with service accounts enabled
+and the realm-management `view-events` role scoped to that client. On Keycloak
+26.8.2 and later, assign the built-in `kc-admin-api` scope as a default client
+scope so the token is issued for the Admin API. The importer reads the Admin
+Events feed. It does not change users, group memberships, project authorization,
+or retention.
+
+Bind immutable Keycloak group IDs to the project and permission that the realm
+actually emits in its configured project-grants claim. Use a separate binding
+for each managed group and preserve that meaning over the lifetime of the group.
+This covers direct group membership additions and removals. It does not infer
+grant changes from token contents, user attribute updates, role or group edits,
+or membership in unconfigured groups. A membership removal does not rule out
+access through another grant.
+
+Save the source configuration outside the repository:
+
+```json
+{
+  "base_url": "https://keycloak.example",
+  "realm": "example",
+  "realm_id": "example-realm-id",
+  "groups": [
+    {"group_id": "433c5222-199d-4876-a340-a308663e86e2", "project_key": "your-project-key", "permission": "read"}
+  ]
+}
+```
+
+Set `MGMCP_KEYCLOAK_AUDIT_CLIENT_ID` and `MGMCP_KEYCLOAK_AUDIT_CLIENT_SECRET`
+in the operator process. Run from an environment configured with the target
+MemoryGraphMCP database settings:
+
+```sh
+python -m scripts.import_keycloak_audit --source /secure/keycloak-audit-source.json \
+  --start 2026-01-01T00:00:00Z --end 2026-01-01T01:00:00Z
+```
+
+Use settled UTC windows of at most 24 hours. The start is inclusive and the end
+is exclusive. A window taking more than 1,000 events is rejected without
+importing a partial batch. Split that window and retry. The import is
+operator-run and safe to replay, including overlapping windows. Excluded rows
+are counted without retaining their payloads. Project exports use Keycloak's
+event time and include opaque actor and target IDs for the attributed project.
 
 Administrators can preview the proposed age rules using
 `GET /api/review/projects/{project}/retention-report`. The API returns aggregate
