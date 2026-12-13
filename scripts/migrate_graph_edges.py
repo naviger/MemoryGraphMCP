@@ -29,7 +29,10 @@ def migrate(graph, *, apply=False):
             (edge["source_key"], edge["target_key"]): edge
             for edge in edges if edge["relationship_type"] == "produced"
             and nodes.get(edge["source_key"], {}).get("entity_type") == "Task"
-            and nodes.get(edge["target_key"], {}).get("kind") == "task_outcome"
+            and nodes.get(edge["target_key"], {}).get("entity_type") == "Observation"
+            and (nodes[edge["target_key"]].get("kind") == "task_outcome"
+                 or (nodes[edge["target_key"]].get("source") == "project-workspace"
+                     and edge["source"] == "project-workspace"))
         }
         about_pairs = {
             (edge["source_key"], edge["target_key"]) for edge in edges
