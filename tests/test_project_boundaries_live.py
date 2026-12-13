@@ -350,6 +350,8 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     assert all(item.deployment.key == deployment.key and item.ci_status == "verified"
                and item.ci_run.key == test_run.key for item in deployed.values())
     assert evidence.unassigned_count == 0
+    assert graph.project_delivery_evidence("alpha", sha) == evidence
+    assert all(item.evidence is None for item in graph.project_delivery_evidence("alpha", "b" * 40).components)
     assert graph.project_delivery_evidence("beta").components == []
     assert graph.project_delivery_evidence("missing") is None
     other_run = run.model_copy(update={"run_id": "43:1", "commit": "b" * 40})
@@ -491,3 +493,45 @@ def test_runtime_impact_keeps_topology_separate_from_scoped_outage_evidence(live
     assert graph.project_runtime_impact("alpha", "foreign") is None
     assert graph.project_runtime_impact("beta", "foreign").dependencies == []
     assert graph.project_runtime_impact("beta", "foreign").outages == []
+
+def test_saved_evidence_subjects_and_relationships_are_project_scoped(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink, CodeRevision, Observation, Repository, RuntimeComponent
+
+    settings, workspace, _ = live_projects
+    graph = workspace.graph
+    for key, project in (("local", "alpha"), ("foreign", "beta")):
+        graph.put_entity(RuntimeComponent(key=key, name=key))
+        graph.put_link(ArchitectureLink(source_key=key, target_key=project,
+                                        relationship_type="belongs_to_project", source="fixture"))
+    graph.put_entity(Repository(key="source", name="Source", role="source"))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key="source", relationship_type="defines", source="fixture"))
+    sha = "a" * 40
+    note = Observation(
+        key="finding", name="Finding", source="fixture", summary="Verified subject.",
+        confidence=1, timestamp=datetime.now(timezone.utc), related_entity_keys=["alpha"],
+        subject_entity_keys=["local", "foreign"], evidence=["https://example.test/evidence"],
+        source_revision=CodeRevision(repository_key="source", commit=sha),
+    )
+    graph.add_observation(note)
+    graph.put_link(ArchitectureLink(source_key="local", target_key="foreign",
+                                    relationship_type="depends_on", source="fixture"))
+    with TestClient(application_module.create_application(settings)) as client:
+        headers = headers_for(settings, "reader", "read")
+        base = "/api/review/projects/alpha"
+        subjects = client.get(f"{base}/observation-subjects", params={"revision": sha}, headers=headers)
+        assert subjects.status_code == 200
+        observation, = subjects.json()["observations"]
+        assert [subject["key"] for subject in observation["subjects"]] == ["local"]
+        assert observation["source_revision"]["commit"] == sha
+        assert observation["evidence"] == ["https://example.test/evidence"]
+        other = client.get(f"{base}/observation-subjects", params={"revision": "b" * 40}, headers=headers)
+        assert other.json()["observations"] == []
+        params = {"source": "finding", "target": "local", "kind": "about"}
+        relationship = client.get(f"{base}/relationship", params=params, headers=headers)
+        assert relationship.status_code == 200
+        path, = relationship.json()["paths"]
+        edge, = path["relationships"]
+        assert (edge["source_key"], edge["relationship_type"], edge["target_key"]) == ("finding", "about", "local")
+        assert client.get(f"{base}/relationship", params={**params, "target": "foreign"}, headers=headers).status_code == 404
+        assert client.get(f"{base}/relationship", params={**params, "provenance": "unknown"}, headers=headers).status_code == 404
+        assert client.get("/api/review/projects/beta/observation-subjects", headers=headers).status_code == 403

@@ -9,6 +9,7 @@ import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
 import ProjectDeliveryEvidence from './ProjectDeliveryEvidence.jsx';
 import ProjectRuntimeImpact from './ProjectRuntimeImpact.jsx';
+import ProjectEvidenceQueries from './ProjectEvidenceQueries.jsx';
 import { ProjectHealth, ProjectTesting } from './ProjectTesting.jsx';
 import { ProjectTimeline } from './ProjectTimeline.jsx';
 import { Network, Search } from 'lucide-react';
@@ -128,7 +129,7 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
 const GROUPS = {
   Overview: ['Overview'],
   Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
-  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact'],
+  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact', 'Saved Evidence Queries'],
   Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health'],
   Timeline: ['Timeline'],
   Review: ['Review'],
@@ -342,19 +343,34 @@ function ProjectSections({ tab, setTab, children }) {
   </>;
 }
 
-export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab }) {
+export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab, requestedQuery, requestedRevision }) {
   const [project, setProject] = useState(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(() => projectTab(requestedTab));
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({ query: '', asOf: '' });
+  const [savedScope, setSavedScope] = useState({ query: requestedQuery, revision: requestedRevision ?? '' });
+  const showSaved = tab === 'Saved Evidence Queries';
   const showDelivery = tab === 'Delivery Evidence';
   const showRuntime = tab === 'Runtime Impact';
-  const independentTab = showDelivery || showRuntime || tab === 'Source Control';
+  const independentTab = showSaved || showDelivery || showRuntime || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
   }, [requestedTab]);
+
+  useEffect(() => {
+    setSavedScope({ query: requestedQuery, revision: requestedRevision ?? '' });
+  }, [requestedQuery, requestedRevision]);
+
+  function selectSavedScope(query, revision) {
+    const url = new URL(window.location.href);
+    url.searchParams.set('evidence_query', query);
+    if (revision) url.searchParams.set('revision', revision);
+    else url.searchParams.delete('revision');
+    window.history.replaceState(window.history.state, '', url);
+    setSavedScope({ query, revision });
+  }
 
   function selectTab(name) {
     setTab(name);
@@ -407,7 +423,9 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
           <>
             {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              {showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
+              {showSaved ? <ProjectEvidenceQueries key={projectKey} projectKey={projectKey} token={token}
+                query={savedScope.query} revision={savedScope.revision} onScope={selectSavedScope}
+                navigate={navigate} onUnauthorized={onUnauthorized} /> : showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showRuntime ? <ProjectRuntimeImpact key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} active />}

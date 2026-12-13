@@ -1,3 +1,4 @@
+import { scopedEvidenceHref } from './evidenceLinks.js';
 import { CalendarClock, Check, CircleAlert, FileCheck2, FileText, GitPullRequest, Link2 } from 'lucide-react';
 import { useState } from 'react';
 import { validationStatus, validityStatus } from './validationStatus.js';
@@ -136,8 +137,9 @@ function RevalidateForm({ record, busy, onSubmit }) {
   );
 }
 
-export function DetailLink({ destination = 'records', entityKey, navigate, children, className }) {
-  const href = `/${destination}/${encodeURIComponent(entityKey)}`;
+export function DetailLink({ destination = 'records', entityKey, navigate, children, className, scope }) {
+  const path = `/${destination}/${encodeURIComponent(entityKey)}`;
+  const href = scope ? scopedEvidenceHref(path, scope.projectKey, scope.revision) : path;
   return <a className={className} href={href} onClick={(event) => navigate(event, href)}>{children}</a>;
 }
 

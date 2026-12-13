@@ -10,7 +10,7 @@ _PROJECT_READ = {
     "change_branch_cleanups", "read_fix_workflow", "latest_test_run", "latest_passing_test_run",
     "read_test_run", "read_test_run_for_commit", "list_test_runs", "recurring_test_failures",
     "list_guidance_versions", "project_delivery_evidence", "change_impact", "captured_change_files",
-    "project_runtime_impact",
+    "project_runtime_impact", "project_observation_subjects", "project_relationship",
 }
 _TEST_DETAIL = {"latest_test_run", "latest_passing_test_run", "read_test_run"}
 
@@ -180,6 +180,17 @@ class ScopedGraph(_Scoped):
         if name in _PROJECT_READ:
             access.require(args[0])
             result = operation(*args, **kwargs)
+            if name == "project_relationship" and result:
+                _, entities, documents = auth.project_scope(access, args[0])
+                paths = [
+                    path.model_copy(update={
+                        "entity": _safe_entity(path.entity, entities, documents),
+                        "nodes": [_safe_entity(node, entities, documents) for node in path.nodes],
+                    }) for path in result.paths
+                ]
+                return result.model_copy(update={
+                    "center": _safe_entity(result.center, entities, documents), "paths": paths,
+                })
             if name == "project_source_repositories":
                 keys = auth.project_scope(access, args[0])[1]
                 return [repo for repo in result if repo.key in keys]

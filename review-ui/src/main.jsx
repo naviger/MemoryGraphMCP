@@ -124,14 +124,21 @@ function detailLocation() {
   if (/^\/effectiveness\/?$/.test(window.location.pathname)) return { destination: 'effectiveness' };
   const review = window.location.pathname.match(/^\/review\/(validations|conflicts)\/?$/);
   if (review) return { destination: 'review', key: review[1] };
-  if (/^\/projects\/?$/.test(window.location.pathname)) return { destination: 'projects' };
+  if (/^\/projects\/?$/.test(window.location.pathname)) {
+    const params = new URLSearchParams(window.location.search);
+    return { destination: 'projects', tab: params.get('tab'), evidenceQuery: params.get('evidence_query'),
+      revision: params.get('revision') };
+  }
   if (/^\/graph\/?$/.test(window.location.pathname)) return { destination: 'graph' };
   if (/^\/ask\/?$/.test(window.location.pathname)) return { destination: 'ask' };
   const match = window.location.pathname.match(/^\/(records|entities|projects|graph)\/([^/]+)\/?$/);
   if (!match) return null;
   try {
+    const params = new URLSearchParams(window.location.search);
     return { destination: match[1], key: decodeURIComponent(match[2]),
-      tab: match[1] === 'projects' ? new URLSearchParams(window.location.search).get('tab') : null };
+      tab: match[1] === 'projects' ? params.get('tab') : null,
+      revision: params.get('revision'), evidenceQuery: params.get('evidence_query'),
+      relationship: params.get('relationship'), target: params.get('target'), provenance: params.get('provenance') };
   } catch {
     return null;
   }
@@ -155,6 +162,8 @@ function App() {
   const [graphTarget, setGraphTarget] = useState(() =>
     route?.destination === 'graph' ? route.key ?? '' : null);
   const projectName = projects?.find((item) => item.key === projectKey)?.name;
+  const graphRoute = route?.destination === 'graph' ? route : null;
+  const relationshipTarget = graphRoute?.relationship && graphRoute.target ? graphRoute.target : null;
   const graphHref = graphTarget ? `/graph/${encodeURIComponent(graphTarget)}` : '/graph';
   const queueSection = route?.destination === 'review' ? route.key : null;
   const section = queueSection ?? 'validations';
@@ -483,13 +492,16 @@ function App() {
           )}
           {session && (
             <div hidden={route?.destination !== 'projects'}>
-              <ProjectsPage key={projectKey} projectKey={projectKey} projectName={projectName} token={token} requestedTab={route?.tab}
-                navigate={navigate} onUnauthorized={expireSession} />
+              <ProjectsPage key={projectKey} projectKey={projectKey} projectName={projectName} token={token} requestedTab={route?.tab} requestedQuery={route?.evidenceQuery}
+                requestedRevision={route?.revision} navigate={navigate} onUnauthorized={expireSession} />
             </div>
           )}
           {session && graphTarget !== null && (
             <div className="graph-host" hidden={route?.destination !== 'graph'}>
-              <GraphPage key={`${projectKey}/${graphTarget}`} initialFocus={graphTarget || projectKey}
+              <GraphPage key={JSON.stringify([projectKey, graphTarget, relationshipTarget, graphRoute?.relationship, graphRoute?.provenance, graphRoute?.revision])}
+                initialFocus={graphTarget || projectKey} revision={graphRoute?.revision}
+                relationshipTarget={relationshipTarget} relationshipKind={graphRoute?.relationship}
+                relationshipProvenance={graphRoute?.provenance}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={expireSession}
                 active={route?.destination === 'graph'} returnTo={route?.destination === 'graph' ? window.history.state?.returnTo : null} />
             </div>

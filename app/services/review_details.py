@@ -14,6 +14,7 @@ from app.domain.architecture import (
     EntityType,
     Task,
     Project,
+    RelationshipType,
 )
 from app.domain.architecture_events import TrackerOverview
 from app.domain.exceptions import ArchitectureGraphError
@@ -239,10 +240,25 @@ class ReviewDetailService:
             return None
         return await anyio.to_thread.run_sync(self.architecture.project_runtime_impact, key, component)
 
-    async def get_project_delivery_evidence(self, key: str):
+    async def get_project_delivery_evidence(self, key: str, revision: str | None = None):
         if self.architecture is None:
             return None
-        return await anyio.to_thread.run_sync(self.architecture.project_delivery_evidence, key)
+        operation = self.architecture.project_delivery_evidence
+        return await anyio.to_thread.run_sync(operation, key, revision)
+
+    async def get_project_observation_subjects(self, key: str, revision: str | None):
+        if self.architecture is None:
+            return None
+        return await anyio.to_thread.run_sync(self.architecture.project_observation_subjects, key, revision)
+
+    async def get_project_relationship(
+        self, project: str, source: str, target: str, kind: RelationshipType, provenance: str | None,
+    ):
+        if self.architecture is None:
+            return None
+        return await anyio.to_thread.run_sync(
+            self.architecture.project_relationship, project, source, target, kind, provenance,
+        )
 
     async def get_project_timeline(self, key: str, query: ProjectTimelineQuery) -> ProjectTimeline | None:
         return await anyio.to_thread.run_sync(self._get_project_timeline, key, query)

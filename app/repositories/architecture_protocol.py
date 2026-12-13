@@ -6,6 +6,7 @@ from app.domain.architecture import (
     ArchitectureEntity,
     ArchitectureIndex,
     ArchitectureLink,
+    ArchitectureNeighborhood,
     ArchitecturePath,
     ArchitectureRelationship,
     ArchitectureSearch,
@@ -17,9 +18,11 @@ from app.domain.architecture import (
     Goal,
     Observation,
     Repository,
+    RelationshipType,
 )
 from app.domain.architecture_events import GraphEvent, GraphEventReceipt, TrackerActivity
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
+from app.domain.evidence_queries import ObservationSubjects
 from app.domain.knowledge_capture import CaptureReviewItem
 from app.domain.project_changes import BranchCleanup, ChangeFile, ChangeImpact
 from app.domain.project_guidance import (
@@ -38,7 +41,13 @@ class ArchitectureRepository(Protocol):
 
     def project_runtime_impact(self, project: str, component: str | None) -> RuntimeImpact | None: ...
 
-    def project_delivery_evidence(self, project: str) -> ProjectDeliveryEvidence | None: ...
+    def project_delivery_evidence(self, project: str, revision: str | None = None) -> ProjectDeliveryEvidence | None: ...
+
+    def project_observation_subjects(self, project: str, revision: str | None) -> ObservationSubjects | None: ...
+
+    def project_relationship(
+        self, project: str, source: str, target: str, kind: RelationshipType, provenance: str | None,
+    ) -> ArchitectureNeighborhood | None: ...
 
     def project_source_repositories(self, key: str) -> list[Repository]: ...
 
