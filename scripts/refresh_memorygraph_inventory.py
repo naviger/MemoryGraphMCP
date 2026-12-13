@@ -1,7 +1,9 @@
 """Build the MemoryGraphMCP project's inventory from storage and delivery evidence."""
 
 import argparse
+import asyncio
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.config.settings import get_settings
@@ -21,9 +23,10 @@ from app.domain.project_workspace import TaskCommit
 from app.domain.test_runs import TestRun
 from app.repositories.factory import build_repository
 from app.repositories.project_workspace import ProjectWorkspaceRepository
+from app.services.github_test_runs import pull_test_runs
 
 
-def refresh(project, repository, settings, openapi=None):
+def refresh(project, repository, settings, openapi=None, verified_revision=None, backfill_ci=False):
     graph = build_repository(settings).architecture
     if repository not in {item.key for item in graph.project_source_repositories(project)}:
         raise ValueError("Select a source repository linked to the project")
@@ -40,11 +43,16 @@ def refresh(project, repository, settings, openapi=None):
         if node.entity_type == "TestSuite" and node.repository_key == repository
     }
 
+    desired = {}
+    owner = f"memorygraphmcp-inventory:{project}"
+
     def link(source, target, relation):
-        graph.put_link(ArchitectureLink(
+        edge = ArchitectureLink(
             source_key=source, target_key=target, relationship_type=relation,
-            source="memorygraphmcp-inventory",
-        ))
+            source=owner,
+        )
+        payload = graph._edge_payload(edge, datetime.now(UTC).isoformat())
+        desired[payload["_key"]] = payload
 
     def register(model, name, description, identity=None):
         node = graph.put_entity(model(
@@ -58,6 +66,11 @@ def refresh(project, repository, settings, openapi=None):
     db = register(RuntimeComponent, "ArangoDB", "Stores project records, links and event history.")
     keycloak = register(RuntimeComponent, "Keycloak", "Issues identity and project-access claims.")
     worker = register(RuntimeComponent, "Capture worker", "Runs within the API and processes capture streams.")
+    review = register(RuntimeComponent, "Review UI", "Browser interface and reverse proxy for the API.")
+    ollama = register(RuntimeComponent, "Ollama", "Generates embeddings for the local API.")
+    link(review, api, "uses")
+    if settings.embedding_provider == "ollama":
+        link(api, ollama, "uses")
     link(api, db, "uses")
     link(api, keycloak, "uses")
     link(api, worker, "defines")
@@ -143,6 +156,7 @@ def refresh(project, repository, settings, openapi=None):
     for row in runs:
         graph.put_test_run(TestRun.model_validate(row["payload"]))
     deployments = 0
+    deployed_revisions = set()
     for item in scoped:
         if item.entity_type != "Task" or item.status != "done":
             continue
@@ -155,10 +169,39 @@ def refresh(project, repository, settings, openapi=None):
             commit = TaskCommit.model_validate(item)
             if commit.delivery != "deployed" or commit.repository_key != repository:
                 continue
+            deployed_revisions.add(commit.sha)
             matching_runs = [row["payload"] for row in runs if row["payload"]["commit"] == commit.sha]
             with graph._transaction() as tx:
-                workspace.record_deployment(tx, project, task.key, commit, matching_runs, task.ended_at)
+                deployment = workspace.record_deployment(tx, project, task.key, commit, matching_runs, task.ended_at)
+                if commit.sha == verified_revision:
+                    for component in (api, review):
+                        workspace.link(tx, deployment.key, component, "references", task.ended_at)
             deployments += 1
+    # Reconcile in one transaction. A refresh without OpenAPI leaves endpoint evidence intact.
+    scoped_keys = {project, *(node.key for node in scoped), *(edge["source_key"] for edge in desired.values()),
+                   *(edge["target_key"] for edge in desired.values())}
+    with graph._transaction() as tx:
+        edges = tx.collection(graph._edges)
+        nodes = tx.collection(graph._entities)
+        for payload in desired.values():
+            previous = edges.get(payload["_key"])
+            if previous:
+                payload["created_at"] = previous["created_at"]
+            edges.insert(payload, overwrite_mode="replace")
+        for source in (owner, "memorygraphmcp-inventory"):
+            for edge in edges.find({"source": source}):
+                if edge["_key"] in desired:
+                    continue
+                if source != owner and not {edge["source_key"], edge["target_key"]} <= scoped_keys:
+                    continue
+                if openapi is None and (nodes.get(edge["target_key"]) or {}).get("entity_type") == "ApiEndpoint":
+                    continue
+                edges.delete(edge["_key"])
+    if backfill_ci:
+        if (settings.ci_project_key, settings.ci_repository_key) != (project, repository):
+            raise ValueError("The configured CI project and repository must match the refresh scope")
+        for revision in sorted(deployed_revisions):
+            asyncio.run(pull_test_runs(settings, graph, revision=revision))
     return {"collections": len(collections), "adapters": sorted(adapters),
             "test_runs": len(runs), "deployments": deployments, "openapi_operations": endpoint_count}
 
@@ -168,6 +211,8 @@ if __name__ == "__main__":
     parser.add_argument("--project", required=True)
     parser.add_argument("--repository", required=True)
     parser.add_argument("--openapi", type=Path, help="OpenAPI JSON from the running API")
+    parser.add_argument("--verified-revision", help="Exact revision independently verified in both running images")
+    parser.add_argument("--backfill-ci", action="store_true", help="Look up CI for recorded deployment revisions")
     args = parser.parse_args()
     openapi = json.loads(args.openapi.read_text()) if args.openapi else None
-    print(refresh(args.project, args.repository, get_settings(), openapi))
+    print(refresh(args.project, args.repository, get_settings(), openapi, args.verified_revision, args.backfill_ci))

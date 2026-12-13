@@ -984,8 +984,26 @@ class ArangoArchitectureRepository:
             key=key, name=f"CI run {run.run_id}", project_key=run.project_key,
             revision=CodeRevision(repository_key=run.repository_key, commit=run.commit),
             run_id=run.run_id, status=run.status, finished_at=run.finished_at,
+            evidence_url=run.evidence_url,
         )
         self.put_delivery_node(transaction, node, run.repository_key, run.finished_at)
+        if run.status != "passed" or run.revision_basis == "pr_head":
+            return
+        # A run can arrive after the task records the deployment.
+        deployments = list(transaction.aql.execute(
+            """FOR node IN @@nodes
+               FILTER node.entity_type == "Deployment" AND node.project_key == @project
+               FILTER node.revision.repository_key == @repository AND node.revision.commit == @commit
+               RETURN node._key""",
+            bind_vars={"@nodes": self._entities, "project": run.project_key,
+                       "repository": run.repository_key, "commit": run.commit},
+        ))
+        edges = transaction.collection(self._edges)
+        for deployment in deployments:
+            edges.insert(self._edge_payload(ArchitectureLink(
+                source_key=deployment, target_key=key, relationship_type="validated_by",
+                source="project-workspace",
+            ), run.finished_at.isoformat()), overwrite_mode="ignore")
 
     def put_delivery_node(self, transaction, node, repository_key, timestamp):
         transaction.collection(self._entities).insert(

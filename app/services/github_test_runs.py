@@ -46,6 +46,7 @@ def _eligible_run(run: dict, repository: str, exact_branches: set[str], include_
 
 async def pull_test_runs(
     settings: Settings, graph: ArchitectureRepository, head: GitHubBranchHead | None = None,
+    *, revision: str | None = None,
 ) -> None:
     repo = settings.ci_github_repository
     branch = settings.ci_github_branch
@@ -73,7 +74,9 @@ async def pull_test_runs(
                 _LOG.warning("github_branch_head_unavailable", error=type(exc).__name__)
         include_workflow = settings.ci_import_workflow_results
         params = {"status": "completed", "per_page": 100 if include_workflow else 10}
-        if not include_workflow:
+        if revision is not None:
+            params.update(head_sha=revision, branch=branch, event="push")
+        elif not include_workflow:
             params.update(branch=branch, event="push")
         response = await client.get(f"actions/workflows/{quote(settings.ci_github_workflow, safe='')}/runs", params=params)
         response.raise_for_status()
@@ -82,6 +85,7 @@ async def pull_test_runs(
             (f"{run['id']}:{attempt}", run, attempt)
             for run in reversed(response.json()["workflow_runs"])
             if _eligible_run(run, repo, exact_branches, include_workflow)
+            and (revision is None or run["head_sha"] == revision)
             for attempt in (range(1, run["run_attempt"] + 1) if include_workflow else [run["run_attempt"]])
         ]
         known = await anyio.to_thread.run_sync(
@@ -98,7 +102,12 @@ async def pull_test_runs(
                     if old["head_sha"] != run["head_sha"] or old["run_attempt"] != attempt:
                         raise ValueError("GitHub attempt identity mismatch")
                     run = old
-                data = await _read_artifact(client, run)
+                try:
+                    data = await _read_artifact(client, run)
+                except httpx.HTTPStatusError as exc:
+                    if not include_workflow or exc.response.status_code not in {401, 403, 404}:
+                        raise
+                    data = None
                 if data is not None:
                     report = TestRunInput.model_validate_json(data)
                 elif include_workflow:
@@ -109,6 +118,7 @@ async def pull_test_runs(
                     raise ValueError("Artifact identity does not match the GitHub workflow run")
                 record = TestRun(
                     **report.model_dump(), project_key=settings.ci_project_key, repository_key=settings.ci_repository_key,
+                    evidence_url=f"https://github.com/{repo}/actions/runs/{run['id']}/attempts/{attempt}",
                 )
                 await anyio.to_thread.run_sync(graph.put_test_run, record)
                 _LOG.info("github_test_run_imported", run_id=run_id, commit=report.commit)

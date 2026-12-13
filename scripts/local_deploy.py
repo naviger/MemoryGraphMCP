@@ -93,7 +93,7 @@ def verified(revision):
         return False
 
 
-def deploy(config_path):
+def deploy(config_path, public_ci=None):
     with config_path.with_suffix(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         local, remote = git_revisions()
@@ -105,6 +105,16 @@ def deploy(config_path):
         config = json.loads(previous)
         for service, image in build_images(local).items():
             config["services"][service]["image"] = image
+        if public_ci:
+            repository, project_key, repository_key = public_ci
+            config["services"]["memorygraphmcp"]["environment"].update(
+                MGMCP_CI_GITHUB_REPOSITORY=repository,
+                MGMCP_CI_PROJECT_KEY=project_key,
+                MGMCP_CI_REPOSITORY_KEY=repository_key,
+                MGMCP_CI_GITHUB_BRANCH="main",
+                MGMCP_CI_GITHUB_READ_TOKEN="",
+                MGMCP_CI_IMPORT_WORKFLOW_RESULTS="true",
+            )
         if git_revisions() != (local, remote):
             raise SystemExit("Local HEAD or origin/main changed during the build. Sync and rerun.")
 
@@ -133,10 +143,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("status", "deploy"))
     parser.add_argument("--compose-file", type=Path, default=DEFAULT_COMPOSE)
+    parser.add_argument("--public-ci", nargs=3, metavar=("OWNER/REPO", "PROJECT_KEY", "REPOSITORY_KEY"),
+                        help="Configure public Actions polling for the specified project and repository")
     args = parser.parse_args()
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
-    deploy(args.compose_file.expanduser().resolve(strict=True))
+    deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci)
     return 0
 
 

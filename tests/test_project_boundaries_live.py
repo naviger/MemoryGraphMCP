@@ -307,17 +307,17 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
         status="passed", finished_at=datetime.now(timezone.utc),
         passed=3, failed=0, skipped=0, failures=[],
     )
-    assert graph.put_test_run(run) == run
-    assert graph.put_test_run(run) == run
     workspace.task_update("alpha", tasks["alpha"].key, TaskUpdate(
         status="done", outcome="Verified in the fixture stack",
         commits=[{"repository_key": "audit-source", "sha": sha,
                   "delivery": "deployed", "delivery_url": "https://example.test/evidence"}],
     ), "fixture")
+    assert graph.put_test_run(run) == run
+    assert graph.put_test_run(run) == run
     for _ in range(2):
         result = refresh("alpha", "audit-source", settings, {
             "paths": {"/api/review/projects/{project}/audit-export": {"get": {}}},
-        })
+        }, verified_revision=sha)
         assert result["test_runs"] == result["deployments"] == 1
     scoped = workspace.entities("alpha")
     test_run, = [node for node in scoped if node.entity_type == "TestRun"]
@@ -328,6 +328,12 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     assert "ApiEndpoint" in {node.entity_type for node in workspace.entities("alpha")}
     assert all(node.entity_type not in {"TestRun", "Deployment"}
                for node in workspace.entities("beta"))
-    links = graph._database().collection(graph._edges).find({"source_key": deployment.key})
+    edges = graph._database().collection(graph._edges)
+    links = list(edges.find({"source_key": deployment.key}))
     assert any(edge["relationship_type"] == "validated_by" and edge["target_key"] == test_run.key
                for edge in links)
+    assert sum(edge["relationship_type"] == "references" for edge in links) == 2
+    refresh("alpha", "audit-source", settings, {"paths": {}})
+    owned = list(edges.find({"source": "memorygraphmcp-inventory:alpha"}))
+    assert not any(graph.read_entity(edge["target_key"]).entity_type == "ApiEndpoint" for edge in owned)
+    assert list(edges.find({"source": "fixture", "target_key": "audit-source"}))

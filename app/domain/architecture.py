@@ -208,6 +208,7 @@ class TestRunNode(ArchitectureNode):
     run_id: str
     status: Literal["passed", "failed", "cancelled"]
     finished_at: AwareDatetime
+    evidence_url: str | None = None
 
 
 class Deployment(ArchitectureNode):
