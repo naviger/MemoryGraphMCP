@@ -101,6 +101,11 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
                 client, headers, "get_project_guidance", {"project_key": "beta"},
             )["isError"]
 
+        evidence = client.get("/api/review/projects/alpha/delivery-evidence", headers=reader)
+        assert evidence.status_code == 200
+        assert evidence.json() == {"components": [], "unassigned": [], "unassigned_count": 0}
+        assert client.get("/api/review/projects/beta/delivery-evidence", headers=reader).status_code == 403
+
         edit = {"name": "Edited within alpha", "description": "Updated fixture"}
         alpha_route = f"/api/review/projects/alpha/workspace/tasks/{alpha.key}/edit"
         assert client.post(alpha_route, headers=reader, json=edit).status_code == 403
@@ -335,6 +340,14 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     assert any(edge["relationship_type"] == "validated_by" and edge["target_key"] == test_run.key
                for edge in links)
     assert sum(edge["relationship_type"] == "deploys" for edge in links) == 2
+    evidence = graph.project_delivery_evidence("alpha")
+    deployed = {component.name: component.evidence for component in evidence.components if component.evidence}
+    assert set(deployed) == {"MemoryGraphMCP API", "Review UI"}
+    assert all(item.deployment.key == deployment.key and item.ci_status == "verified"
+               and item.ci_run.key == test_run.key for item in deployed.values())
+    assert evidence.unassigned_count == 0
+    assert graph.project_delivery_evidence("beta").components == []
+    assert graph.project_delivery_evidence("missing") is None
     other_run = run.model_copy(update={"run_id": "43:1", "commit": "b" * 40})
     graph.put_test_run(other_run)
     other_key = next(node.key for node in workspace.entities("alpha")

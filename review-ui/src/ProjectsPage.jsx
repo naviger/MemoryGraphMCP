@@ -7,6 +7,7 @@ import ProjectGuidance from './ProjectGuidance.jsx';
 import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
+import ProjectDeliveryEvidence from './ProjectDeliveryEvidence.jsx';
 import { ProjectHealth, ProjectTesting } from './ProjectTesting.jsx';
 import { ProjectTimeline } from './ProjectTimeline.jsx';
 import { Network, Search } from 'lucide-react';
@@ -126,7 +127,7 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
 const GROUPS = {
   Overview: ['Overview'],
   Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
-  Engineering: ['Code', 'Source Control', 'Testing'],
+  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence'],
   Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health'],
   Timeline: ['Timeline'],
   Review: ['Review'],
@@ -307,6 +308,8 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
         <RepositoryInventory items={code} renderEntity={renderEntity} navigate={navigate} searching={searching} />
         <InventoryGroup title="Cross-project dependencies" items={project.dependencies} renderItem={renderEntity} />
       </>],
+      ['Delivery Evidence', tab === 'Delivery Evidence' && <ProjectDeliveryEvidence key={project.key} projectKey={project.key}
+        token={token} navigate={navigate} onUnauthorized={onUnauthorized} />],
       ['Testing', <ProjectTesting projectKey={project.key} token={token} navigate={navigate}
         onUnauthorized={onUnauthorized} active={tab === 'Testing'}
         requestedRun={new URLSearchParams(window.location.search).get('run')} />],
