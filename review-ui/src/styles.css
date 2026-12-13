@@ -550,10 +550,16 @@ select {
 .metric-section, .metric-grid { margin-bottom: 16px; }
 .metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); gap: 16px; align-items: start; }
 .metric-grid .metric-section, .metric-grid figure { margin: 0; }
+.effectiveness-summary-scope, .traceability-details { margin-block: .75rem; }
 .metric-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin-top: 0; }
 .metric-summary > div { padding: 12px; background: var(--pale-teal); border-radius: 8px; }
+.metric-summary > [data-tone] { border: 1px solid var(--line); }
+.metric-summary > [data-tone="neutral"] { background: #f4f7fa; }
+.metric-summary > [data-tone="gap"] { background: #fff4e6; border-color: #e6c29a; }
+.metric-summary > [data-tone="covered"] { background: var(--pale-teal); }
 .metric-summary dt { color: var(--muted); font-size: .875rem; }
 .metric-summary dd { margin: 0; font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.metric-summary dd.metric-summary-detail { color: var(--muted); font-size: .83rem; font-weight: 400; }
 .metric-insights { margin-top: 6px; list-style: disc; padding-left: 19px; }
 .metric-insights li + li { margin-top: 4px; }
 .metric-chart { margin: 0; min-width: 0; }

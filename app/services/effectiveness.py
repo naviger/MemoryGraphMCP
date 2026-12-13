@@ -17,6 +17,7 @@ from app.domain.effectiveness import (
     MemoryQuality,
     OutcomeReceipt,
     Rate,
+    TraceabilityItem,
 )
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import ADRConflictListQuery
@@ -26,7 +27,7 @@ from app.repositories.protocol import MemoryRepository
 
 class EffectivenessGraph(ArchitectureRepository, Protocol):
     def save_development_outcome(self, outcome: DevelopmentOutcome, actor: str) -> OutcomeReceipt: ...
-    def effectiveness_graph(self, project, allowed, repositories, repository) -> dict: ...
+    def effectiveness_graph(self, project, allowed, repositories, repository, *, repository_key=None) -> dict: ...
     def effectiveness_events(self, project, repository, start, end) -> list[dict]: ...
 
 
@@ -124,6 +125,8 @@ def _agent_check_outcomes(reports: list[DevelopmentOutcome], events: list[dict])
         if row["event_type"] != "test.run.finished":
             continue
         run = row["payload"]
+        if run.get("revision_basis") == "pr_head":
+            continue
         family, _, attempt = run["run_id"].partition(":")
         if attempt.isdigit():
             families.setdefault((run["repository_key"], run["commit"]), {}).setdefault(family, {})[int(attempt)] = run
@@ -167,6 +170,43 @@ def delivery_trend(reports: list[DevelopmentOutcome], outcomes: dict) -> list[De
     return [buckets[week] for week in sorted(buckets)[-12:]]
 
 
+def task_finishes(nodes, reports, events, query):
+    """Merge dated task states with reporting sources, once per task."""
+    results = {}
+    durations = {}
+
+    def finish(key, timestamp, status, started=None):
+        if not timestamp or timestamp.tzinfo is None:
+            return
+        day = timestamp.astimezone(UTC).date()
+        if (query.start and day < query.start) or (query.end and day > query.end):
+            return
+        if key in results and results[key][0] > timestamp:
+            return
+        if key in results and results[key][0] != timestamp:
+            durations.pop(key, None)
+        results[key] = (timestamp, status)
+        if status == "completed" and started and started.tzinfo and started <= timestamp:
+            durations[key] = (timestamp - started).total_seconds() / 3600
+
+    for node in nodes:
+        if node["type"] != "Task" or node["status"] not in {"done", "cancelled"} or not node.get("ended_at"):
+            continue
+        timestamp = datetime.fromisoformat(node["ended_at"])
+        started = datetime.fromisoformat(node["started_at"]) if node.get("started_at") else None
+        finish(node["key"], timestamp, "completed" if node["status"] == "done" else "abandoned", started)
+    for row in events:
+        if row["event_type"] in {"task.completed", "task.upserted"} and row["outcome"] == "applied":
+            status = row["payload"].get("status")
+            if row["event_type"] == "task.completed" or status in {"done", "cancelled"}:
+                finish(row["task_key"], datetime.fromisoformat(row["occurred_at"]),
+                       "abandoned" if status == "cancelled" else "completed")
+    for report in reports:
+        if report.task_key:
+            finish(report.task_key, report.occurred_at, report.task_outcome, report.task_started_at)
+    return results, durations
+
+
 class EffectivenessService:
     def __init__(self, graph: EffectivenessGraph, memory: EffectivenessMemory):
         self.graph = graph
@@ -197,7 +237,7 @@ class EffectivenessService:
         scope = self.graph.project_scope(project.key)
         state = self.graph.effectiveness_graph(
             project.key, [node.key for node in scope.entities],
-            [repository] if repository else list(repositories.values()), repository,
+            [repository] if repository else list(repositories.values()), repository, repository_key=query.repository_key,
         )
         nodes, links = state["nodes"], state["links"]
         types = Counter(node["type"] for node in nodes)
@@ -226,7 +266,7 @@ class EffectivenessService:
             "Service", "SourceFile", "Module", "Class", "Function", "ApiEndpoint",
         }}
         adr_code_links, adr_test_links = set(), set()
-        constraints_with_tests, tests_with_constraints, services_with_adrs = set(), set(), set()
+        constraints_with_tests, tests_with_constraints = set(), set()
         for link in links:
             source, target = link["source"], link["target"]
             if link["type"] == "implements" and source in code and target in by_type["ADR"]:
@@ -241,8 +281,19 @@ class EffectivenessService:
                 if source in active:
                     constraints_with_tests.add(source)
                 tests_with_constraints.add(target)
-            if link["type"] == "implements" and source in by_type["Service"] and target in by_type["ADR"]:
-                services_with_adrs.add(source)
+            if link["type"] == "validates" and source in by_type["TestSuite"] and target in by_type["Constraint"]:
+                if target in active:
+                    constraints_with_tests.add(target)
+                tests_with_constraints.add(source)
+
+        services_with_adrs = {code_key for _, code_key in adr_code_links if code_key in by_type["Service"]}
+        traceability = sorted([
+            TraceabilityItem(
+                key=node["key"], name=node.get("name") or node["key"], kind=node["type"],
+                covered=node["key"] in (services_with_adrs if node["type"] == "Service" else constraints_with_tests),
+            )
+            for node in nodes if node["type"] == "Service" or node["key"] in active
+        ], key=lambda item: (item.covered, item.kind, item.name.casefold(), item.key))
 
         events = self.graph.effectiveness_events(
             project.key, query.repository_key, query.start.isoformat() if query.start else None,
@@ -253,23 +304,7 @@ class EffectivenessService:
         reports = [report for report in evaluations if not report.memory_evaluation]
         change_counts = Counter(report.actor for report in reports)
         checked, retry_data = _agent_check_outcomes(reports, events)
-        task_results = {}
-        task_duration = {}
-        for row in events:
-            if row["event_type"] in {"task.completed", "task.upserted"} and row["outcome"] == "applied":
-                if row["event_type"] == "task.completed" or row["payload"].get("status") in {"done", "cancelled"}:
-                    when = datetime.fromisoformat(row["occurred_at"])
-                    key = row["task_key"]
-                    if key not in task_results or when >= task_results[key][0]:
-                        task_results[key] = (
-                            when, "abandoned" if row["payload"].get("status") == "cancelled" else "completed",
-                        )
-        for report in sorted(reports, key=lambda report: report.occurred_at):
-            if report.task_key:
-                if report.task_key not in task_results or report.occurred_at >= task_results[report.task_key][0]:
-                    task_results[report.task_key] = (report.occurred_at, report.task_outcome)
-                if report.task_started_at and report.task_outcome == "completed":
-                    task_duration[report.task_key] = (report.occurred_at - report.task_started_at).total_seconds() / 3600
+        task_results, task_duration = task_finishes(nodes, reports, events, query)
         finished = Counter(status for _, status in task_results.values())
         elapsed = [hours for key, hours in task_duration.items() if task_results[key][1] == "completed"]
 
@@ -333,12 +368,13 @@ class EffectivenessService:
                                            len(by_type["Service"]) + len(active)),
                 "validation_score": rate(current, len(scheduled)),
             },
+            traceability_items=traceability,
             economics=economics(events, reports, query.input_price_per_million),
             memory_quality=memory_quality(evaluations),
             delivery_trend=delivery_trend(reports, task_results),
             methodology={
                 "inventory": "Current graph snapshot. Repository scope includes indexed entities and directly linked evidence. Historical selectors apply to dated activity.",
-                "delivery": "Unique changes explicitly reported as agent or human. Agent first-pass and retry rates use reported outcomes or the earliest imported CI run with a first attempt for the exact commit and repository. CI retries count imported non-cancelled reruns. Task finishes combine applied tracker events and reported task outcomes; duration requires an explicit start.",
+                "delivery": "Unique changes explicitly reported as agent or human. Agent first-pass and retry rates use reported outcomes or the earliest imported CI run with a first attempt for the exact commit and repository. CI retries count imported non-cancelled reruns. Task finishes count dated task states, applied tracker events, and reported outcomes once per task in the UTC period. Duration requires an explicit start.",
                 "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test. ADR evidence counts unique ADR-to-code or ADR-to-test pairs; summary rates use all scoped ADRs.",
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
                 "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",

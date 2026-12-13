@@ -133,6 +133,13 @@ class MemoryQuality(BaseModel):
     corrections_per_task_saved: float | None
 
 
+class TraceabilityItem(BaseModel):
+    key: MemoryKey
+    name: str
+    kind: Literal["Service", "Constraint"]
+    covered: bool
+
+
 class EffectivenessReport(BaseModel):
     project_key: MemoryKey
     project_name: str
@@ -149,4 +156,5 @@ class EffectivenessReport(BaseModel):
     economics: dict[str, Estimate]
     methodology: dict[str, str]
     memory_quality: MemoryQuality | None = None
+    traceability_items: list[TraceabilityItem] = Field(default_factory=list)
     delivery_trend: list[DeliveryWeek] = Field(default_factory=list)

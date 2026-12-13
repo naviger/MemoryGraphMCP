@@ -137,3 +137,28 @@ def test_memory_quality_requires_matched_controls_and_completed_correction_pairs
     assert results.correction_pairs == 1
     assert results.corrections_per_task_saved == 1
     assert memory_quality([]).repository.decision_accuracy.percent is None
+
+
+def test_dated_workspace_tasks_merge_once_with_tracker_and_honor_utc_period():
+    from datetime import date
+    from app.domain.effectiveness import EffectivenessQuery
+    from app.services.effectiveness import task_finishes
+
+    nodes = [
+        {"key": "workspace", "type": "Task", "status": "done",
+         "started_at": "2026-12-13T10:00:00Z", "ended_at": "2026-12-13T11:00:00Z"},
+        {"key": "previous", "type": "Task", "status": "done", "ended_at": "2026-12-13T00:15:00+02:00"},
+        {"key": "unknown", "type": "Task", "status": "done", "ended_at": None},
+    ]
+    event = {"event_type": "task.completed", "outcome": "applied", "payload": {},
+             "task_key": "workspace", "occurred_at": "2026-12-13T11:00:00Z"}
+    query = EffectivenessQuery(project_key="example", start=date(2026, 12, 13), end=date(2026, 12, 13))
+    results, durations = task_finishes(nodes, [], [event], query)
+    assert list(results) == ["workspace"]
+    assert durations == {"workspace": 1}
+
+
+def test_pr_head_summary_is_not_exact_commit_first_pass_evidence():
+    event = ci(1, "passed")
+    event["payload"]["revision_basis"] = "pr_head"
+    assert _agent_check_outcomes([change()], [event]) == ([], [])
