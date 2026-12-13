@@ -227,12 +227,21 @@ class TestRunNode(ArchitectureNode):
     evidence_url: str | None = None
 
 
+class DeploymentComponentReceipt(BaseModel):
+    component_key: MemoryKey
+    container_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    image_id: Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
+    health_url: str
+
+
 class Deployment(ArchitectureNode):
     entity_type: Literal["Deployment"] = "Deployment"
     project_key: MemoryKey
     revision: CodeRevision
     verified_at: AwareDatetime
-    evidence_url: str
+    evidence_url: str | None = None
+    environment: EntityName | None = None
+    component_receipts: list[DeploymentComponentReceipt] = Field(default_factory=list, max_length=30)
 
 
 class RuntimeComponent(ArchitectureNode):

@@ -871,3 +871,30 @@ Each guide has its own URL and links to related topics. Use the circled
 question mark beside a screen or project tab heading for a short explanation,
 then choose **More** to open the matching guide. The graph metamodel guide
 shows the node and relationship types supported by the running API.
+
+### Deployment receipts
+
+Projects → Engineering → Delivery Evidence shows the latest verified receipt for each
+component and environment, with exact-commit CI evidence. Record separate environments
+when multiple stacks run concurrently. A receipt records what passed verification at the
+capture time.
+
+Build immutable application images with the full Git commit in the
+`org.opencontainers.image.revision` label. Run them without mounting over the application
+working directory. Once the stack is healthy, collect the receipt on the Docker host:
+
+```sh
+python scripts/collect_deployment_receipt.py \
+  --project PROJECT_KEY --repository SOURCE_REPOSITORY_KEY \
+  --revision FULL_COMMIT_SHA --environment "Regular local stack" \
+  --component "API runtime node name" api-container http://127.0.0.1:3100/readyz \
+  --component "Web runtime node name" ui-container http://127.0.0.1:3200/
+```
+
+Use the component’s existing graph name or key. The collector checks the image and
+container revision labels, image and container identities, and each loopback health URL.
+It writes to the local `memorygraphmcp` container by default. The graph links passing CI
+for the same project, repository, and exact commit whether the run or receipt arrives first.
+For the MemoryGraphMCP local deploy command, add `--receipt-scope PROJECT_KEY SOURCE_REPOSITORY_KEY`
+to collect the API and Review UI receipt after verification. A failed receipt leaves
+the verified rollout running and can be retried with the collector.

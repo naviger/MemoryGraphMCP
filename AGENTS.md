@@ -23,7 +23,7 @@ past agent executions available as read-only history.
 - After local verification, push the scoped feature branch and open a PR into `main`. Use one PR per independently reviewable change. Wait for required GitHub CI to pass before merging. After verifying the merge, remove the feature branch on GitHub and locally, and remove its worktree after checking for local edits and unique commits.
 
 - Reuse one feature worktree for a change and its follow-ups. Before pruning worktrees or deleting branches, check for local edits and unique commits. Account for squash merges and cherry-picks, and preserve any uncertain work.
-- Fast-forward local `main` to GitHub `main` and deploy from the clean checkout via `python scripts/local_deploy.py deploy`. Run `python scripts/local_deploy.py status` to verify the local and GitHub `main` commits and both running image revisions match. Report any blocked step explicitly.
+- Fast-forward local `main` to GitHub `main` and deploy from the clean checkout via `python scripts/local_deploy.py deploy`. Run `python scripts/local_deploy.py status` to verify the local and GitHub `main` commits and both running image revisions match. Add `--receipt-scope PROJECT_KEY REPOSITORY_KEY` to the deployment command to record the verified API and UI images in the project. Report any blocked step explicitly.
 - Use Git, GitHub, and the running stack to verify live state. Record the exact implementation, merge, and deployment SHAs and actual checks in MemoryGraphMCP.
 
 ## References in responses
