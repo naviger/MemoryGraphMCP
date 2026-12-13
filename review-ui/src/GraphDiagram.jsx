@@ -1,5 +1,5 @@
 import { Crosshair, X } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   Background, BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow, ViewportPortal,
   useOptionsStore, useReactFlow, useViewportStore,
@@ -272,6 +272,27 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
     };
   }));
   const activeEdge = diagram.edges.get(selected?.edgeId);
+  const layoutRef = useRef(null);
+  const relationshipsRef = useRef(null);
+  const hasRelationships = diagram.edges.size > 0;
+  useLayoutEffect(() => {
+    const layout = layoutRef.current;
+    const details = relationshipsRef.current;
+    if (!layout || !details) return;
+    let beside;
+    function syncPlacement() {
+      const next = Boolean(active) && getComputedStyle(layout).getPropertyValue('--relationship-panel-side').trim() === '1';
+      if (beside !== next) {
+        details.open = next;
+        beside = next;
+      }
+    }
+    syncPlacement();
+    const observer = new ResizeObserver(syncPlacement);
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, [active, graph.center.key, hasRelationships]);
+
 
   return (
     <>
@@ -280,7 +301,7 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
         <DetailLink destination={graph.center.virtual ? 'records' : 'entities'}
           entityKey={graph.center.virtual ? graph.center.memory_key : graph.center.key} navigate={navigate}>Open center node</DetailLink>
       </div>
-      <div className="diagram-layout">
+      <div className="diagram-layout" ref={layoutRef}>
         <div className="diagram-viewer" role="region" aria-label="Interactive node and edge diagram"
           onKeyDown={(event) => { if (event.key === 'Escape' && selected) onClose(); }}>
           <ReactFlow nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
@@ -302,7 +323,7 @@ export function GraphDiagram({ graph, active, relationships, hiddenTypes = EMPTY
         </div>
         <div className="diagram-relationship-panel">
           {diagram.edges.size > 0 && (
-            <details className="diagram-edges" key={`${graph.center.key}/${active}`}>
+            <details ref={relationshipsRef} className="diagram-edges" key={`${graph.center.key}/${active}`}>
               <summary>Relationship details</summary>
               <ul>{[...diagram.edges].map(([key, { from, to, kind, edge }]) => (
                 <li key={key}><strong>{diagram.nodes.get(from).entity.name}</strong>{' '}

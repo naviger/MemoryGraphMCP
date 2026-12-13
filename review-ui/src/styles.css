@@ -271,7 +271,7 @@ select {
 .graph-view-heading { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: .6rem; }
 .graph-controls { display: flex; flex-wrap: wrap; gap: .7rem; }
 .diagram-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; color: var(--muted); font-size: .9rem; }
-.diagram-layout { display: grid; gap: .75rem; align-items: start; }
+.diagram-layout { --relationship-panel-side: 0; display: grid; gap: .75rem; align-items: start; }
 .diagram-viewer { min-width: 0; block-size: clamp(340px, 68dvh, 900px); border: 1px solid #d3e2e6; border-radius: 8px; overflow: hidden; background: #f7fafb; }
 .viewer-ring { position: absolute; border: 1px solid #c1d6df; border-radius: 50%; pointer-events: none; }
 .viewer-node { position: relative; pointer-events: auto; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 50%; background: transparent; color: var(--ink); }
@@ -289,7 +289,7 @@ select {
 .diagram-relationship-panel .diagram-edges ul { max-block-size: min(45dvh, 24rem); overflow: auto; }
 .graph-view { container-type: inline-size; }
 @container (min-width: 850px) {
-  .diagram-layout { grid-template-columns: minmax(0, 1fr) minmax(225px, 28%); }
+  .diagram-layout { --relationship-panel-side: 1; grid-template-columns: minmax(0, 1fr) minmax(225px, 28%); }
   .diagram-relationship-panel { max-block-size: clamp(340px, 68dvh, 900px); overflow: auto; }
 }
 .diagram-edges summary { cursor: pointer; color: var(--teal); font-weight: 600; }
