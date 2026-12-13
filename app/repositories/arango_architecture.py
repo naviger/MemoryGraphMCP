@@ -14,6 +14,7 @@ from app.domain.architecture import (
     FORWARD_RELATIONSHIPS,
     INVERSE_RELATIONSHIPS,
     ArchitectureEntity,
+    ArchitectureADR,
     ArchitectureIndex,
     ArchitectureLink,
     ArchitectureNeighborhood,
@@ -62,6 +63,7 @@ from app.domain.project_guidance import (
 )
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
+from app.domain.rule_evidence import IMPLEMENTING_CODE, RuleEvidenceAttachment, RuleEvidenceLink, RuleEvidenceNode
 from app.domain.runtime_impact import RuntimeDependency, RuntimeImpact, dependent_paths
 from app.domain.test_runs import (
     FailingAttempt,
@@ -1047,7 +1049,10 @@ class ArangoArchitectureRepository:
             existing = events.get(key)
             if existing is not None:
                 previous = TestRun.model_validate(existing["payload"])
-                if previous != run:
+                if run.adds_artifact_to(previous):
+                    events.update({"_key": key, "payload": payload})
+                    previous = run
+                elif previous != run and not previous.adds_artifact_to(run):
                     raise ArchitectureGraphError("This test run ID already has a different payload")
                 self.publish_test_run_node(transaction, key, previous)
                 return previous
@@ -1257,7 +1262,9 @@ class ArangoArchitectureRepository:
             ],
         )
 
-    def put_link(self, link: ArchitectureLink) -> ArchitectureRelationship:
+    def put_link(
+        self, link: ArchitectureLink, *, required_revision: CodeRevision | None = None, revision_entity: str | None = None,
+    ) -> ArchitectureRelationship:
         if link.source in {_STATIC_SOURCE, "reviewed-inference"} or link.source_revision is not None:
             raise ArchitectureGraphError(
                 "The static-analysis source is reserved for Python ingestion"
@@ -1280,8 +1287,13 @@ class ArangoArchitectureRepository:
                 row = nodes.get(key)
                 if row is None:
                     raise ArchitectureGraphError(f"Architecture entity '{key}' was not found")
+                node = _ENTITY.validate_python(row)
+                if required_revision is not None and key == revision_entity and (
+                    node.index_state != "current" or node.source_revision != required_revision
+                ):
+                    raise ArchitectureGraphError("The selected evidence revision changed. Refresh and try again")
                 endpoints[key] = row
-                location = _ENTITY.validate_python(row).code_location()
+                location = node.code_location()
                 if location is not None:
                     locations.append(location.model_dump(mode="json", exclude={"url"}))
             left = endpoints[payload["source_key"]]
@@ -2007,6 +2019,101 @@ class ArangoArchitectureRepository:
         )
         row = next(iter(rows), None)
         return ProjectDeliveryEvidence.model_validate(row) if row is not None else None
+
+    def rule_evidence_links(
+        self, project: str, key: str, record: bool = False,
+    ) -> tuple[RuleEvidenceNode, list[RuleEvidenceLink]] | None:
+        if not isinstance(self.read_entity(project), Project):
+            return None
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        keys = [item.key for item in scope.entities]
+        if record:
+            matches = sorted(item.key for item in scope.entities
+                             if item.entity_type == "ADR" and item.memory_key == key)
+            if not matches:
+                return None
+            key = matches[0]
+        if key not in keys:
+            return None
+        node = self.read_entity(key)
+        if not isinstance(node, (ArchitectureADR, Constraint)):
+            return None
+        rows = self._database().aql.execute(
+            """
+            WITH @@nodes
+            FOR target, edge IN 1..1 ANY @rule @@edges
+                FILTER target._key IN @keys
+                LET relationship = edge.target_key == @key
+                    ? (edge.relationship_type == "implements" ? "implemented_by"
+                        : edge.relationship_type == "constrained_by" ? "constrains" : null)
+                    : (edge.relationship_type == "validated_by" ? "validated_by" : null)
+                FILTER relationship == "validated_by" ? target.entity_type == "TestSuite"
+                    : relationship != null AND target.entity_type IN @code
+                LET known = FIRST(
+                    FOR code IN NOT_NULL(edge.cited_code, [])
+                        FILTER code.entity_key == target._key AND code.revision.repository_key IN @keys
+                        RETURN code
+                )
+                LET revision = edge.source_revision.repository_key IN @keys ? edge.source_revision : null
+                SORT LOWER(target.name), target._key, edge.source
+                RETURN {
+                    node: MERGE(KEEP(target, ["name", "entity_type", "source_path"]),
+                        {key: target._key,
+                         repository_key: target.repository_key IN @keys ? target.repository_key : null,
+                         source_revision: target.source_revision.repository_key IN @keys ? target.source_revision : null}),
+                    relationship, source: edge.source, confidence: edge.confidence, location: known, revision
+                }
+            """,
+            bind_vars={"@nodes": self._entities, "@edges": self._edges, "rule": f"{self._entities}/{key}",
+                       "keys": keys, "key": key, "code": IMPLEMENTING_CODE},
+        )
+        rule = RuleEvidenceNode(key=node.key, name=node.name, entity_type=node.entity_type)
+        return rule, [RuleEvidenceLink.model_validate(row) for row in rows]
+
+    def rule_evidence_candidates(
+        self, project: str, rule: str, repository: str, commit: str, query: str, target: str | None = None,
+    ) -> list[RuleEvidenceNode]:
+        scope = self.project_scope(project, strict_scope=True, include_details=False)
+        keys = [item.key for item in scope.entities]
+        if rule not in keys or repository not in keys:
+            return []
+        rows = self._database().aql.execute(
+            """
+            FOR node IN @@nodes
+                FILTER node._key IN @keys AND node.index_state == "current"
+                FILTER node.entity_type IN @types
+                FILTER node.source_revision.repository_key == @repository AND node.source_revision.commit == @commit
+                FILTER @target == null OR node._key == @target
+                FILTER @query == "" OR CONTAINS(LOWER(node.name), @query) OR CONTAINS(LOWER(node.source_path), @query)
+                SORT LOWER(node.name), node._key
+                LIMIT 25
+                RETURN MERGE(KEEP(node, ["name", "entity_type", "source_path", "repository_key", "source_revision"]),
+                             {key: node._key})
+            """,
+            bind_vars={"@nodes": self._entities, "keys": keys, "types": [*IMPLEMENTING_CODE, "TestSuite"],
+                       "repository": repository, "commit": commit, "query": query.casefold(), "target": target},
+        )
+        return [RuleEvidenceNode.model_validate(row) for row in rows]
+
+    def attach_rule_evidence(self, project: str, rule: str, attachment: RuleEvidenceAttachment, actor: str):
+        scoped = self.rule_evidence_links(project, rule)
+        if scoped is None:
+            return None
+        rule_node, _ = scoped
+        candidates = self.rule_evidence_candidates(
+            project, rule, attachment.repository_key, attachment.commit, "", attachment.entity_key,
+        )
+        if not candidates:
+            raise ArchitectureGraphError("The evidence must be indexed in this project for the selected commit")
+        candidate, = candidates
+        suite = candidate.entity_type == "TestSuite"
+        kind = "validated_by" if suite else "implements" if rule_node.entity_type == "ADR" else "constrained_by"
+        source, target = (rule, candidate.key) if suite else (candidate.key, rule)
+        return self.put_link(
+            ArchitectureLink(source_key=source, target_key=target, relationship_type=kind,
+                             source=f"reviewed-evidence:{attachment.commit}:{actor}"[:500]),
+            required_revision=candidate.source_revision, revision_entity=candidate.key,
+        )
 
     def project_observation_subjects(self, project: str, revision: str | None) -> ObservationSubjects | None:
         if not isinstance(self.read_entity(project), Project):

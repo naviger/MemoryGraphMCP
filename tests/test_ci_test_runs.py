@@ -10,8 +10,8 @@ def test_ci_report_counts_cases_and_omits_failure_output(tmp_path):
     report = tmp_path / "report.xml"
     report.write_text("""
         <testsuites><testsuite>
-          <testcase name="test_ok"/>
-          <testcase name="test_skip"><skipped/></testcase>
+          <testcase name="test_ok" file="tests/test_sample.py"/>
+          <testcase name="test_skip" file="tests/test_sample.py"><skipped/></testcase>
           <testcase name="test_fail" classname="tests.test_sample" file="tests/test_sample.py">
             <failure message="private details">Private output
 E               jwt.exceptions.InvalidAudienceError: private details
@@ -25,6 +25,7 @@ E               AuthenticationError: private wrapper details
         "passed": 1,
         "failed": 2,
         "skipped": 1,
+        "test_files": [{"source_path": "tests/test_sample.py", "passed": 1, "failed": 1, "skipped": 1}],
         "failures": [
             {
                 "name": "tests.test_sample.test_fail",

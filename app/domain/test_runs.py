@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -40,6 +41,23 @@ class TestWarning(BaseModel):
     stage: Literal["build", "test"]
 
 
+class TestFileResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_path: TestLabel
+    passed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    skipped: int = Field(ge=0)
+
+    @field_validator("source_path")
+    @classmethod
+    def validate_source_path(cls, value: str) -> str:
+        path = PurePosixPath(value)
+        if not path.parts or path.is_absolute() or ".." in path.parts or str(path) != value:
+            raise ValueError("Expected a normalized repository-relative test path")
+        return value
+
+
 class TestRunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -51,6 +69,7 @@ class TestRunInput(BaseModel):
     failed: int = Field(ge=0)
     skipped: int = Field(ge=0)
     failures: list[TestFailure] = Field(max_length=500)
+    test_files: list[TestFileResult] = Field(default_factory=list, max_length=500)
     build_status: Literal["passed", "failed", "skipped"] | None = None
     counts_reported: bool = True
     revision_basis: Literal["artifact", "workflow_head", "pr_head"] = "artifact"
@@ -68,6 +87,12 @@ class TestRunInput(BaseModel):
             raise ValueError("Failure details and status must agree with the failed count")
         if self.warnings and (self.warning_count is None or len(self.warnings) > self.warning_count):
             raise ValueError("Warning details must agree with the warning count")
+        paths = {item.source_path for item in self.test_files}
+        if len(paths) != len(self.test_files) or any(
+            sum(getattr(item, status) for item in self.test_files) > getattr(self, status)
+            for status in ("passed", "failed", "skipped")
+        ) or (self.test_files and not self.counts_reported):
+            raise ValueError("File-level results must be unique and agree with reported totals")
         return self
 
 
@@ -76,6 +101,14 @@ class TestRun(TestRunInput):
     repository_key: MemoryKey
     source: Literal["github-actions"] = "github-actions"
     evidence_url: str | None = None
+
+
+    def adds_artifact_to(self, previous: "TestRun") -> bool:
+        identity = {"project_key", "repository_key", "commit", "run_id", "source", "status", "evidence_url"}
+        return (self.revision_basis == "artifact" and self.counts_reported
+                and previous.revision_basis == "workflow_head" and not previous.counts_reported
+                and self.evidence_url is not None
+                and self.model_dump(include=identity) == previous.model_dump(include=identity))
 
 
 class TestValidationLink(BaseModel):

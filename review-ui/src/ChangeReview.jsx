@@ -6,13 +6,18 @@ import { PreviewLink } from './RecordInspector.jsx';
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const results = { passed: 'Passed', failed: 'Failed', cancelled: 'Cancelled' };
 
-function Entities({ label, entities, navigate }) {
+function Entities({ label, entities, navigate, revisionScope }) {
   return <section>
     <h4>{label}</h4>
-    {entities.length ? <ul>{entities.map((entity) => <li key={entity.key}>
-      <PreviewLink destination="entities" entityKey={entity.key} navigate={navigate}>{entity.name}</PreviewLink>
-      <span className="muted"> · {entity.entity_type}{entity.source_path && ` · ${entity.source_path}`}</span>
-    </li>)}</ul> : <p className="muted">No links found in the available index.</p>}
+    {entities.length ? <ul>{entities.map((entity) => {
+      const href = revisionScope && scopedEvidenceHref(`/entities/${encodeURIComponent(entity.key)}`,
+        revisionScope.projectKey, revisionScope.commit, { repository_key: revisionScope.repository });
+      return <li key={entity.key}>
+        {href ? <a href={href} onClick={(event) => navigate(event, href)}>{entity.name}</a>
+          : <PreviewLink destination="entities" entityKey={entity.key} navigate={navigate}>{entity.name}</PreviewLink>}
+        <span className="muted"> · {entity.entity_type}{entity.source_path && ` · ${entity.source_path}`}</span>
+      </li>;
+    })}</ul> : <p className="muted">No links found in the available index.</p>}
   </section>;
 }
 
@@ -89,7 +94,8 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
           {impact.truncated && ' Impact results are limited to 30 per section.'}</p>}
         <Entities label="Potential callers and dependents" entities={impact.callers} navigate={navigate} />
         <Entities label="Potentially affected runtime components" entities={impact.components} navigate={navigate} />
-        <Entities label="Linked ADRs and constraints" entities={impact.rules} navigate={navigate} />
+        <Entities label="Linked ADRs and constraints" entities={impact.rules} navigate={navigate}
+          revisionScope={{ projectKey, repository, commit }} />
         <Entities label="Linked test coverage" entities={impact.coverage} navigate={navigate} />
       </section>
     </>}

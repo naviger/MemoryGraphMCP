@@ -29,6 +29,7 @@ from app.domain.project_guidance import (
     GuidanceRevision, GuidanceRevisionEvidence, GuidanceScope, GuidanceState, PublishedGuidance,
 )
 from app.domain.review_details import ProjectScope
+from app.domain.rule_evidence import RuleEvidenceAttachment, RuleEvidenceLink, RuleEvidenceNode
 from app.domain.runtime_impact import RuntimeImpact
 from app.domain.test_drafts import FixWorkflow
 from app.domain.test_runs import RecurringTestFailures, TestRun, TestRunDetail, TestRunHistory
@@ -48,6 +49,18 @@ class ArchitectureRepository(Protocol):
     def project_relationship(
         self, project: str, source: str, target: str, kind: RelationshipType, provenance: str | None,
     ) -> ArchitectureNeighborhood | None: ...
+
+    def rule_evidence_links(
+        self, project: str, key: str, record: bool = False,
+    ) -> tuple[RuleEvidenceNode, list[RuleEvidenceLink]] | None: ...
+
+    def rule_evidence_candidates(
+        self, project: str, rule: str, repository: str, commit: str, query: str, target: str | None = None,
+    ) -> list[RuleEvidenceNode]: ...
+
+    def attach_rule_evidence(
+        self, project: str, rule: str, attachment: RuleEvidenceAttachment, actor: str,
+    ) -> ArchitectureRelationship | None: ...
 
     def project_source_repositories(self, key: str) -> list[Repository]: ...
 

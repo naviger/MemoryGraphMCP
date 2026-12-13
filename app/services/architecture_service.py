@@ -109,6 +109,19 @@ class ArchitectureService:
             published_guidance=self.repository.read_guidance_state(project_key).published,
         )
 
+    def revision_implementation_for_record(
+        self, project: str, record: str, repository: Repository, commit: GitCommit,
+    ) -> list[GuidanceRevisionEvidence]:
+        scope = self.repository.guidance_scope(project)
+        if record not in scope.adr_keys:
+            return []
+        revision = GuidanceRevision(repository_key=repository.key, commit=commit)
+        return [
+            evidence
+            for decision in self.memory.read_guidance_decisions([record], None)
+            for evidence in self._exact_revision_evidence(decision, revision, set(scope.entity_keys), project, repository)
+        ]
+
     def _exact_revision_evidence(
         self, decision: GuidanceDecision, revision: GuidanceRevision, scope: set[str],
         project_key: str, repository: Repository,

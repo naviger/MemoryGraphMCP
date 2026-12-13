@@ -137,7 +137,7 @@ function detailLocation() {
     const params = new URLSearchParams(window.location.search);
     return { destination: match[1], key: decodeURIComponent(match[2]),
       tab: match[1] === 'projects' ? params.get('tab') : null,
-      revision: params.get('revision'), evidenceQuery: params.get('evidence_query'),
+      revision: params.get('revision'), repositoryKey: params.get('repository_key'), evidenceQuery: params.get('evidence_query'),
       relationship: params.get('relationship'), target: params.get('target'), provenance: params.get('provenance') };
   } catch {
     return null;
@@ -528,8 +528,8 @@ function App() {
             token={token} onUnauthorized={expireSession} />}
           {(route?.destination === 'help' || session && ['ask', 'search', 'graph', 'projects', 'global-guidance', 'agent-settings', 'token-usage', 'effectiveness'].includes(route?.destination))
             ? null : session && !isQueueRoute ? (
-            <EntityDetailPage key={`${route.destination}/${route.key}`}
-              route={route} token={token} navigate={navigate} onUnauthorized={expireSession}
+            <EntityDetailPage key={JSON.stringify([projectKey, route.destination, route.key, route.repositoryKey, route.revision])}
+              route={route} projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={expireSession}
               returnTo={window.history.state?.returnTo} />
           ) : (
           <>

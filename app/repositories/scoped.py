@@ -11,6 +11,7 @@ _PROJECT_READ = {
     "read_test_run", "read_test_run_for_commit", "list_test_runs", "recurring_test_failures",
     "list_guidance_versions", "project_delivery_evidence", "change_impact", "captured_change_files",
     "project_runtime_impact", "project_observation_subjects", "project_relationship",
+    "rule_evidence_links", "rule_evidence_candidates",
 }
 _TEST_DETAIL = {"latest_test_run", "latest_passing_test_run", "read_test_run"}
 
@@ -204,6 +205,14 @@ class ScopedGraph(_Scoped):
                     ]}) for failure in result.failures
                 ]})
             return result
+        if name == "attach_rule_evidence":
+            project, rule, attachment, _ = args
+            access.require(project, write=True)
+            keys = auth.project_scope(access, project)[1]
+            if not {rule, attachment.repository_key, attachment.entity_key} <= keys:
+                raise ProjectAccessDenied()
+            auth.require_records(access, [rule, attachment.entity_key], 1, write=True)
+            return operation(*args, **kwargs)
         if name == "read_guidance_state":
             project, = args
             if project is None:
