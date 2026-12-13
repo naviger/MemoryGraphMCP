@@ -112,6 +112,7 @@ def deploy(config_path, public_ci=None):
                 MGMCP_CI_PROJECT_KEY=project_key,
                 MGMCP_CI_REPOSITORY_KEY=repository_key,
                 MGMCP_CI_GITHUB_BRANCH="main",
+                MGMCP_CI_GITHUB_WORKFLOW="tests.yml",
                 MGMCP_CI_GITHUB_READ_TOKEN="",
                 MGMCP_CI_IMPORT_WORKFLOW_RESULTS="true",
             )
