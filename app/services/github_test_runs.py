@@ -75,17 +75,20 @@ async def pull_test_runs(
         include_workflow = settings.ci_import_workflow_results
         params = {"status": "completed", "per_page": 100 if include_workflow else 10}
         if revision is not None:
-            params.update(head_sha=revision, branch=branch, event="push")
+            params.update(head_sha=revision, event="push")
         elif not include_workflow:
             params.update(branch=branch, event="push")
         response = await client.get(f"actions/workflows/{quote(settings.ci_github_workflow, safe='')}/runs", params=params)
         response.raise_for_status()
         exact_branches = {branch, *(settings.ci_github_evidence_branches if include_workflow else [])}
+        if revision is not None:
+            exact_branches = {run["head_branch"] for run in response.json()["workflow_runs"]
+                              if run["head_sha"] == revision and run["event"] == "push"}
         candidates = [
             (f"{run['id']}:{attempt}", run, attempt)
             for run in reversed(response.json()["workflow_runs"])
             if _eligible_run(run, repo, exact_branches, include_workflow)
-            and (revision is None or run["head_sha"] == revision)
+            and (revision is None or (run["head_sha"] == revision and run["event"] == "push"))
             for attempt in (range(1, run["run_attempt"] + 1) if include_workflow else [run["run_attempt"]])
         ]
         known = await anyio.to_thread.run_sync(
