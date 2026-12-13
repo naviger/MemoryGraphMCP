@@ -898,3 +898,17 @@ for the same project, repository, and exact commit whether the run or receipt ar
 For the MemoryGraphMCP local deploy command, add `--receipt-scope PROJECT_KEY SOURCE_REPOSITORY_KEY`
 to collect the API and Review UI receipt after verification. A failed receipt leaves
 the verified rollout running and can be retried with the collector.
+
+### Runtime impact
+
+Projects → Engineering → Runtime Impact traces recorded runtime dependencies in both
+directions within the project. A direct dependent uses the selected component. A
+downstream dependent reaches it through one or more intermediate components. Dependency
+paths describe potential impact. Runtime health and incident evidence come from
+separate checks and records.
+
+To record a confirmed outage or controlled drill, use the MCP `add_observation` tool.
+Supply the project in `runtime_outage.project_key`, the environment, and classification
+`incident` or `drill`. Set `subject_entity_keys` to the affected runtime component keys,
+and include at least one source citation in `evidence`. Include the start and recovery
+timestamps when verified. Runtime Impact shows those records alongside the topology.

@@ -60,6 +60,7 @@ from app.domain.review_details import (
     SearchEmbeddingDiagnostics,
     SimilarRecords,
 )
+from app.domain.runtime_impact import RuntimeImpact
 from app.domain.test_drafts import (
     DraftApproval,
     DraftID,
@@ -331,6 +332,16 @@ def build_review_router(
         await measure(request, response, actual, query.query, matches,
                       project=query.project_key, baseline=document_baseline(hit.document for hit in hits),
                       entities=len(matches), path=f"{query.mode} → {actual.lower()} excerpts")
+        return result
+
+    @router.get("/projects/{key}/runtime-impact")
+    async def get_project_runtime_impact(
+        key: MemoryKey, response: Response, component_key: MemoryKey | None = None,
+    ) -> RuntimeImpact:
+        result = await details.get_project_runtime_impact(key, component_key)
+        if result is None:
+            raise HTTPException(404, "Project or runtime component not found")
+        response.headers["Cache-Control"] = "no-store"
         return result
 
     @router.get("/projects/{key}/delivery-evidence")

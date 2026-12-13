@@ -159,6 +159,8 @@ class ArchitectureService:
             timestamp=datetime.now(UTC),
             related_entity_keys=sorted(set(draft.related_entity_keys)),
             subject_entity_keys=sorted(set(draft.subject_entity_keys)),
+            runtime_outage=draft.runtime_outage,
+            evidence=draft.evidence,
             recorded_by=recorded_by,
         )
         return await anyio.to_thread.run_sync(self.repository.add_observation, observation)

@@ -8,6 +8,7 @@ import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
 import ProjectDeliveryEvidence from './ProjectDeliveryEvidence.jsx';
+import ProjectRuntimeImpact from './ProjectRuntimeImpact.jsx';
 import { ProjectHealth, ProjectTesting } from './ProjectTesting.jsx';
 import { ProjectTimeline } from './ProjectTimeline.jsx';
 import { Network, Search } from 'lucide-react';
@@ -127,7 +128,7 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
 const GROUPS = {
   Overview: ['Overview'],
   Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
-  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence'],
+  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact'],
   Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health'],
   Timeline: ['Timeline'],
   Review: ['Review'],
@@ -348,7 +349,8 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({ query: '', asOf: '' });
   const showDelivery = tab === 'Delivery Evidence';
-  const independentTab = showDelivery || tab === 'Source Control';
+  const showRuntime = tab === 'Runtime Impact';
+  const independentTab = showDelivery || showRuntime || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -406,7 +408,8 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
             {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
               {showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
-                navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
+                navigate={navigate} onUnauthorized={onUnauthorized} /> : showRuntime ? <ProjectRuntimeImpact key={projectKey}
+                projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} active />}
             </ProjectSections></div>
           </>
