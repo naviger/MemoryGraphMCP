@@ -709,3 +709,162 @@ def test_review_task_completion_before_writing_evidence(application_module, live
         assert completed.status_code == 200, completed.text
         stored = workspace.task_completion_evidence(graph.read_entity(task.key))
         assert stored.outcome == draft["outcome"] and stored.commits[0].sha == sha
+
+
+def test_keycloak_grant_and_revoke_audit_drill(application_module, live_projects):
+    """Exercise the authorized Admin Events feed and the real audit HTTP route."""
+    from urllib.parse import urlsplit
+
+    import httpx
+
+    from app.domain.keycloak_audit import KeycloakAuditSource
+    from app.services.keycloak_audit import import_keycloak_audit
+
+    url = os.environ.get("MGMCP_KEYCLOAK_AUDIT_DRILL_URL")
+    if not url:
+        pytest.skip("Requires an isolated Keycloak server for the audit drill")
+    assert urlsplit(url).hostname == "127.0.0.1", "Use a disposable loopback Keycloak instance"
+    settings, workspace, _ = live_projects
+    realm = f"audit-drill-{uuid4().hex}"
+    realm_id, group, unrelated = (str(uuid4()) for _ in range(3))
+    issuer = f"{url}/realms/{realm}"
+    importer_secret = uuid4().hex
+    admin_password = os.environ["MGMCP_KEYCLOAK_AUDIT_DRILL_PASSWORD"]
+
+    def token(http, realm_name, **data):
+        response = http.post(f"/realms/{realm_name}/protocol/openid-connect/token", data=data)
+        response.raise_for_status()
+        return response.json()["access_token"]
+
+    with httpx.Client(base_url=url, timeout=25) as http:
+        admin = token(http, "master", grant_type="password", client_id="admin-cli",
+                      username="drill-admin", password=admin_password)
+        http.headers["Authorization"] = f"Bearer {admin}"
+        created = http.post("/admin/realms", json={
+            "id": realm_id, "realm": realm, "enabled": True,
+            "adminEventsEnabled": True, "adminEventsDetailsEnabled": False,
+            "roles": {"realm": [{"name": "admin"}, {"name": "reader"}]},
+            "groups": [
+                {"id": group, "name": "alpha-read", "attributes": {"mgmcp_projects": ['{"alpha":"read"}']}},
+                {"id": unrelated, "name": "unmapped"},
+            ],
+            "clients": [
+                {
+                    "clientId": "drill-app", "protocol": "openid-connect", "publicClient": True,
+                    "directAccessGrantsEnabled": True,
+                    "protocolMappers": [
+                        {"name": "drill-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+                         "config": {"included.custom.audience": "drill-app", "access.token.claim": "true"}},
+                        {"name": "project-claim", "protocol": "openid-connect",
+                         "protocolMapper": "oidc-usermodel-attribute-mapper", "config": {
+                             "user.attribute": "mgmcp_projects", "claim.name": "mgmcp_projects", "jsonType.label": "JSON",
+                             "access.token.claim": "true",
+                         }},
+                    ],
+                },
+                {"clientId": "audit-reader", "protocol": "openid-connect", "publicClient": False,
+                 "serviceAccountsEnabled": True, "fullScopeAllowed": False, "secret": importer_secret},
+            ],
+            "users": [
+                {"username": username, "enabled": True, "emailVerified": True,
+                 "firstName": "Test", "lastName": "Account", "email": f"{username}@example.test",
+                 "realmRoles": [role], "credentials": [{"type": "password", "value": "disposable-drill-user-password"}]}
+                for username, role in (("audit-exporter", "admin"), ("audit-subject", "reader"))
+            ],
+        })
+        created.raise_for_status()
+        admin_path = f"/admin/realms/{realm}"
+        target = http.get(f"{admin_path}/users", params={"username": "audit-subject", "exact": "true"})
+        target.raise_for_status()
+        subject, = target.json()
+        target_id = subject["id"]
+
+        def client_uuid(name):
+            response = http.get(f"{admin_path}/clients", params={"clientId": name})
+            response.raise_for_status()
+            match, = response.json()
+            return match["id"]
+
+        manager = client_uuid("realm-management")
+        audit_client = f"{admin_path}/clients/{client_uuid('audit-reader')}"
+        scopes = http.get(f"{admin_path}/client-scopes")
+        scopes.raise_for_status()
+        admin_scope, = [scope for scope in scopes.json() if scope["name"] == "kc-admin-api"]
+        http.put(f"{audit_client}/default-client-scopes/{admin_scope['id']}").raise_for_status()
+        service_response = http.get(f"{audit_client}/service-account-user")
+        service_response.raise_for_status()
+        service_account = service_response.json()["id"]
+        role = http.get(f"{admin_path}/clients/{manager}/roles/view-events")
+        role.raise_for_status()
+        http.post(f"{audit_client}/scope-mappings/clients/{manager}", json=[role.json()]).raise_for_status()
+        http.post(f"{admin_path}/users/{service_account}/role-mappings/clients/{manager}",
+                  json=[role.json()]).raise_for_status()
+
+        def account(username):
+            return {"Authorization": "Bearer " + token(
+                http, realm, grant_type="password", client_id="drill-app", username=username,
+                password="disposable-drill-user-password",
+            )}
+
+        app = application_module.create_application(settings.model_copy(update={
+            "jwt_secret_key": None, "keycloak_url": url, "keycloak_realm": realm,
+            "keycloak_client_id": "drill-app", "oidc_issuer": issuer, "oidc_audience": "drill-app",
+        }))
+        alpha, beta = "/api/review/projects/alpha", "/api/review/projects/beta"
+        member = f"{admin_path}/users/{target_id}/groups/{group}"
+        start = datetime.now(timezone.utc).replace(microsecond=0)
+        with TestClient(app) as client:
+            assert client.get(alpha, headers=account("audit-subject")).status_code == 403
+            http.put(member).raise_for_status()
+            granted = account("audit-subject")
+            assert client.get(alpha, headers=granted).status_code == 200
+            assert client.get(beta, headers=granted).status_code == 403
+            assert client.get(f"{alpha}/audit-export", headers=granted,
+                              params={"start": start.date(), "end": start.date() + timedelta(days=1)}).status_code == 403
+            http.delete(member).raise_for_status()
+            assert client.get(alpha, headers=account("audit-subject")).status_code == 403
+            # A real but unattributable membership event must remain outside both exports.
+            http.put(f"{admin_path}/users/{target_id}/groups/{unrelated}").raise_for_status()
+            limited = token(http, realm, grant_type="client_credentials", client_id="audit-reader",
+                            client_secret=importer_secret)
+            assert http.put(member, headers={"Authorization": f"Bearer {limited}"}).status_code in {401, 403}
+
+            now = datetime.now(timezone.utc)
+            end = now.replace(microsecond=now.microsecond // 1_000 * 1_000)
+            source = KeycloakAuditSource(base_url=url, realm=realm, realm_id=realm_id, groups=[
+                {"group_id": group, "project_key": "alpha", "permission": "read"},
+            ])
+            first = import_keycloak_audit(workspace.graph, source, "audit-reader", importer_secret, start, end)
+            second = import_keycloak_audit(workspace.graph, source, "audit-reader", importer_secret, start, end)
+            assert (first.attributed, first.inserted, first.duplicates) == (2, 2, 0), first
+            assert first.excluded >= 1
+            assert (second.attributed, second.inserted, second.duplicates) == (2, 0, 2), second
+
+            from app.domain.exceptions import ArchitectureGraphError
+            remap = source.model_copy(update={"groups": [source.groups[0].model_copy(update={"project_key": "beta"})]})
+            with pytest.raises(ArchitectureGraphError, match="different audit evidence"):
+                import_keycloak_audit(workspace.graph, remap, "audit-reader", importer_secret, start, end)
+
+            exporter = account("audit-exporter")
+            def export(project):
+                response = client.get(f"{project}/audit-export", headers=exporter, params={
+                    "start": start.date(), "end": end.date() + timedelta(days=1),
+                })
+                assert response.status_code == 200, response.text
+                with ZipFile(BytesIO(response.content)) as archive:
+                    manifest = json.loads(archive.read("manifest.json"))
+                    raw = archive.read("events.jsonl")
+                    assert manifest["schema_version"] == 2
+                    assert manifest["events"]["sha256"] == sha256(raw).hexdigest()
+                for private in (b"audit-subject", b"authDetails", b"representation", b"ipAddress", unrelated.encode()):
+                    assert private not in raw
+                return [json.loads(line) for line in raw.splitlines() if b'"project.access.keycloak"' in line]
+
+            a_events = export(alpha)
+            assert [event["action"] for event in a_events] == ["grant", "revoke"]
+            assert len({event["provider_event_id"] for event in a_events}) == 2
+            assert all(event["target_id"] == target_id and event["group_id"] == group
+                       and event["permission"] == "read" and event["outcome"] == "applied"
+                       and event["actor_id"] and event["realm_id"] == realm_id for event in a_events)
+            assert export(beta) == []
+            print("Keycloak audit drill: alpha grant/revoke exported, beta 0; replay inserted 0 and matched 2 duplicates.")
