@@ -1072,6 +1072,11 @@ class ArangoMemoryRepository:
                         RETURN true
                 ) > 0
                 RETURN {key: doc._key, kind: doc.kind, validated, due: doc.next_review_due,
+                        title: doc.title,
+                        implementation_required: doc.kind == "adr" AND doc.status == "accepted"
+                            AND "implementation-evidence-required" IN NOT_NULL(doc.tags, [])
+                            AND (doc.effective_date == null OR LEFT(doc.effective_date, 10) <= LEFT(DATE_ISO8601(DATE_NOW()), 10))
+                            AND (doc.expiration_date == null OR LEFT(doc.expiration_date, 10) > LEFT(DATE_ISO8601(DATE_NOW()), 10)),
                         documented: doc.kind == "adr" AND IS_STRING(doc.decision) AND LENGTH(doc.decision) > 0
                             AND IS_STRING(doc.rationale) AND LENGTH(doc.rationale) > 0}
             """,

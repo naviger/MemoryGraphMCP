@@ -2495,7 +2495,7 @@ class ArangoArchitectureRepository:
                 FILTER row.event_type == "development.outcome"
                     OR ((@start == null OR day >= @start) AND (@end == null OR day <= @end))
                 FILTER row.event_type IN ["development.outcome", "task.completed", "task.upserted", "retrieval.usage", "test.run.finished"]
-                RETURN KEEP(row, ["event_type", "outcome", "payload", "task_key", "context_tokens", "savings_tokens",
+                RETURN KEEP(row, ["event_type", "outcome", "payload", "task_key", "comparison",
                     "occurred_at", "recorded_at"])
             """,
             bind_vars={

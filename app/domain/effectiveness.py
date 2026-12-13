@@ -139,8 +139,9 @@ class MemoryQuality(BaseModel):
 class TraceabilityItem(BaseModel):
     key: MemoryKey
     name: str
-    kind: Literal["Service", "Constraint"]
+    kind: Literal["ADR", "Constraint"]
     covered: bool
+    destination: Literal["entities", "records"] = "entities"
 
 
 class EffectivenessReport(BaseModel):

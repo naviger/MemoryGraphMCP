@@ -99,7 +99,7 @@ from app.services.test_fix import (
     TestFixService,
     TestFixUnavailable,
 )
-from app.services.token_usage import TokenUsageService, document_baseline
+from app.services.token_usage import TokenUsageService, document_baseline, neighborhood_comparison, retrieval_comparison
 
 REVIEW_API_PREFIX = "/api/review"
 
@@ -228,7 +228,7 @@ def build_review_router(
             raise HTTPException(404, str(exc)) from exc
         receipt = await usage.record(
             request, "ContextPackage", query.question, package, project=query.project_key,
-            baseline=baseline, entities=count,
+            comparison=retrieval_comparison("document", baseline, package.relevant_adrs), entities=count,
             path="graph and document evidence → ADR conflict lookup → budgeted context",
         )
         response.headers["Cache-Control"] = "no-store"
@@ -279,7 +279,7 @@ def build_review_router(
         result = await ask.answer(query, await resolve_project(query.project_key), evidence=evidence)
         await measure(
             request, response, "Lexical" if evidence.lexical else "Graph", query.question,
-            result, project=query.project_key, baseline=evidence.baseline,
+            result, project=query.project_key,
             entities=len({(citation.key, citation.destination) for finding in result.findings
                           for citation in finding.citations}), path=evidence.path,
         )
@@ -333,8 +333,10 @@ def build_review_router(
         )
 
         actual = "Lexical" if hits and all(hit.retrieval_mode == "lexical" for hit in hits) else query.mode.title()
+        baseline = document_baseline(hit.document for hit in hits)
         await measure(request, response, actual, query.query, matches,
-                      project=query.project_key, baseline=document_baseline(hit.document for hit in hits),
+                      project=query.project_key, baseline=baseline,
+                      comparison=retrieval_comparison("document", baseline, matches),
                       entities=len(matches), path=f"{query.mode} → {actual.lower()} excerpts")
         return result
 
@@ -958,6 +960,7 @@ def build_review_router(
         response.headers["Cache-Control"] = "no-store"
         await measure(request, response, "Graph", key, result, project=project_key,
                       entities=len({result.center.key, *(path.entity.key for path in result.paths)}),
+                      comparison=neighborhood_comparison(result),
                       path="graph neighborhood traversal")
         return result
 

@@ -107,6 +107,12 @@ class UsageOutcome(BaseModel):
     response_tokens: int | None = Field(default=None, ge=0, le=10_000_000)
 
 
+class RetrievalComparison(BaseModel):
+    kind: Literal["document", "graph"]
+    baseline_tokens: int = Field(gt=0)
+    delivered_tokens: int = Field(ge=0)
+
+
 class UsageReceipt(BaseModel):
     request_id: RequestID
     timestamp: AwareDatetime
@@ -118,6 +124,7 @@ class UsageReceipt(BaseModel):
     total_tokens: int
     naive_rag_tokens: int | None = None
     savings_tokens: int | None = None
+    comparison: RetrievalComparison | None = None
     entities_supplied: int
     retrieval_path: str
     outcome: UsageOutcome | None = None

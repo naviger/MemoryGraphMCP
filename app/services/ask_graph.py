@@ -23,7 +23,6 @@ from app.domain.review_details import ProjectOverview
 from app.repositories.protocol import MemoryRepository
 from app.services.context_package import ContextPackageService, decision_parts, relevant_excerpt
 from app.services.review_details import ReviewDetailService
-from app.services.token_usage import document_baseline
 
 _IGNORE = set(
     "a an and are as at be by can could current did do does for from get give how i in is it its "
@@ -90,7 +89,6 @@ def _add_claim(
 @dataclass
 class AskEvidence:
     path: str = "graph inventory"
-    baseline: int | None = None
     lexical: bool = False
 
 
@@ -154,8 +152,6 @@ class AskGraphService:
         for record in [*records, *lexical]:
             combined.setdefault(record.key, record)
         records = list(combined.values())
-        if evidence is not None:
-            evidence.baseline = document_baseline(records)
         if not records:
             return AskGraphAnswer(
                 as_of=as_of,
