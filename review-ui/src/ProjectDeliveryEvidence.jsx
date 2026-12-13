@@ -15,19 +15,28 @@ function EvidenceSource({ url, children }) {
   return <a href={url} target="_blank" rel="noreferrer">{children}</a>;
 }
 
-function EvidenceCells({ item, navigate }) {
-  if (!item) return <><td colSpan={3}>No verified deployment recorded</td></>;
+function EvidenceCells({ item, componentKey, navigate, testingUrl }) {
+  if (!item) return <td colSpan={4}>No verified deployment recorded</td>;
   const { deployment, ci_status: ciStatus, ci_run: run } = item;
+  const receipt = deployment.component_receipts?.find((entry) => entry.component_key === componentKey);
   return <>
+    <td>{deployment.environment ?? "Environment unrecorded"}</td>
     <td>
       <PreviewLink destination="entities" entityKey={deployment.key} navigate={navigate}>
         <code title={deployment.revision.commit}>{deployment.revision.commit.slice(0, 12)}</code>
       </PreviewLink>
-      <div><EvidenceSource url={deployment.evidence_url}>Deployment evidence</EvidenceSource></div>
+      {deployment.evidence_url && <div><EvidenceSource url={deployment.evidence_url}>Deployment evidence</EvidenceSource></div>}
+      {receipt && <details>
+        <summary>Component receipt</summary>
+        <p>Image <code title={receipt.image_id}>{receipt.image_id.slice(0, 19)}</code></p>
+        <p>Container <code title={receipt.container_id}>{receipt.container_id.slice(0, 12)}</code></p>
+        <EvidenceSource url={receipt.health_url}>Health endpoint</EvidenceSource>
+      </details>}
     </td>
     <td><time dateTime={deployment.verified_at}>{dates.format(new Date(deployment.verified_at))}</time></td>
     <td>
       <strong>{status[ciStatus]}</strong>
+      {ciStatus === "missing" && <div><a href={testingUrl} onClick={(event) => navigate(event, testingUrl)}>Open project Testing</a></div>}
       {run && <div>
         <PreviewLink destination="entities" entityKey={run.key} navigate={navigate}>{run.name}</PreviewLink>
         {run.evidence_url && <> · <EvidenceSource url={run.evidence_url}>CI source</EvidenceSource></>}
@@ -36,19 +45,20 @@ function EvidenceCells({ item, navigate }) {
   </>;
 }
 
-function EvidenceTable({ entries, firstColumn, navigate }) {
+function EvidenceTable({ entries, firstColumn, navigate, testingUrl }) {
   return <div className="change-table-scroll">
     <table className="change-table">
       <thead><tr>
         <th scope="col">{firstColumn}</th>
+        <th scope="col">Environment</th>
         <th scope="col">Recorded commit</th>
         <th scope="col">Verified at</th>
         <th scope="col">CI evidence</th>
       </tr></thead>
       <tbody>{entries.map(({ key, name, evidence }) => (
-        <tr key={key}>
+        <tr key={`${key}/${evidence?.deployment.environment ?? ""}`}>
           <th scope="row"><PreviewLink destination="entities" entityKey={key} navigate={navigate}>{name}</PreviewLink></th>
-          <EvidenceCells item={evidence} navigate={navigate} />
+          <EvidenceCells item={evidence} componentKey={key} navigate={navigate} testingUrl={testingUrl} />
         </tr>
       ))}</tbody>
     </table>
@@ -76,17 +86,32 @@ export default function ProjectDeliveryEvidence({ projectKey, token, navigate, o
 
   const { components, unassigned, unassigned_count: unassignedCount } = result.data;
   const hasDeployment = unassignedCount > 0 || components.some((component) => component.evidence);
+  const environments = [...new Set(components.flatMap((component) =>
+    component.receipts.map((receipt) => receipt.deployment.environment)))];
+  const rows = components.flatMap((component) => component.receipts.length
+    ? component.receipts.map((evidence) => ({ ...component, evidence })) : [component]);
+  const testingUrl = `/projects/${encodeURIComponent(projectKey)}?tab=testing`;
   return <section aria-labelledby="delivery-evidence-heading">
     <h2 id="delivery-evidence-heading">Delivery Evidence</h2>
-    <p className="muted">Latest verified deployment recorded for each component.</p>
+    <p className="muted">Latest verified deployment for each component and recorded environment.</p>
+    {environments.length > 0 && !environments.includes("Regular local stack") &&
+      <p role="status">No deployment receipt is recorded for the regular local stack. Its running revision is unknown.</p>}
+    <details className="detail">
+      <summary>Record or refresh a deployment receipt</summary>
+      <p>Deploy revision-labeled images, then run the receipt collector against the running containers
+        and their health endpoints. Record each stack under its own environment name.</p>
+      <EvidenceSource url="https://github.com/naviger/MemoryGraphMCP/blob/main/README.md#deployment-receipts">
+        Open the deployment receipt guide
+      </EvidenceSource>
+    </details>
     {!hasDeployment && <p role="status">This project has no verified deployment record. Its running revision is unknown.</p>}
     {components.length > 0
-      ? <EvidenceTable entries={components} firstColumn="Runtime component" navigate={navigate} />
+      ? <EvidenceTable entries={rows} firstColumn="Runtime component" navigate={navigate} testingUrl={testingUrl} />
       : <p>No runtime components recorded.</p>}
     {unassigned.length > 0 && <>
       <h3>Deployments without verified components</h3>
       {unassignedCount > unassigned.length && <p>Showing {unassigned.length} of {unassignedCount} recorded deployments.</p>}
-      <EvidenceTable firstColumn="Deployment" navigate={navigate} entries={unassigned.map((evidence) => ({
+      <EvidenceTable firstColumn="Deployment" navigate={navigate} testingUrl={testingUrl} entries={unassigned.map((evidence) => ({
         key: evidence.deployment.key, name: evidence.deployment.name, evidence,
       }))} />
     </>}

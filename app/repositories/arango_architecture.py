@@ -1815,7 +1815,17 @@ class ArangoArchitectureRepository:
                         SORT LOWER(component.name), component.key
                         LET latest = FIRST(FOR item IN deployments
                             FILTER component.key IN item.targets RETURN item.evidence)
-                        RETURN MERGE(component, {evidence: latest})
+                        LET receipts = (
+                            FOR item IN deployments
+                                FILTER component.key IN item.targets AND item.evidence.deployment.environment != null
+                                COLLECT environment = item.evidence.deployment.environment INTO entries = item.evidence
+                                LET newest = FIRST(FOR entry IN entries
+                                    SORT DATE_TIMESTAMP(entry.deployment.verified_at) DESC, entry.deployment.key
+                                    RETURN entry)
+                                SORT environment
+                                RETURN newest
+                        )
+                        RETURN MERGE(component, {evidence: latest, receipts})
                 ),
                 unassigned: SLICE(unassigned, 0, 25),
                 unassigned_count: LENGTH(unassigned)

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.request import urlopen
@@ -144,12 +145,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("status", "deploy"))
     parser.add_argument("--compose-file", type=Path, default=DEFAULT_COMPOSE)
+    parser.add_argument("--receipt-scope", nargs=2, metavar=("PROJECT_KEY", "REPOSITORY_KEY"),
+                        help="Record a verified rollout in the supplied graph project")
     parser.add_argument("--public-ci", nargs=3, metavar=("OWNER/REPO", "PROJECT_KEY", "REPOSITORY_KEY"),
                         help="Configure public Actions polling for the specified project and repository")
     args = parser.parse_args()
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
     deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci)
+    if args.receipt_scope:
+        project, repository = args.receipt_scope
+        revision, remote = git_revisions()
+        if revision != remote or not verified(revision):
+            raise SystemExit("The verified deployment changed before its receipt could be recorded.")
+        subprocess.run([
+            sys.executable, str(Path(__file__).with_name("collect_deployment_receipt.py")),
+            "--project", project, "--repository", repository, "--revision", revision,
+            "--environment", "Regular local stack",
+            "--component", "MemoryGraphMCP API", SERVICES["memorygraphmcp"][1], "http://127.0.0.1:3100/readyz",
+            "--component", "Review UI", SERVICES["review-ui"][1], "http://127.0.0.1:3200/",
+        ], check=True)
     return 0
 
 

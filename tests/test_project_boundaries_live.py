@@ -366,3 +366,43 @@ def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     assert not any(graph.read_entity(edge["target_key"]).entity_type == "ApiEndpoint" for edge in owned)
     assert list(edges.find({"source": "fixture", "source_key": "audit-source",
                             "target_key": "alpha", "relationship_type": "belongs_to_project"}))
+
+
+def test_deployment_receipt_links_only_exact_project_ci(live_projects):
+    from app.domain.architecture import ArchitectureLink, Repository, RuntimeComponent
+    from app.domain.delivery_evidence import DeploymentReceiptInput
+    from app.domain.exceptions import ArchitectureGraphError
+    from app.domain.test_runs import TestRun
+
+    _, workspace, _ = live_projects
+    graph = workspace.graph
+    graph.put_entity(Repository(key="receipt-repo", name="Receipt source", role="source"))
+    graph.put_entity(RuntimeComponent(key="receipt-api", name="Receipt API"))
+    graph.put_entity(RuntimeComponent(key="foreign-api", name="Foreign API"))
+    for key, project in (("receipt-repo", "alpha"), ("receipt-api", "alpha"), ("foreign-api", "beta")):
+        graph.put_link(ArchitectureLink(source_key=key, target_key=project,
+                                        relationship_type="belongs_to_project", source="fixture"))
+    sha = "d" * 40
+    receipt = DeploymentReceiptInput(
+        project_key="alpha", revision={"repository_key": "receipt-repo", "commit": sha},
+        environment="Isolated local main", verified_at=datetime.now(timezone.utc),
+        components=[{"component_key": "receipt-api", "container_id": "a" * 64,
+                     "image_id": "sha256:" + "b" * 64, "health_url": "http://127.0.0.1:18001/health"}],
+    )
+    deployed = workspace.record_deployment_receipt(receipt)
+    assert workspace.record_deployment_receipt(receipt) == deployed
+    assert graph.project_delivery_evidence("alpha").components[0].receipts[0].ci_status == "missing"
+    with pytest.raises(ArchitectureGraphError, match="exclusively"):
+        workspace.record_deployment_receipt(receipt.model_copy(update={
+            "components": [receipt.components[0].model_copy(update={"component_key": "foreign-api"})],
+        }))
+    run = TestRun(project_key="alpha", repository_key="receipt-repo", commit=sha, run_id="70:1",
+                  status="passed", finished_at=datetime.now(timezone.utc), passed=1, failed=0,
+                  skipped=0, failures=[], revision_basis="pr_head")
+    graph.put_test_run(run)
+    assert graph.project_delivery_evidence("alpha").components[0].receipts[0].ci_status == "missing"
+    graph.put_test_run(run.model_copy(update={"run_id": "71:1", "revision_basis": "workflow_head"}))
+    evidence = graph.project_delivery_evidence("alpha").components[0].receipts[0]
+    assert evidence.ci_status == "verified" and evidence.ci_run.run_id == "71:1"
+    assert evidence.deployment.environment == "Isolated local main"
+    assert not graph.project_delivery_evidence("beta").components[0].receipts

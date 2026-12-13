@@ -22,6 +22,7 @@ from app.domain.architecture import (
     architecture_key,
 )
 from app.domain.audit_export import build_audit_bundle
+from app.domain.delivery_evidence import DeploymentReceiptInput
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.execution_usage import ExecutionAttempt, ExecutionUsage
 from app.domain.project_workspace import (
@@ -280,6 +281,47 @@ class ProjectWorkspaceRepository:
             if run["status"] == "passed" and run.get("revision_basis") != "pr_head" and nodes.get(run_key):
                 self.link(tx, deployment.key, run_key, "validated_by", verified_at)
 
+        return deployment
+
+    def record_deployment_receipt(self, receipt: DeploymentReceiptInput) -> Deployment:
+        project = receipt.project_key
+        repository = receipt.revision.repository_key
+        if repository not in {node.key for node in self.graph.project_source_repositories(project)}:
+            raise ArchitectureGraphError("The source repository must belong to the receipt project")
+        components = sorted(receipt.components, key=lambda item: item.component_key)
+        key = architecture_key(
+            "deployment-receipt", project, repository, receipt.revision.commit, receipt.environment,
+            *(f"{item.component_key}:{item.container_id}:{item.image_id}" for item in components),
+        )
+        deployment = Deployment(
+            key=key, name=f"Deployment receipt · {receipt.revision.commit[:12]}",
+            project_key=project, revision=receipt.revision, verified_at=receipt.verified_at,
+            environment=receipt.environment, component_receipts=components,
+        )
+        with self.graph._transaction() as tx:
+            nodes = tx.collection(self.graph._entities)
+            edges = tx.collection(self.graph._edges)
+            for item in components:
+                self.graph._require_entity_type(nodes, item.component_key, "RuntimeComponent")
+                if self.graph._direct_projects(nodes, edges, item.component_key) != {project}:
+                    raise ArchitectureGraphError("Each component must belong exclusively to the receipt project")
+            previous = nodes.get(key)
+            if previous:
+                deployment = Deployment.model_validate(previous)
+            self.graph.put_delivery_node(tx, deployment, repository, deployment.verified_at)
+            for item in components:
+                self.link(tx, deployment.key, item.component_key, "deploys", deployment.verified_at)
+            passing_runs = tx.aql.execute(
+                """FOR node IN @@nodes
+                   FILTER node.entity_type == "TestRun" AND node.project_key == @project
+                   FILTER node.revision.repository_key == @repository AND node.revision.commit == @revision
+                   FILTER node.status == "passed" AND node.revision_basis != "pr_head"
+                   RETURN node._key""",
+                bind_vars={"@nodes": self.graph._entities, "project": project, "repository": repository,
+                           "revision": receipt.revision.commit},
+            )
+            for run_key in passing_runs:
+                self.link(tx, deployment.key, run_key, "validated_by", deployment.verified_at)
         return deployment
 
     def task_completion_evidence(self, task: Task) -> TaskCompletionEvidence | None:
