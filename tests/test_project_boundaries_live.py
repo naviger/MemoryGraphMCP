@@ -624,3 +624,88 @@ def test_rule_evidence_keeps_coverage_and_exact_run_separate(application_module,
         assert linked_suite.status_code == 200
         assert linked_suite.json()["applicability"] == "unconfirmed"
         assert client.get("/api/review/projects/beta/rule-evidence/adr", headers=reader).status_code == 403
+
+
+def test_review_task_completion_before_writing_evidence(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink, CodeRevision, Repository, RuntimeComponent
+    from app.domain.delivery_evidence import DeploymentReceiptInput
+    from app.domain.test_runs import TestRun
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    task = tasks["alpha"]
+    prerequisite = workspace.create("alpha", WorkDraft(kind="Task", name="Explicit blocker", description="Prerequisite"), "fixture")
+    unrelated = workspace.create("alpha", WorkDraft(kind="Task", name="Related task", description="Not a blocker"), "fixture")
+    declared = workspace.create("alpha", WorkDraft(kind="Task", name="Declared blocker", description="Prerequisite"), "fixture")
+    from app.domain.project_workspace import TaskEdit
+    workspace.edit_task("alpha", task.key, TaskEdit(name=task.name, description=(
+        f"## Execution prerequisites\n- [Declared](/entities/{declared.key}?project=alpha)\n"
+        f"```md\n- [Example](/entities/{unrelated.key})\n```\n"
+        f"## Notes\n- [Related](/entities/{unrelated.key})"
+    )))
+    for target, kind in ((prerequisite, "blocked_by"), (tasks["beta"], "blocked_by"), (unrelated, "related_to")):
+        graph.put_link(ArchitectureLink(source_key=task.key, target_key=target.key, relationship_type=kind, source="fixture"))
+    graph.put_entity(Repository(key="source", name="Source", role="source"))
+    graph.put_entity(RuntimeComponent(key="api", name="API"))
+    for node_key in ("source", "api"):
+        graph.put_link(ArchitectureLink(source_key="alpha", target_key=node_key, relationship_type="defines", source="fixture"))
+    sha, other = "a" * 40, "b" * 40
+    now = datetime.now(timezone.utc)
+    run = TestRun(
+        project_key="alpha", repository_key="source", commit=sha, run_id="42:1",
+        status="failed", finished_at=now, passed=3, failed=1, skipped=0, failures=[],
+    )
+    graph.put_test_run(run)
+    graph.put_test_run(run.model_copy(update={"run_id": "42:2", "status": "passed", "failed": 0}))
+    graph.put_test_run(run.model_copy(update={"run_id": "43:1"}))
+    graph.put_test_run(run.model_copy(update={"run_id": "44:1", "revision_basis": "pr_head"}))
+    receipt = workspace.record_deployment_receipt(DeploymentReceiptInput(
+        project_key="alpha", revision=CodeRevision(repository_key="source", commit=other),
+        environment="Fixture", verified_at=now, components=[{
+            "component_key": "api", "container_id": "1" * 64, "image_id": "sha256:" + "2" * 64,
+            "health_url": "http://127.0.0.1/readyz",
+        }],
+    ))
+    reader = headers_for(settings, "reader", "read")
+    writer = headers_for(settings, "writer", "write")
+    base = f"/api/review/projects/alpha/workspace/tasks/{task.key}"
+    draft = {
+        "status": "done", "outcome": "Proposed outcome",
+        "commits": [{"repository_key": "source", "sha": sha, "delivery": "deployed",
+                     "delivery_url": f"http://127.0.0.1/entities/{receipt.key}"}],
+        "checks": [{"command": "pytest", "result": "failed", "tested_commit": sha}],
+    }
+    with TestClient(application_module.create_application(settings)) as client:
+        before = client.get(f"{base}/completion-review", headers=reader)
+        assert before.status_code == 200, before.text
+        assert before.json()["can_complete"] is False
+        assert before.json()["prerequisites"] == [
+            {"key": declared.key, "name": "Declared blocker", "status": "open", "source": "task_record"},
+            {"key": prerequisite.key, "name": "Explicit blocker", "status": "open", "source": "graph"},
+        ]
+        assert before.json()["unavailable_prerequisites"] is True
+        assert {issue["kind"] for issue in before.json()["issues"]} == {"missing"}
+        assert client.get(
+            f"/api/review/projects/beta/workspace/tasks/{tasks['beta'].key}/completion-review",
+            headers=reader,
+        ).status_code == 403
+        assert client.post(f"{base}/completion-review", headers=reader, json=draft).status_code == 403
+        preview = client.post(f"{base}/completion-review", headers=writer, json=draft)
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["can_complete"] is True
+        assert data["proposed_outcome"] == draft["outcome"]
+        assert {row["run_id"] for row in data["ci_runs"]} == {"42:2", "43:1"}
+        assert data["deployments"][0]["key"] == receipt.key
+        issues = data["issues"]
+        assert {issue["kind"] for issue in issues} == {"missing", "failed", "conflicting"}
+        assert any("cited deployment record names a different" in issue["message"] for issue in issues)
+        assert any("Independent exact-commit CI runs disagree" in issue["message"] for issue in issues)
+        assert graph.read_entity(task.key).status == "open"
+        assert client.get(f"{base}/completion-review", headers=reader).json()["proposed_outcome"] is None
+        assert graph.read_entity(task.key).metadata.get("task_completion") is None
+        corrected = {**draft, "commits": [{"repository_key": "source", "sha": sha, "delivery": "local"}]}
+        completed = client.post(base, headers=writer, json=corrected)
+        assert completed.status_code == 200, completed.text
+        stored = workspace.task_completion_evidence(graph.read_entity(task.key))
+        assert stored.outcome == draft["outcome"] and stored.commits[0].sha == sha
