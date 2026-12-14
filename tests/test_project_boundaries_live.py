@@ -445,6 +445,83 @@ def test_retention_deletion_rollback_audit_and_restore(application_module, live_
     assert journal.has(event_key)
 
 
+def test_external_retention_journal_recovers_holds_and_deletions(live_projects, tmp_path, monkeypatch):
+    from app.domain.retention import RetentionHoldChange
+    from scripts.retention_journal import open_retention_journal
+
+    _, workspace, _ = live_projects
+    graph = workspace.graph
+    db = graph._database()
+    nodes, edges, events = (db.collection(name) for name in (graph._entities, graph._edges, graph._events))
+    stamp = (datetime.now(timezone.utc) - timedelta(days=181)).isoformat()
+    observations = [{"_key": key, "entity_type": "Observation", "timestamp": stamp,
+                     "metadata": {"unrelated": True}} for key in ("hold-later", "delete-later")]
+    memberships = [{"_key": row["_key"], "_from": f"{graph._entities}/{row['_key']}",
+                    "_to": f"{graph._entities}/alpha", "relationship_type": "belongs_to_project"}
+                   for row in observations]
+    usage = {"_key": "hold-receipt-later", "project_key": "alpha", "timestamp": stamp,
+             "event_type": "retrieval.usage"}
+    for item, edge in zip(observations, memberships):
+        nodes.insert(item)
+        edges.insert(edge)
+    events.insert(usage)
+
+    path = tmp_path / "retention.sqlite"
+    with open_retention_journal(path, existing=False) as journal:
+        with monkeypatch.context() as patch:
+            def fail_write(*args):
+                raise RuntimeError("simulate failure after external prepare")
+
+            patch.setattr(graph, "_write_retention_hold", fail_write)
+            with pytest.raises(RuntimeError, match="after external prepare"):
+                graph.change_retention_hold(
+                    "alpha", uuid4(), "tester", "observation", "hold-later", True, prepare=journal.prepare,
+                )
+        assert not nodes.get("hold-later")["metadata"].get("retention_hold")
+        assert isinstance(journal.pending(), RetentionHoldChange)
+        with pytest.raises(ValueError, match="unresolved"):
+            list(journal.recover("alpha"))
+
+    with open_retention_journal(path, existing=False) as journal:
+        pending = journal.pending()
+        assert graph.replay_retention_hold(pending)
+        journal.commit(pending)
+        receipt_hold = graph.change_retention_hold(
+            "alpha", uuid4(), "tester", "retrieval_usage", usage["_key"], True, prepare=journal.prepare,
+        )
+        journal.commit(receipt_hold)
+        batch_id = uuid4()
+        batch = graph.apply_retention_batch("alpha", batch_id, "tester", 100, prepare=journal.prepare)
+        journal.commit(batch)
+    assert [target.key for target in batch.targets] == ["delete-later"]
+    assert nodes.get("hold-later")["metadata"] == {"retention_hold": True, "unrelated": True}
+    assert events.get(usage["_key"])["retention_hold"] is True
+
+    for operation in (pending, receipt_hold, batch):
+        events.delete(graph._retention_batch_key("alpha", operation.batch_id))
+    nodes.replace(observations[0])
+    nodes.insert(observations[1])
+    edges.insert(memberships[1])
+    events.replace(usage)
+    with open_retention_journal(path, existing=True) as journal:
+        def recover():
+            result = []
+            for operation in journal.recover("alpha"):
+                if isinstance(operation, RetentionHoldChange):
+                    result.append(graph.replay_retention_hold(operation))
+                else:
+                    result.append(graph.replay_retention_batch(operation))
+            return result
+
+        assert recover() == [True, True, 1]
+        assert recover() == [False, False, 0]
+        assert list(journal.recover("beta")) == []
+    assert {row["key"] for row in graph.project_retention_report("alpha", status="protected")["records"]} == {
+        "hold-later", usage["_key"],
+    }
+    assert not nodes.has("delete-later") and not edges.has("delete-later")
+
+
 def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
     from app.domain.exceptions import ArchitectureGraphError

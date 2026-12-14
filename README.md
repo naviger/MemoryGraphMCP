@@ -688,29 +688,41 @@ other records, unknown dates, and records owned elsewhere stay out of the
 would-expire list. The API and UI are report-only.
 
 The maintenance CLI is disabled by default and is separate from the running
-API. In an authorized maintenance environment, run
-`python -m scripts.project_retention --project PROJECT apply --batch-id UUID --actor OPERATOR`
-with `MGMCP_RETENTION_OPERATION_MODE=maintenance`. Use a new UUID per batch and
-the same UUID when retrying that batch. A batch removes at most 100 records
-and journals one project audit event in the same transaction. Use a consistent
-operator ID. The audit export contains target types and IDs and excludes record
-contents and recovery fingerprints.
+API. In an authorized maintenance environment, set
+`MGMCP_RETENTION_OPERATION_MODE=maintenance` and provide explicit ArangoDB
+connection settings. Run these operator commands:
 
-Keep each resulting JSON receipt in the independently protected backup chain.
-If delivery of a receipt fails, recover it with
-`python -m scripts.project_retention --project PROJECT export --batch-id UUID`.
-Record completed batch IDs and verify receipt coverage before declaring a
-backup recoverable. An older database snapshot alone cannot recover deletion
-receipts created after that snapshot.
+- Apply a batch with `python -m scripts.project_retention --project PROJECT apply
+  --batch-id UUID --actor OPERATOR --journal /private/path/retention.sqlite`.
+- Set or release a hold with `python -m scripts.project_retention --project
+  PROJECT hold --batch-id UUID --actor OPERATOR --kind observation --key RECORD
+  --state set --journal /private/path/retention.sqlite`. Use `retrieval_usage`
+  for receipts and `release` to release a hold.
 
-Restore into an isolated database. Reconcile holds recorded after the backup,
-then replay each trusted receipt missing from the backup, in chronological order,
-using `python -m scripts.project_retention --project PROJECT replay --receipt FILE`
-in maintenance mode. Verify the replay before serving traffic. Replay can be
-repeated. A target that changed, moved projects, or gained protection stops the
-whole batch for review. Keep continuous, independently recoverable receipt
-storage and its recovery procedure in place before running maintenance against
-live data.
+Use one private, host-local journal on persistent storage outside ArangoDB for
+all operators of a database. Use a new UUID for each operation and the same UUID
+and parameters when retrying. The CLI records the exact proposed operation in
+the external journal before changing ArangoDB. It marks the external entry
+committed after ArangoDB commits. A deletion batch removes at most 100 records
+and commits one project audit event with its deletions. All hold changes must go
+through the CLI to be captured. Direct database edits are outside this process.
+
+If the CLI stops in flight, retry the same operation against the original
+database with its original parameters. An unresolved entry blocks recovery so
+an ambiguous deletion is never replayed automatically. Retain the journal with
+the backup chain and verify that the stored copy includes every completed
+operation. Transfer to an external backup destination is managed separately.
+
+Restore the database backup in isolation. Run `python -m
+scripts.project_retention --project PROJECT recover --journal
+/private/path/retention.sqlite` in maintenance mode against that restored
+database. The CLI replays hold changes and deletion receipts in recorded order
+and can be run more than once. If a restored target changed or gained
+protection, replay stops for review. If records were modified between the
+backup and a hold change, reconcile that record before retrying recovery.
+Verify recovered holds, deletion receipts, and preview counts before serving
+traffic. The `export` and `replay` commands remain available for individual
+legacy deletion receipts.
 
 ### Automated knowledge capture
 
