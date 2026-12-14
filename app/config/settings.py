@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     project_authorization_required: bool = False
     project_grants_claim: str = Field(default="mgmcp_projects", min_length=1)
     arango_provision_storage: bool = True
+    retention_operation_mode: Literal["report_only", "maintenance"] = "report_only"
     jwt_issuer: str | None = None
     jwt_audience: str | None = None
     jwt_secret_key: str | None = None
