@@ -2825,6 +2825,7 @@ class ArangoArchitectureRepository:
         if include_details:
             query += """
             LET project_keys = APPEND(scoped, @key)
+            LET project_members = ZIP(project_keys, project_keys)
             LET record_dates = (
                 FOR key IN project_keys
                     LET node = DOCUMENT(@entities, key)
@@ -2837,7 +2838,7 @@ class ArangoArchitectureRepository:
                 FOR key IN project_keys
                     LET node = DOCUMENT(@entities, key)
                     FOR target, edge IN 1..1 OUTBOUND node._id @@edges
-                        FILTER target._key IN project_keys
+                        FILTER HAS(project_members, target._key)
                         RETURN {created: LEFT(edge.created_at, 10),
                                 updated: LEFT(edge.updated_at, 10),
                                 index_repo: edge.source == @static ? edge.index_repository : null}
@@ -2871,7 +2872,7 @@ class ArangoArchitectureRepository:
                         FOR parent, edge IN 1..1 INBOUND symbol._id @@edges
                             FILTER edge.relationship_type == "defines" AND edge.source == @static
                             FILTER parent.entity_type IN ["Class", "Function"]
-                            FILTER parent._key IN scoped
+                            FILTER HAS(project_members, parent._key) AND parent._key != @key
                                 AND parent.source_path == symbol.source_path
                             SORT parent._key
                             LIMIT 1
@@ -2905,7 +2906,7 @@ class ArangoArchitectureRepository:
                     LET owner = DOCUMENT(@entities, key)
                     FOR target, link IN 1..1 OUTBOUND owner._id @@edges
                         FILTER link.relationship_type == "uses" AND target.index_state != "stale"
-                        FILTER target._key NOT IN scoped AND target._key != @key
+                        FILTER !HAS(project_members, target._key)
                         FILTER target.repository != null
                             OR target.entity_type IN ["Project", "Repository"]
                         COLLECT target_key = target._key

@@ -982,9 +982,13 @@ def test_ai_grouping_suggests_without_creating_tasks(application_module, live_pr
         executor.local.url = "http://127.0.0.1:11434"
 
     async def generate(self, instruction, prompt):
-        assert {item["key"] for item in json.loads(prompt)} == set(keys)
-        return {"groups": [{"title": "Record workflow evidence", "finding_keys": keys,
-                            "rationale": "One workflow needs both kinds of evidence."}]}
+        assert {item["key"] for item in json.loads(prompt)} == {"F1", "F2"}
+        return {"groups": [
+            {"title": "Discard this singleton", "finding_keys": ["F1"], "rationale": "Not a group."},
+            {"title": "Discard unknown references", "finding_keys": ["F1", "F3"], "rationale": "Unknown ID."},
+            {"title": "Record workflow evidence", "finding_keys": ["F1", "F2"],
+             "rationale": "One workflow needs both kinds of evidence."},
+        ]}
 
     monkeypatch.setattr(TaskExecutor, "refresh", no_refresh)
     monkeypatch.setattr(LocalProvider, "generate", generate)
