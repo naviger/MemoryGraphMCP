@@ -67,7 +67,10 @@ from app.domain.project_guidance import (
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
 from app.domain.rule_evidence import IMPLEMENTING_CODE, RuleEvidenceAttachment, RuleEvidenceLink, RuleEvidenceNode
-from app.domain.retention import RETENTION_BATCH_LIMIT, RETENTION_DELETED_EVENT, RetentionBatch, RetentionTarget
+from app.domain.retention import (
+    RETENTION_BATCH_LIMIT, RETENTION_DELETED_EVENT, RETENTION_HOLD_EVENT,
+    RetentionBatch, RetentionHoldChange, RetentionTarget,
+)
 from app.domain.runtime_impact import RuntimeDependency, RuntimeImpact, dependent_paths
 from app.domain.test_runs import (
     FailingAttempt,
@@ -1035,7 +1038,7 @@ class ArangoArchitectureRepository:
             LET buckets = ["protected", "unknown_age", "aged", "within_window"]
             LET rows = (
                 FOR record IN APPEND(observations, usage)
-                    FILTER @status != null AND record.state == @status
+                    FILTER @status != null AND (@status == "all" OR record.state == @status)
                     FILTER @targets == null OR KEEP(record, ["kind", "key"]) IN @targets
                     SORT record.timestamp == null, record.timestamp, record.kind, record.key
                     LIMIT @offset, @limit
@@ -1107,16 +1110,20 @@ class ArangoArchitectureRepository:
             **batch.model_dump(mode="json"),
         })
 
-    def apply_retention_batch(self, project: str, batch_id: UUID, actor: str, limit: int) -> RetentionBatch:
+    def apply_retention_batch(self, project: str, batch_id: UUID, actor: str, limit: int, *, prepare=None) -> RetentionBatch:
         if not 1 <= limit <= RETENTION_BATCH_LIMIT:
             raise ValueError(f"Retention batch limit must be 1 to {RETENTION_BATCH_LIMIT}")
         with self._transaction(with_events=True, write_edges=True) as transaction:
             journal = transaction.collection(self._events)
             existing = journal.get(self._retention_batch_key(project, batch_id))
             if existing is not None:
+                if existing["event_type"] != RETENTION_DELETED_EVENT:
+                    raise ArchitectureGraphError("Retention operation ID already belongs to a hold change")
                 batch = self._retention_batch_from_event(existing)
                 if batch.actor_id != actor:
                     raise ArchitectureGraphError("Retention batch already belongs to another operator")
+                if prepare is not None:
+                    prepare(batch)
                 return batch
 
             preview = self._retention_report(transaction, project, "aged", 0, limit)
@@ -1130,6 +1137,8 @@ class ArangoArchitectureRepository:
                 project_key=project, batch_id=batch_id, actor_id=actor,
                 recorded_at=datetime.fromisoformat(preview["as_of"]), targets=targets,
             )
+            if prepare is not None:
+                prepare(batch)
             for target in batch.targets:
                 self._remove_retention_target(transaction, project, target)
             self._write_retention_event(transaction, batch)
@@ -1140,7 +1149,9 @@ class ArangoArchitectureRepository:
         with self._transaction(with_events=True, write_edges=True) as transaction:
             journal = transaction.collection(self._events)
             existing = journal.get(self._retention_batch_key(project, batch.batch_id))
-            if existing is not None and self._retention_batch_from_event(existing) != batch:
+            if existing is not None and (
+                existing["event_type"] != RETENTION_DELETED_EVENT or self._retention_batch_from_event(existing) != batch
+            ):
                 raise ArchitectureGraphError("Retention recovery batch conflicts with the stored audit event")
 
             targets = [{"kind": target.kind, "key": target.key} for target in batch.targets]
@@ -1159,6 +1170,79 @@ class ArangoArchitectureRepository:
             if existing is None:
                 self._write_retention_event(transaction, batch)
             return len(restored)
+
+    def _retention_hold_record(self, tx, project, kind, key):
+        report = self._retention_report(tx, project, "all", 0, 1, [{"kind": kind, "key": key}])
+        if not report["records"]:
+            raise ArchitectureGraphError("Retention hold target was not found in the project")
+        if kind == "observation":
+            projects = list(tx.aql.execute(
+                """
+                FOR edge IN @@edges
+                    FILTER edge._from == @target OR edge._to == @target
+                    LET owner = DOCUMENT(edge._from == @target ? edge._to : edge._from)
+                    FILTER owner.entity_type == "Project"
+                    RETURN DISTINCT owner._key
+                """,
+                bind_vars={"@edges": self._edges, "target": f"{self._entities}/{key}"},
+            ))
+            if projects != [project]:
+                raise ArchitectureGraphError("Retention holds require an exclusively owned observation")
+        return self._retention_collection(tx, kind).get(key)
+
+    def _write_retention_hold(self, tx, change):
+        target = change.target
+        collection = self._retention_collection(tx, target.kind)
+        field = {"metadata": {"retention_hold": change.held}} if target.kind == "observation" else {
+            "retention_hold": change.held,
+        }
+        collection.update({"_key": target.key, **field})
+        tx.collection(self._events).insert({
+            "_key": self._retention_batch_key(change.project_key, change.batch_id),
+            "event_type": RETENTION_HOLD_EVENT, **change.model_dump(mode="json"),
+        })
+
+    def _existing_retention_hold(self, tx, project, batch_id):
+        event = tx.collection(self._events).get(self._retention_batch_key(project, batch_id))
+        if event is None:
+            return None
+        if event["event_type"] != RETENTION_HOLD_EVENT:
+            raise ArchitectureGraphError("Retention operation ID already belongs to a deletion")
+        return RetentionHoldChange.model_validate({
+            field: event[field] for field in RetentionHoldChange.model_fields
+        })
+
+    def change_retention_hold(self, project, batch_id, actor, kind, key, held, *, prepare):
+        with self._transaction(with_events=True, write_edges=True) as tx:
+            change = self._existing_retention_hold(tx, project, batch_id)
+            if change is not None:
+                if (change.actor_id, change.target.kind, change.target.key, change.held) != (actor, kind, key, held):
+                    raise ArchitectureGraphError("Retention operation ID has different hold details")
+                prepare(change)
+                return change
+            record = self._retention_hold_record(tx, project, kind, key)
+            change = RetentionHoldChange(
+                project_key=project, batch_id=batch_id, actor_id=actor, held=held,
+                recorded_at=datetime.now(UTC),
+                target=RetentionTarget(kind=kind, key=key, fingerprint=self._retention_fingerprint(record)),
+            )
+            prepare(change)
+            self._write_retention_hold(tx, change)
+            return change
+
+    def replay_retention_hold(self, change: RetentionHoldChange) -> bool:
+        project, target = change.project_key, change.target
+        with self._transaction(with_events=True, write_edges=True) as tx:
+            existing = self._existing_retention_hold(tx, project, change.batch_id)
+            if existing is not None:
+                if existing != change:
+                    raise ArchitectureGraphError("Stored retention hold conflicts with recovery journal")
+                return False
+            record = self._retention_hold_record(tx, project, target.kind, target.key)
+            if self._retention_fingerprint(record) != target.fingerprint:
+                raise ArchitectureGraphError("Restored hold target changed; recovery stopped")
+            self._write_retention_hold(tx, change)
+            return True
 
     def known_test_run_ids(self, repository_key: str, run_ids: list[str]) -> set[str]:
         if not run_ids:

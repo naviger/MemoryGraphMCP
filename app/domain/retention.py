@@ -34,3 +34,18 @@ class RetentionBatch(BaseModel):
         if len({(target.kind, target.key) for target in self.targets}) != len(self.targets):
             raise ValueError("A retention batch may name each target only once")
         return self
+
+
+RETENTION_HOLD_EVENT = "project.retention.hold_changed"
+
+
+class RetentionHoldChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    version: Literal[1] = 1
+    project_key: MemoryKey
+    batch_id: UUID
+    actor_id: Annotated[str, StringConstraints(min_length=1, max_length=200, strip_whitespace=True)]
+    recorded_at: AwareDatetime
+    target: RetentionTarget
+    held: bool
