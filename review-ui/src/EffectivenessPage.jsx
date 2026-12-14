@@ -171,11 +171,12 @@ function TraceabilityDetails({ report, kind, label }) {
   </details>;
 }
 
-function ConformanceFindings({ projectKey, token, onUnauthorized }) {
+function ProjectFindings({ projectKey, token, onUnauthorized }) {
   const [findings, setFindings] = useState(null);
+  const [groups, setGroups] = useState(null);
   const [pending, setPending] = useState(null);
   const [error, setError] = useState('');
-  const path = `/projects/${encodeURIComponent(projectKey)}/adr-conformance-findings`;
+  const path = `/projects/${encodeURIComponent(projectKey)}/findings`;
 
   useEffect(() => {
     const remote = new AbortController();
@@ -187,14 +188,32 @@ function ConformanceFindings({ projectKey, token, onUnauthorized }) {
     return () => remote.abort();
   }, [path, token, onUnauthorized]);
 
-  async function createTask(finding) {
-    setPending(finding.key);
+  async function createTask(keys, title) {
+    setPending(keys[0]);
     setError('');
     try {
-      const task = await reviewRequest(`${path}/${encodeURIComponent(finding.key)}/task`, { token, body: {} });
+      const task = await reviewRequest(title ? `${path}/group-task` : `${path}/${encodeURIComponent(keys[0])}/task`, {
+        token, body: title ? { title, finding_keys: keys } : {},
+      });
       setFindings((previous) => ({
-        ...previous, items: previous.items.map((item) => item.key === finding.key ? { ...item, task_key: task.key } : item),
+        ...previous, items: previous.items.map((item) => keys.includes(item.key) ? { ...item, task_key: task.key } : item),
       }));
+      setGroups((previous) => previous?.filter((group) => !group.finding_keys.some((key) => keys.includes(key))) ?? null);
+    } catch (failure) {
+      if (failure.status === 401) onUnauthorized();
+      else setError(failure.message);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function suggestGroups() {
+    setPending('suggestions');
+    setGroups(null);
+    setError('');
+    try {
+      const result = await reviewRequest(`${path}/suggestions`, { token, body: {} });
+      setGroups(result.groups);
     } catch (failure) {
       if (failure.status === 401) onUnauthorized();
       else setError(failure.message);
@@ -204,25 +223,48 @@ function ConformanceFindings({ projectKey, token, onUnauthorized }) {
   }
 
   const recordLink = (key) => `/entities/${encodeURIComponent(key)}?project=${encodeURIComponent(projectKey)}`;
+  const byKey = new Map(findings?.items.map((item) => [item.key, item]));
+  const unassigned = findings?.items.filter((item) => !item.task_key).length ?? 0;
   return <section className="detail effectiveness-metrics">
-    <h2>ADR conformance findings</h2>
+    <h2>Project findings</h2>
+    {findings?.can_write && unassigned >= 2 && <button type="button" className="button outlined"
+      disabled={pending !== null} onClick={suggestGroups}>
+      {pending === 'suggestions' ? 'Reviewing findings…' : 'Suggest task groups with AI'}
+    </button>}
     {error && <p className="status error" role="alert">{error}</p>}
     {!findings && !error && <p role="status">Loading findings…</p>}
-    {findings?.items.length === 0 && <p>No ADR conformance findings recorded for this project.</p>}
-    {findings?.items.length > 0 && <ul className="metric-insights">
-      {findings.items.map((finding) => <li key={finding.key}>
+    {findings?.items.length === 0 && <p>No findings recorded for this project.</p>}
+    {groups?.length === 0 && <p role="status">No groups suggested. Review the findings individually.</p>}
+    {groups?.length > 0 && <section aria-label="Suggested task groups">
+      <h3>Suggested task groups</h3>
+      <ul className="metric-insights">{groups.map((group) => <li key={group.finding_keys[0]}>
+        <strong>{group.title}</strong>
+        <p>{group.rationale}</p>
+        <ul>{group.finding_keys.map((key) => <li key={key}>
+          <a href={recordLink(key)}>{byKey.get(key)?.name ?? key}</a>
+        </li>)}</ul>
+        <button type="button" className="button outlined" disabled={pending !== null}
+          onClick={() => createTask(group.finding_keys, group.title)}>Create grouped task</button>
+      </li>)}</ul>
+    </section>}
+    {findings && [['adr', 'ADR conformance findings'], ['project', 'Other project findings']].map(([category, label]) => {
+      const items = findings.items.filter((item) => item.category === category);
+      return items.length > 0 && <section key={category}>
+      <h3>{label}</h3>
+      <ul className="metric-insights">{items.map((finding) => <li key={finding.key}>
         <h3><a href={recordLink(finding.key)}>{finding.name}</a></h3>
         <p>{finding.summary}</p>
-        <p><a href={recordLink(finding.adr_key)}>ADR · {finding.adr_name}</a>
+        <p>{finding.adr_key && <a href={recordLink(finding.adr_key)}>ADR · {finding.adr_name}</a>}
           {finding.evidence.filter((value) => /^https?:\/\/\S+$/.test(value)).map((value, index) => (
-            <Fragment key={value}>{' · '}<a href={value}>Source evidence{index ? ` ${index + 1}` : ''}</a></Fragment>
+            <Fragment key={value}>{(finding.adr_key || index > 0) && ' · '}<a href={value}>Source evidence{index ? ` ${index + 1}` : ''}</a></Fragment>
           ))}
         </p>
         {finding.task_key ? <a href={recordLink(finding.task_key)}>View task</a>
           : findings.can_write && <button type="button" className="button outlined" disabled={pending !== null}
-            onClick={() => createTask(finding)}>{pending === finding.key ? 'Creating task…' : 'Create task'}</button>}
-      </li>)}
-    </ul>}
+            onClick={() => createTask([finding.key])}>{pending === finding.key ? 'Creating task…' : 'Create task'}</button>}
+      </li>)}</ul>
+      </section>;
+    })}
   </section>;
 }
 
@@ -364,7 +406,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
       ]} insights={insights} />
       <TraceabilityDetails report={report} kind="ADR" label="ADRs" />
       <TraceabilityDetails report={report} kind="Constraint" label="constraints" />
-      <ConformanceFindings key={report.project_key} projectKey={report.project_key} {...{ token, onUnauthorized }} />
+      <ProjectFindings key={report.project_key} projectKey={report.project_key} {...{ token, onUnauthorized }} />
       <RetrievalEfficiency report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">

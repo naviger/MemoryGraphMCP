@@ -23,6 +23,8 @@ from app.services.github_history import GitHubFiles, GitHubHistory, HistoryKind,
 from app.domain.project_workspace import (
     AssistDraft,
     ConformanceFinding,
+    FindingGroup,
+    FindingGrouping,
     RecommendAgent,
     StartExecution,
     TaskEdit,
@@ -57,7 +59,7 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         can_write = bool(
             actor and (not access or access.unrestricted or access.grants.get(project) == "write")
         )
-        items = await invoke(workspace.entities, project)
+        items = await invoke(workspace.entities, project, False)
         await executor.refresh()
         return {
             "items": [
@@ -115,6 +117,33 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def convert_conformance_finding(project: MemoryKey, finding: MemoryKey, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.create_conformance_task, project, finding, actor)
+
+    @router.get("/{project}/findings")
+    async def project_findings(project: MemoryKey, request: Request, response: Response):
+        actor = authorize(project, request)
+        access = current_project_access.get()
+        response.headers["Cache-Control"] = "no-store"
+        return {"items": await invoke(workspace.project_findings, project),
+                "can_write": bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write"))}
+
+    @router.post("/{project}/findings/suggestions")
+    async def suggest_finding_groups(project: MemoryKey, request: Request) -> FindingGrouping:
+        authorize(project, request, write=True)
+        findings = await invoke(workspace.project_findings, project)
+        try:
+            return await executor.suggest_finding_groups(findings)
+        except (ArchitectureGraphError, httpx.HTTPError, ValidationError, KeyError, ValueError) as exc:
+            raise HTTPException(503, "The local model could not provide a valid grouping") from exc
+
+    @router.post("/{project}/findings/{finding}/task")
+    async def convert_finding(project: MemoryKey, finding: MemoryKey, request: Request):
+        actor = authorize(project, request, write=True)
+        return await invoke(workspace.create_finding_task, project, [finding], None, actor)
+
+    @router.post("/{project}/findings/group-task")
+    async def convert_finding_group(project: MemoryKey, group: FindingGroup, request: Request):
+        actor = authorize(project, request, write=True)
+        return await invoke(workspace.create_finding_task, project, group.finding_keys, group.title, actor)
 
     @router.post("/{project}/workspace/draft")
     async def draft(project: MemoryKey, data: AssistDraft, request: Request):

@@ -839,7 +839,7 @@ def test_workspace_routes_require_project_and_writer_grants():
             current_project_access.reset(key)
 
     workspace = SimpleNamespace(
-        entities=lambda project: [],
+        entities=lambda project, include_details=True: [],
         create=lambda project, data, actor: data,
         move_task=lambda project, data: {data.task_key: 1},
         graph=SimpleNamespace(

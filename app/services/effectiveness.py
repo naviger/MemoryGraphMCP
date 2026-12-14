@@ -287,7 +287,7 @@ class EffectivenessService:
         repository = repositories.get(query.repository_key)
         if query.repository_key and not repository:
             raise ArchitectureGraphError("Repository is not linked to this project")
-        scope = self.graph.project_scope(project.key)
+        scope = self.graph.project_scope(project.key, include_details=False)
         state = self.graph.effectiveness_graph(
             project.key, [node.key for node in scope.entities],
             [repository] if repository else list(repositories.values()), repository, repository_key=query.repository_key,

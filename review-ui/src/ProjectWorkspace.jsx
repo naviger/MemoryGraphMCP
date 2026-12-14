@@ -274,7 +274,14 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
   const taskPositions = new Map(tasks.map((item, index) => [item.key, index + 1]));
   const items = (data?.items || []).filter((item) => item.entity_type === kind && (kind !== 'Task' || states.includes(item.status)));
   if (kind === 'Task') items.sort((left, right) => {
-    const value = (item) => sort.field === 'position' ? taskPositions.get(item.key) : Date.parse(item[sort.field]);
+    const value = (item) => {
+      if (sort.field === 'position') return taskPositions.get(item.key);
+      if (sort.field === 'status') {
+        const order = Object.keys(STATES).indexOf(item.status);
+        return order === -1 ? NaN : order;
+      }
+      return Date.parse(item[sort.field]);
+    };
     const a = value(left);
     const b = value(right);
     const direction = sort.direction === 'ascending' ? 1 : -1;
@@ -333,11 +340,13 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     return event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
   }
   return <section aria-label="Project workspace">
+    <div className="workspace-toolbar">
     <div className="project-tabs" role="group" aria-label="Workspace views">
       {Object.entries(TYPES).map(([value, label]) => <button key={value} type="button" aria-pressed={kind === value}
         className={kind === value ? 'button primary' : 'button outlined'} onClick={() => { setKind(value); setEditor(null); }}>{label}</button>)}
     </div>
     <div className="workspace-actions">
+      {kind === 'Task' && <button className="button outlined" type="button" onClick={refresh}>Refresh tasks</button>}
       {kind === 'Task' && <details className="workspace-filter">
         <summary className="button outlined">State ({states.length})</summary>
         <fieldset aria-label="Filter tasks by state">{Object.entries(STATES).map(([key, label]) => <label key={key}>
@@ -346,6 +355,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         </label>)}</fieldset>
       </details>}
       {data?.can_write && <button className="button primary" type="button" onClick={() => setEditor({ type: 'create' })}>Add {kind.toLowerCase()}</button>}
+    </div>
     </div>
     {editor?.type === 'create' && <WorkEditor kind={kind} send={send} refresh={refresh} draftAvailable={data.draft_available} close={() => setEditor(null)} />}
     {editor?.type === 'state' && <TaskCompletionReview key={editor.task.key} task={editor.task} projectKey={projectKey}
@@ -367,9 +377,12 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         {kind === 'Task' && <th scope="col" aria-sort={sort.field === 'position' ? sort.direction : undefined}>
           <button type="button" className="task-sort-header" onClick={() => setColumn('position')}>Order</button>
         </th>}
-        <th scope="col">{kind}</th><th scope="col">State</th>
+        <th scope="col">{kind}</th>
+        <th scope="col" aria-sort={kind === 'Task' && sort.field === 'status' ? sort.direction : undefined}>
+          {kind === 'Task' ? <button type="button" className="task-sort-header" onClick={() => setColumn('status')}>State</button> : 'State'}
+        </th>
         {kind === 'Task' && <>
-          {[['created_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
+          {[['started_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
             <th scope="col" key={field} aria-sort={sort.field === field ? sort.direction : undefined}>
               <button type="button" className="task-sort-header" onClick={() => setColumn(field)}>{label}</button>
             </th>)}
@@ -415,7 +428,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             {Object.entries(STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select> : STATES[item.status] || item.status || '—'}</td>
         {kind === 'Task' && <>
-          <td>{stamp(item.created_at)}</td><td>{stamp(item.ended_at)}</td>
+          <td>{stamp(item.started_at)}</td><td>{stamp(item.ended_at)}</td>
           <td><button type="button" className="button outlined"
             onClick={() => setEditor({ type: 'execution', task: item })}>History</button></td>
         </>}

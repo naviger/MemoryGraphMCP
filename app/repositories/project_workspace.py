@@ -50,8 +50,8 @@ class ProjectWorkspaceRepository:
     def __init__(self, graph):
         self.graph = graph
 
-    def entities(self, project):
-        return self.graph.project_scope(project, strict_scope=True).entities
+    def entities(self, project, include_details=True):
+        return self.graph.project_scope(project, strict_scope=True, include_details=include_details).entities
 
     def audit_export(self, project, window, actor):
         request_id = uuid4().hex
@@ -127,17 +127,20 @@ class ProjectWorkspaceRepository:
         return node
 
     def conformance_findings(self, project: str) -> list[ConformanceFinding]:
-        return self._conformance_findings(self.graph._database(), project)
+        return [finding for finding in self.project_findings(project) if finding.category == "adr"]
 
-    def _conformance_findings(self, db, project: str, key: str | None = None) -> list[ConformanceFinding]:
+    def project_findings(self, project: str) -> list[ConformanceFinding]:
+        return self._project_findings(self.graph._database(), project)
+
+    def _project_findings(self, db, project: str) -> list[ConformanceFinding]:
         rows = db.aql.execute(
             """
             WITH @@nodes
             FOR finding, membership IN 1..1 ANY @project_id @@edges
                 FILTER finding.entity_type == "Observation" AND finding.kind == "finding"
-                    AND finding.source == "adr-conformance-audit" AND finding.index_state != "stale"
+                    AND finding.source IN ["adr-conformance-audit", "project-quality-audit"]
+                    AND finding.index_state != "stale"
                     AND (finding.metadata.capture_project == null OR finding.metadata.capture_project == @project)
-                    AND (@key == null OR finding._key == @key)
                     AND membership.relationship_type IN ["belongs_to_project", "related_to"]
                 COLLECT finding_key = finding._key
                 LET finding = DOCUMENT(@@nodes, finding_key)
@@ -160,50 +163,70 @@ class ProjectWorkspaceRepository:
                         SORT adr._key
                         RETURN DISTINCT {key: adr._key, name: adr.name}
                 )
-                FILTER LENGTH(decisions) == 1
+                LET is_adr = finding.source == "adr-conformance-audit"
+                FILTER !is_adr OR LENGTH(decisions) == 1
                 LET adr = FIRST(decisions)
                 LET task_key = FIRST(
                     FOR task, citation IN 1..1 INBOUND finding._id @@edges
                         FILTER citation.relationship_type == "references" AND task.entity_type == "Task"
-                            AND task.metadata.workspace_project == @project AND task.metadata.conformance_finding == finding_key
+                            AND task.metadata.workspace_project == @project
+                            AND (task.metadata.conformance_finding == finding_key
+                                OR finding_key IN NOT_NULL(task.metadata.project_findings, []))
                         LIMIT 1
                         RETURN task._key
                 )
                 SORT finding.timestamp DESC, finding_key
-                RETURN {key: finding_key, name: finding.name, summary: finding.summary,
+                RETURN {key: finding_key, name: finding.name, summary: finding.summary, category: is_adr ? "adr" : "project",
                     adr_key: adr.key, adr_name: adr.name, evidence: NOT_NULL(finding.evidence, []), task_key}
             """,
             bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
-                       "project_id": f"{self.graph._entities}/{project}", "project": project, "key": key},
+                       "project_id": f"{self.graph._entities}/{project}", "project": project},
         )
         return [ConformanceFinding.model_validate(row) for row in rows]
 
     def create_conformance_task(self, project: str, finding_key: str, actor: str) -> Task:
+        return self.create_finding_task(project, [finding_key], None, actor)
+
+    def create_finding_task(self, project: str, finding_keys: list[str], title: str | None, actor: str) -> Task:
         now = datetime.now(UTC)
-        key = architecture_key("conformance-task", project, finding_key)
+        keys = sorted(finding_keys)
+        key = architecture_key("conformance-task", project, *keys)
         with self.graph._transaction() as tx:
             nodes = tx.collection(self.graph._entities)
             edges = tx.collection(self.graph._edges)
-            finding = next(iter(self._conformance_findings(tx, project, finding_key)), None)
-            if not finding or self.graph._direct_projects(nodes, edges, finding_key) != {project}:
-                raise ArchitectureGraphError("ADR conformance finding is outside this project or no longer available")
+            scoped = {finding.key: finding for finding in self._project_findings(tx, project)}
+            if any(k not in scoped or self.graph._direct_projects(nodes, edges, k) != {project} for k in keys):
+                raise ArchitectureGraphError("A finding is outside this project or no longer available")
             existing = nodes.get(key)
             if existing:
+                metadata = existing.get("metadata", {})
                 if (existing["entity_type"] != "Task"
-                        or existing.get("metadata", {}).get("conformance_finding") != finding_key
+                        or (metadata.get("project_findings") != keys and [metadata.get("conformance_finding")] != keys)
                         or self.graph._direct_projects(nodes, edges, key) != {project}):
-                    raise ArchitectureGraphError("The finding's task could not be verified")
+                    raise ArchitectureGraphError("The findings' task could not be verified")
                 return Task.model_validate(existing)
+            findings = [scoped[k] for k in keys]
+            if any(finding.task_key for finding in findings):
+                if len(findings) == 1:
+                    existing = nodes.get(findings[0].task_key)
+                    if existing and self.graph._direct_projects(nodes, edges, existing["_key"]) == {project}:
+                        return Task.model_validate(existing)
+                raise ArchitectureGraphError("A finding already has a task. Refresh and review the remaining findings.")
+            description = []
+            for finding in findings:
+                details = f"{finding.summary if len(findings) == 1 else finding.summary[:650]}\n\n"
+                details += f"[Finding](/entities/{finding.key}?project={project})"
+                if finding.adr_key:
+                    details += f" · [ADR](/entities/{finding.adr_key}?project={project})"
+                description.append(details)
             task = Task(
-                key=key, name=finding.name, created_at=now,
-                description=f"{finding.summary}\n\n[Conformance finding](/entities/{finding_key}?project={project})"
-                            f" · [ADR](/entities/{finding.adr_key}?project={project})",
-                metadata={"workspace_project": project, "created_by": actor, "conformance_finding": finding_key},
+                key=key, name=title or findings[0].name, created_at=now, description="\n\n".join(description),
+                metadata={"workspace_project": project, "created_by": actor, "project_findings": keys},
             )
             self.put(tx, task)
             self.link(tx, project, key, "has_project_member", now)
-            self.link(tx, key, finding_key, "references", now)
-            self.link(tx, key, finding.adr_key, "references", now)
+            for target in {target for finding in findings for target in (finding.key, finding.adr_key) if target}:
+                self.link(tx, key, target, "references", now)
             return task
 
     def observation(self, tx, project, task, summary, evidence, actor, related, now, identity,

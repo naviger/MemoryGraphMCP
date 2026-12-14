@@ -43,10 +43,32 @@ class ConformanceFinding(BaseModel):
     key: MemoryKey
     name: EntityName
     summary: str
-    adr_key: MemoryKey
-    adr_name: EntityName
+    category: Literal["adr", "project"] = "adr"
+    adr_key: MemoryKey | None = None
+    adr_name: EntityName | None = None
     evidence: list[str]
     task_key: MemoryKey | None = None
+
+
+class FindingGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    title: EntityName
+    finding_keys: list[MemoryKey] = Field(min_length=2, max_length=8)
+
+    @model_validator(mode="after")
+    def unique_findings(self):
+        if len(self.finding_keys) != len(set(self.finding_keys)):
+            raise ValueError("Each finding can appear once in a group")
+        return self
+
+
+class FindingGroupSuggestion(FindingGroup):
+    rationale: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class FindingGrouping(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    groups: list[FindingGroupSuggestion] = Field(max_length=20)
 
 
 class StartExecution(BaseModel):
