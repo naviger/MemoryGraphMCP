@@ -21,14 +21,54 @@ function Entities({ label, entities, navigate, revisionScope }) {
   </section>;
 }
 
+function EvidenceBrief({ brief, projectKey, navigate }) {
+  const conflicts = new Set(brief.conflicting_records);
+  const named = brief.named_test;
+  return <section aria-label="Decision and test evidence">
+    <h4>Decision and test evidence</h4>
+    <p>{brief.question} · Decision status as of {brief.as_of} (UTC)</p>
+    {brief.decisions.length ? <ul>{brief.decisions.map((decision) => {
+      const href = `/records/${encodeURIComponent(decision.record_key)}?project=${encodeURIComponent(projectKey)}`;
+      return <li key={decision.record_key}>
+        <a href={href} onClick={(event) => navigate(event, href)}>ADR · {decision.title}</a>
+        {conflicts.has(decision.record_key) ? <p>Conflicting decisions require review.</p> :
+          decision.implementation.length ? <ul>{decision.implementation.map((item) =>
+            <li key={`${item.entity_key}:${item.source}`}>
+              {/^(https?:)\/\//i.test(item.url ?? '') ? <a href={item.url} target="_blank" rel="noreferrer">
+                {item.path || item.name}</a> : <PreviewLink destination="entities" entityKey={item.entity_key}
+                  navigate={navigate}>{item.path || item.name}</PreviewLink>}
+              {' · Implementation evidence for this commit'}
+            </li>
+          )}</ul> : <p>No implementation evidence verified for this commit.</p>}
+      </li>;
+    })}</ul> : <p>No applicable ADR found for this question and date.</p>}
+    {named && <p><code>{named.name}</code> · {{
+      reported_failure: 'Failure reported by CI for this exact commit',
+      not_reported: 'No result reported for this named test',
+      no_exact_run: 'No verified CI run available for this commit',
+    }[named.status]}{named.failure_paths.length > 0 && ` (${named.failure_paths.join(', ')})`}</p>}
+    <p className="muted">A passing CI run or aggregate test count does not establish that a named test ran.</p>
+  </section>;
+}
+
 export default function ChangeReview({ projectKey, selection, token, navigate, onUnauthorized, onClose }) {
   const [state, setState] = useState(null);
+  const [question, setQuestion] = useState('');
+  const [asOf, setAsOf] = useState('');
+  const [testName, setTestName] = useState('');
+  const [submitted, setSubmitted] = useState(null);
   const panel = useRef(null);
   useEffect(() => panel.current?.focus(), []);
   const { repository, commit } = selection;
   useEffect(() => {
     const controller = new AbortController();
     const query = new URLSearchParams({ repository_key: repository, commit });
+    setState(null);
+    if (submitted?.commit === commit && submitted.repository === repository && submitted.project === projectKey) {
+      query.set('question', submitted.question);
+      if (submitted.asOf) query.set('as_of', submitted.asOf);
+      if (submitted.testName) query.set('test_name', submitted.testName);
+    }
     reviewRequest(`/projects/${encodeURIComponent(projectKey)}/change-review?${query}`, {
       token, signal: controller.signal,
     }).then((data) => {
@@ -39,7 +79,7 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
       else setState({ error: error.message });
     });
     return () => controller.abort();
-  }, [projectKey, repository, commit, token, onUnauthorized]);
+  }, [projectKey, repository, commit, token, onUnauthorized, submitted]);
 
   const data = state?.data;
   const ci = data?.exact_ci;
@@ -52,13 +92,25 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
       <h3>Change Review <code title={commit}>{commit.slice(0, 12)}</code></h3>
       <button type="button" className="button outlined" onClick={onClose}>Close change review</button>
     </header>
+    <form className="toolbar" onSubmit={(event) => {
+      event.preventDefault();
+      setSubmitted({ question: question.trim(), asOf, testName: testName.trim(), project: projectKey, repository, commit });
+    }}>
+      <label>Evidence question <input type="search" value={question} minLength={3} maxLength={500}
+        onChange={(event) => setQuestion(event.target.value)} required /></label>
+      <label>Decision as of <input type="date" value={asOf} onChange={(event) => setAsOf(event.target.value)} /></label>
+      <label>Exact test name <input value={testName} maxLength={300}
+        onChange={(event) => setTestName(event.target.value)} /></label>
+      <button className="button outlined" type="submit" disabled={question.trim().length < 3}>Find evidence</button>
+    </form>
     {!state && <p role="status">Loading change evidence…</p>}
     {state?.error && <p role="alert" className="status error">{state.error}</p>}
     {data && <>
       <p>{data.repository.name} · Reviewed commit <code>{data.commit}</code></p>
       <p><a href={savedQueries} onClick={(event) => navigate(event, savedQueries)}>Open saved evidence queries for this commit</a></p>
+      {data.evidence_brief && <EvidenceBrief brief={data.evidence_brief} projectKey={projectKey} navigate={navigate} />}
       <section>
-        <h4>Tests actually run for this exact commit</h4>
+        <h4>CI for this exact commit</h4>
         {ci ? <>
           <p><strong>{results[ci.status]}</strong> · {/^https?:\/\//i.test(ci.url ?? '')
             ? <a href={ci.url} target="_blank" rel="noreferrer">CI run {ci.run_id}</a>

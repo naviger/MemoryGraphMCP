@@ -2,14 +2,19 @@
 
 import asyncio
 import re
+from datetime import date
 
 import anyio
 import httpx
 
 from app.config.settings import Settings
-from app.domain.architecture import Project
+from app.domain.architecture import Project, Repository
+from app.domain.context_usage import ContextQuery
 from app.domain.project_changes import (
     ChangeCI,
+    ChangeEvidenceBrief,
+    DecisionEvidence,
+    NamedTestEvidence,
     ChangeFile,
     ChangeReview,
     ExactChangeCI,
@@ -20,15 +25,18 @@ from app.domain.project_changes import (
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.services.github_history import read_files
+from app.services.architecture_service import ArchitectureService
 
 _LIMIT = 25
 _SLUG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
 class ProjectChangesService:
-    def __init__(self, settings: Settings, graph: ArchitectureRepository):
+    def __init__(self, settings: Settings, graph: ArchitectureRepository, context_packages=None, memory=None):
         self.settings = settings
         self.graph = graph
+        self.context_packages = context_packages
+        self.memory = memory
         self.github_repositories = dict(
             (key.strip(), slug.strip())
             for entry in settings.github_change_repositories.split(",")
@@ -92,7 +100,10 @@ class ProjectChangesService:
             unavailable_repositories=sorted(unavailable), limit_per_repository=_LIMIT,
         )
 
-    async def review(self, project: str, repository: str, commit: str) -> ChangeReview | None:
+    async def review(
+        self, project: str, repository: str, commit: str, *,
+        question: str | None = None, as_of: date | None = None, test_name: str | None = None,
+    ) -> ChangeReview | None:
         repos = await anyio.to_thread.run_sync(self._repositories, project)
         if repos is None:
             return None
@@ -125,7 +136,10 @@ class ProjectChangesService:
         )
         run = runs.get(commit)
         ci = None
-        if run and run.revision_basis != "pr_head":
+        if run and (run.project_key != project or run.repository_key != repo.key
+                    or run.commit != commit or run.revision_basis == "pr_head"):
+            run = None
+        if run:
             run_id, attempt = run.run_id.split(":")
             url = run.evidence_url or (f"https://github.com/{repo.github}/actions/runs/{run_id}/attempts/{attempt}"
                                        if repo.github else None)
@@ -133,8 +147,41 @@ class ProjectChangesService:
                 run_id=run.run_id, status=run.status, url=url, finished_at=run.finished_at,
                 counts_reported=run.counts_reported, passed=run.passed, failed=run.failed, skipped=run.skipped,
             )
+        brief = None
+        if question and self.context_packages is not None:
+            package, _, _ = await self.context_packages.build(
+                ContextQuery(project_key=project, question=question, as_of=as_of, max_context_tokens=900)
+            )
+            brief = await anyio.to_thread.run_sync(
+                self._brief, project, repo.key, commit, question, package, run, test_name,
+            )
         return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
-                            files_truncated=partial, impact=impact, exact_ci=ci)
+                            files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
+
+    def _brief(self, project, repository, commit, question, package, run, test_name):
+        source = self.graph.read_entity(repository)
+        architecture = ArchitectureService(self.graph, self.memory)
+        conflicts = sorted({key for conflict in package.conflicts
+                            for key in (conflict.original_key, conflict.competing_key)})
+        decisions = [
+            DecisionEvidence(
+                record_key=item.key, title=item.title,
+                implementation=architecture.revision_implementation_for_record(
+                    project, item.key, source, commit,
+                )[:8] if isinstance(source, Repository) and item.key not in conflicts else [],
+            )
+            for item in package.relevant_adrs[:4]
+        ]
+        named = None
+        if test_name:
+            failures = [failure for failure in run.failures if failure.name == test_name] if run else []
+            named = NamedTestEvidence(
+                name=test_name,
+                status="reported_failure" if failures else "not_reported" if run else "no_exact_run",
+                failure_paths=sorted({failure.source_path for failure in failures if failure.source_path}),
+            )
+        return ChangeEvidenceBrief(question=question, as_of=package.as_of, decisions=decisions,
+                                   conflicting_records=conflicts, named_test=named)
 
     async def _history(
         self, github: httpx.AsyncClient, project: str, view: ChangeView, repo: ChangeRepository,

@@ -560,11 +560,19 @@ def build_review_router(
     @router.get("/projects/{key}/change-review")
     async def get_change_review(
         key: MemoryKey, response: Response, repository_key: MemoryKey, commit: CommitSHA,
+        question: Annotated[str | None, Query(min_length=3, max_length=500)] = None,
+        as_of: date | None = None,
+        test_name: Annotated[str | None, Query(min_length=1, max_length=300)] = None,
     ) -> ChangeReview:
         if changes is None:
             raise HTTPException(503, "Project change review is unavailable")
         try:
-            result = await changes.review(key, repository_key, commit)
+            if question is not None and len(question.strip()) < 3:
+                raise HTTPException(422, "Enter an evidence question of at least three characters")
+            result = await changes.review(
+                key, repository_key, commit, question=question.strip() if question else None,
+                as_of=as_of, test_name=test_name.strip() if test_name else None,
+            )
         except LookupError as exc:
             raise HTTPException(404, str(exc)) from exc
         if result is None:
