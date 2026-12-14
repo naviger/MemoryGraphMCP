@@ -186,6 +186,9 @@ function App() {
   const [refresh, setRefresh] = useState(0);
   const sessionEpoch = useRef(0);
   const returnTargets = useRef(new Map());
+  const contentRef = useRef(null);
+  const layoutRef = useRef(null);
+  const scrollViewport = () => window.matchMedia('(max-width: 760px)').matches ? layoutRef.current : contentRef.current;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -235,7 +238,7 @@ function App() {
       : null;
     link?.classList.add('return-selection');
     link?.focus({ preventScroll: true });
-    window.scrollTo(0, scrollY ?? 0);
+    scrollViewport()?.scrollTo(0, scrollY ?? 0);
   }, [restore]);
 
   function openPage(href, scope = projectKey) {
@@ -245,7 +248,7 @@ function App() {
     const canReturn = /^\/(records|entities|graph)\//.test(url.pathname);
     window.history.replaceState({
       ...window.history.state,
-      scrollY: window.scrollY,
+      scrollY: scrollViewport()?.scrollTop ?? 0,
       selectedPath: canReturn ? url.pathname : null,
     }, '');
     window.history.pushState(
@@ -254,7 +257,7 @@ function App() {
     const next = readNavigation();
     setNavigation(next);
     if (next.route?.destination === 'graph') setGraphTarget(next.route.key ?? '');
-    window.scrollTo(0, 0);
+    scrollViewport()?.scrollTo(0, 0);
   }
 
   function navigate(event, href, scope = projectKey) {
@@ -414,7 +417,7 @@ function App() {
           </div>
         )}
       </header>
-      <div className="layout">
+      <div className="layout" ref={layoutRef}>
         <aside className="rail">
           <nav aria-label="Review sections">
             <a href="/" className={!route ? 'nav-item active' : 'nav-item'}
@@ -477,7 +480,7 @@ function App() {
               onSignOut={session.browser_session ? signOut : () => changeToken('')} />}
           </div>
         </aside>
-        <main className={session && route?.destination === 'graph' ? 'graph-main' : undefined}>
+        <main ref={contentRef} className={session && route?.destination === 'graph' ? 'graph-main' : undefined}>
           {session && projectError && <p role="alert" className="status error">{projectError}</p>}
           {session && (
             <div hidden={route?.destination !== 'ask'}>
