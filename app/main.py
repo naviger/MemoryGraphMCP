@@ -206,7 +206,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ci_repository_key=settings.ci_repository_key,
         test_fixes=TestFixService(settings, request_graph, request_memory)
         if graph_repository else None,
-        changes=ProjectChangesService(settings, request_graph) if graph_repository else None,
+        changes=ProjectChangesService(settings, request_graph, context_packages, request_memory) if graph_repository else None,
         context_packages=context_packages,
         workspace=workspace,
         usage=TokenUsageService(request_graph) if graph_repository and hasattr(graph_repository, "record_usage") else None,

@@ -1,6 +1,9 @@
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
+
+from app.domain.project_guidance import GuidanceRevisionEvidence
 
 CommitSHA = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 ChangeView = Literal["pulls", "commits"]
@@ -78,6 +81,26 @@ class ExactChangeCI(ChangeCI):
     skipped: int
 
 
+class DecisionEvidence(BaseModel):
+    record_key: str
+    title: str
+    implementation: list[GuidanceRevisionEvidence] = Field(default_factory=list)
+
+
+class NamedTestEvidence(BaseModel):
+    name: str
+    status: Literal["reported_failure", "not_reported", "no_exact_run"]
+    failure_paths: list[str] = Field(default_factory=list)
+
+
+class ChangeEvidenceBrief(BaseModel):
+    question: str
+    as_of: date
+    decisions: list[DecisionEvidence]
+    conflicting_records: list[str] = Field(default_factory=list)
+    named_test: NamedTestEvidence | None = None
+
+
 class ChangeReview(BaseModel):
     commit: CommitSHA
     repository: ChangeRepository
@@ -86,3 +109,4 @@ class ChangeReview(BaseModel):
     files_truncated: bool
     impact: ChangeImpact
     exact_ci: ExactChangeCI | None = None
+    evidence_brief: ChangeEvidenceBrief | None = None

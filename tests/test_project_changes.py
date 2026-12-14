@@ -4,7 +4,7 @@ import pytest
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.project_changes import BranchCleanup
-from app.domain.test_runs import TestRun
+from app.domain.test_runs import TestFailure, TestRun
 from app.services import project_changes
 
 _MERGE = "a" * 40
@@ -113,3 +113,72 @@ async def test_change_review_keeps_linked_coverage_separate_from_exact_ci():
     graph.basis = "workflow_head"
     review = await service.review("project", "primary", _HEAD)
     assert review.exact_ci.run_id == "42:1" and not review.exact_ci.counts_reported
+
+
+@pytest.mark.anyio
+async def test_evidence_brief_refuses_wrong_revision_and_flags_missing_named_test(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.domain.context_usage import ContextItem, ContextPackage
+    from app.domain.project_changes import ChangeImpact
+    from app.domain.project_guidance import GuidanceRevisionEvidence
+
+    project = Project(key="project", name="Example")
+    repo = Repository(key="repo", name="Repo", role="source")
+    run = TestRun(project_key="project", repository_key="repo", commit=_MERGE,
+                  run_id="42:1", finished_at=_DATE, status="passed",
+                  passed=12, failed=0, skipped=0, failures=[])
+
+    class Graph:
+        def read_entity(self, key):
+            return {"project": project, "repo": repo}.get(key)
+
+        def project_source_repositories(self, key):
+            return [repo]
+
+        def captured_change_files(self, *args):
+            return [], False
+
+        def change_impact(self, *args):
+            return ChangeImpact()
+
+        def change_test_runs(self, project, repository, commits):
+            return {commits[0]: run}
+
+    class Context:
+        async def build(self, query):
+            assert (query.project_key, query.question, query.as_of) == (
+                "project", "How is the rule implemented?", date(2026, 12, 14),
+            )
+            return ContextPackage(
+                summary="fixture", as_of=query.as_of,
+                relevant_adrs=[ContextItem(key="adr", title="Keep changes scoped", destination="records")],
+            ), None, 0
+
+    def implementation(project, record, repository, commit):
+        assert (project, record, repository, commit) == ("project", "adr", repo, _HEAD)
+        return [GuidanceRevisionEvidence(entity_key="code", name="Implementation", source="fixture",
+                                         path="app/main.py", url=f"https://example.com/{commit}/app/main.py")]
+
+    monkeypatch.setattr(project_changes, "ArchitectureService", lambda *args: SimpleNamespace(
+        revision_implementation_for_record=implementation,
+    ))
+    service = project_changes.ProjectChangesService(Settings(_env_file=None, auth_required=False), Graph(), Context())
+    options = dict(question="How is the rule implemented?", as_of=date(2026, 12, 14), test_name="test_rule")
+    review = await service.review("project", "repo", _HEAD, **options)
+    assert review.exact_ci is None
+    assert review.evidence_brief.named_test.status == "no_exact_run"
+    assert review.evidence_brief.decisions[0].implementation[0].url == f"https://example.com/{_HEAD}/app/main.py"
+
+    run.commit = _HEAD
+    review = await service.review("project", "repo", _HEAD, **options)
+    assert review.exact_ci.status == "passed"
+    assert review.evidence_brief.named_test.status == "not_reported"
+    run.status = "failed"
+    run.failed = 1
+    run.failures = [TestFailure(name="test_rule", source_path="tests/test_rule.py", kind="failure")]
+    review = await service.review("project", "repo", _HEAD, **options)
+    assert review.exact_ci.status == "failed"
+    assert review.evidence_brief.named_test.status == "reported_failure"
+    assert review.evidence_brief.named_test.failure_paths == ["tests/test_rule.py"]
