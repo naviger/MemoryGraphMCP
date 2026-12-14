@@ -576,6 +576,8 @@ select {
 .metric-bars.signed .metric-fill { left: 50%; }
 .metric-bars.signed .metric-fill.negative { left: auto; right: 50%; background: #af493a; }
 
+.workspace-toolbar { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; }
+.workspace-toolbar .workspace-actions { margin-inline-start: auto; }
 .workspace-actions { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; margin-block: .75rem; }
 .workspace-form { display: grid; gap: .7rem; margin-block: .75rem; }
 .workspace-form > label, .workspace-actions > label { display: grid; gap: .25rem; }

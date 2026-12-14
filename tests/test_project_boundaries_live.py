@@ -964,3 +964,41 @@ def test_adr_finding_requires_explicit_scoped_task_conversion(application_module
         assert created.json()["status"] == "open"
         assert client.post(convert, headers=writer).json()["key"] == task_key
         assert client.get(url, headers=writer).json()["items"][0]["task_key"] == task_key
+
+
+def test_ai_grouping_suggests_without_creating_tasks(application_module, live_projects, monkeypatch):
+    from app.domain.architecture import Observation
+    from app.services.task_execution import LocalProvider, TaskExecutor
+
+    settings, workspace, _ = live_projects
+    keys = ["missing-input-evidence", "missing-output-evidence"]
+    for key in keys:
+        workspace.graph.add_observation(Observation(
+            key=key, name=key, source="project-quality-audit", summary="Workflow evidence is missing.",
+            timestamp=datetime.now(timezone.utc), confidence=1, related_entity_keys=["alpha"],
+        ))
+
+    async def no_refresh(executor):
+        executor.local.url = "http://127.0.0.1:11434"
+
+    async def generate(self, instruction, prompt):
+        assert {item["key"] for item in json.loads(prompt)} == set(keys)
+        return {"groups": [{"title": "Record workflow evidence", "finding_keys": keys,
+                            "rationale": "One workflow needs both kinds of evidence."}]}
+
+    monkeypatch.setattr(TaskExecutor, "refresh", no_refresh)
+    monkeypatch.setattr(LocalProvider, "generate", generate)
+    path = "/api/review/projects/alpha/findings"
+    writer = headers_for(settings, "writer", "write")
+    with TestClient(application_module.create_application(settings)) as client:
+        response = client.post(f"{path}/suggestions", headers=writer)
+        assert response.status_code == 200, response.text
+        [group] = response.json()["groups"]
+        assert all(item["task_key"] is None for item in client.get(path, headers=writer).json()["items"])
+        payload = {"title": group["title"], "finding_keys": group["finding_keys"]}
+        created = client.post(f"{path}/group-task", headers=writer, json=payload)
+        assert created.status_code == 200, created.text
+        task_key = created.json()["key"]
+        assert {item["task_key"] for item in client.get(path, headers=writer).json()["items"]} == {task_key}
+        assert client.post(f"{path}/group-task", headers=writer, json=payload).json()["key"] == task_key
+        assert client.post(f"{path}/{keys[0]}/task", headers=writer).json()["key"] == task_key

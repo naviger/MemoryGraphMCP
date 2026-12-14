@@ -2928,7 +2928,8 @@ class ArangoArchitectureRepository:
                 FOR key IN scoped
                     LET node = DOCUMENT(@entities, key)
                     SORT node.entity_type, LOWER(node.name), key
-                    RETURN MERGE(KEEP(node, ["name", "entity_type", "memory_key", "repository_key"]),
+                    RETURN MERGE(KEEP(node, ["name", "entity_type", "memory_key", "repository_key",
+                                             "status", "created_at", "started_at", "ended_at", "position"]),
                                  {key, reason: "Project scope"})
             )
             RETURN {entities, dependencies: [], repository_names}
