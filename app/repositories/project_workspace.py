@@ -29,6 +29,7 @@ from app.domain.execution_usage import ExecutionAttempt, ExecutionUsage
 from app.domain.project_workspace import (
     AgentArtifact,
     AgentResult,
+    ConformanceFinding,
     StartExecution,
     TaskCIEvidence,
     TaskCommitEvidence,
@@ -124,6 +125,86 @@ class ProjectWorkspaceRepository:
             if draft.kind == "Constraint":
                 self.link(tx, node.key, project, "constrains", now)
         return node
+
+    def conformance_findings(self, project: str) -> list[ConformanceFinding]:
+        return self._conformance_findings(self.graph._database(), project)
+
+    def _conformance_findings(self, db, project: str, key: str | None = None) -> list[ConformanceFinding]:
+        rows = db.aql.execute(
+            """
+            WITH @@nodes
+            FOR finding, membership IN 1..1 ANY @project_id @@edges
+                FILTER finding.entity_type == "Observation" AND finding.kind == "finding"
+                    AND finding.source == "adr-conformance-audit" AND finding.index_state != "stale"
+                    AND (finding.metadata.capture_project == null OR finding.metadata.capture_project == @project)
+                    AND (@key == null OR finding._key == @key)
+                    AND membership.relationship_type IN ["belongs_to_project", "related_to"]
+                COLLECT finding_key = finding._key
+                LET finding = DOCUMENT(@@nodes, finding_key)
+                FILTER LENGTH(
+                    FOR owner, edge IN 1..1 ANY finding._id @@edges
+                        FILTER owner.entity_type == "Project" AND owner._id != @project_id
+                            AND edge.relationship_type IN ["defines", "belongs_to_project", "related_to", "references"]
+                        LIMIT 1 RETURN 1
+                ) == 0
+                LET decisions = (
+                    FOR adr, subject IN 1..1 OUTBOUND finding._id @@edges
+                        FILTER subject.relationship_type == "about" AND adr.entity_type == "ADR"
+                            AND adr.index_state != "stale"
+                        FILTER LENGTH(
+                            FOR owner, edge IN 1..1 ANY adr._id @@edges
+                                FILTER owner._id == @project_id
+                                    AND edge.relationship_type IN ["defines", "belongs_to_project", "related_to", "references"]
+                                LIMIT 1 RETURN 1
+                        ) > 0
+                        SORT adr._key
+                        RETURN DISTINCT {key: adr._key, name: adr.name}
+                )
+                FILTER LENGTH(decisions) == 1
+                LET adr = FIRST(decisions)
+                LET task_key = FIRST(
+                    FOR task, citation IN 1..1 INBOUND finding._id @@edges
+                        FILTER citation.relationship_type == "references" AND task.entity_type == "Task"
+                            AND task.metadata.workspace_project == @project AND task.metadata.conformance_finding == finding_key
+                        LIMIT 1
+                        RETURN task._key
+                )
+                SORT finding.timestamp DESC, finding_key
+                RETURN {key: finding_key, name: finding.name, summary: finding.summary,
+                    adr_key: adr.key, adr_name: adr.name, evidence: NOT_NULL(finding.evidence, []), task_key}
+            """,
+            bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
+                       "project_id": f"{self.graph._entities}/{project}", "project": project, "key": key},
+        )
+        return [ConformanceFinding.model_validate(row) for row in rows]
+
+    def create_conformance_task(self, project: str, finding_key: str, actor: str) -> Task:
+        now = datetime.now(UTC)
+        key = architecture_key("conformance-task", project, finding_key)
+        with self.graph._transaction() as tx:
+            nodes = tx.collection(self.graph._entities)
+            edges = tx.collection(self.graph._edges)
+            finding = next(iter(self._conformance_findings(tx, project, finding_key)), None)
+            if not finding or self.graph._direct_projects(nodes, edges, finding_key) != {project}:
+                raise ArchitectureGraphError("ADR conformance finding is outside this project or no longer available")
+            existing = nodes.get(key)
+            if existing:
+                if (existing["entity_type"] != "Task"
+                        or existing.get("metadata", {}).get("conformance_finding") != finding_key
+                        or self.graph._direct_projects(nodes, edges, key) != {project}):
+                    raise ArchitectureGraphError("The finding's task could not be verified")
+                return Task.model_validate(existing)
+            task = Task(
+                key=key, name=finding.name, created_at=now,
+                description=f"{finding.summary}\n\n[Conformance finding](/entities/{finding_key}?project={project})"
+                            f" · [ADR](/entities/{finding.adr_key}?project={project})",
+                metadata={"workspace_project": project, "created_by": actor, "conformance_finding": finding_key},
+            )
+            self.put(tx, task)
+            self.link(tx, project, key, "has_project_member", now)
+            self.link(tx, key, finding_key, "references", now)
+            self.link(tx, key, finding.adr_key, "references", now)
+            return task
 
     def observation(self, tx, project, task, summary, evidence, actor, related, now, identity,
                     completion=None):
