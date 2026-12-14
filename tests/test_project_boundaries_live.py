@@ -930,3 +930,37 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
         report = client.get("/api/review/effectiveness", headers=headers_for(settings, "admin", "write"),
                             params={"project_key": "alpha"}).json()
         assert report["health"]["traceability_score"] == {"numerator": 1, "denominator": 1, "percent": 100.0}
+
+
+def test_adr_finding_requires_explicit_scoped_task_conversion(application_module, live_projects):
+    from app.domain.architecture import ArchitectureADR, ArchitectureLink, Observation
+
+    settings, workspace, _ = live_projects
+    graph = workspace.graph
+    graph.put_entity(ArchitectureADR(key="conformance-adr", name="Return unknown for incomplete evidence"))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key="conformance-adr",
+                                    relationship_type="defines", source="fixture"))
+    graph.add_observation(Observation(
+        key="conformance-finding", name="Incomplete evidence is shown as green",
+        source="adr-conformance-audit", summary="An imported summary can appear green without counts.",
+        timestamp=datetime.now(timezone.utc), confidence=1, related_entity_keys=["alpha"],
+        subject_entity_keys=["conformance-adr"], evidence=["https://example.com/source"],
+    ))
+    url = "/api/review/projects/alpha/adr-conformance-findings"
+    convert = f"{url}/conformance-finding/task"
+    reader = headers_for(settings, "reader", "read")
+    writer = headers_for(settings, "writer", "write")
+    with TestClient(application_module.create_application(settings)) as client:
+        before = client.get(url, headers=reader)
+        assert before.status_code == 200, before.text
+        assert before.json()["can_write"] is False
+        assert before.json()["items"][0]["task_key"] is None
+        assert client.post(convert, headers=reader).status_code == 403
+        assert client.post(convert.replace("/alpha/", "/beta/"), headers=writer).status_code == 403
+        assert client.get(url, headers=writer).json()["items"][0]["task_key"] is None
+        created = client.post(convert, headers=writer)
+        assert created.status_code == 200, created.text
+        task_key = created.json()["key"]
+        assert created.json()["status"] == "open"
+        assert client.post(convert, headers=writer).json()["key"] == task_key
+        assert client.get(url, headers=writer).json()["items"][0]["task_key"] == task_key

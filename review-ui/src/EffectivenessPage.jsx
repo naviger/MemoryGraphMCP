@@ -1,5 +1,5 @@
 import { ContextHelp } from './ContextHelp.jsx';
-import { useEffect, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { MetricChart, MetricSummary, count, shortDay } from './MetricCharts.jsx';
 import { reviewRequest } from './api.js';
 
@@ -171,6 +171,61 @@ function TraceabilityDetails({ report, kind, label }) {
   </details>;
 }
 
+function ConformanceFindings({ projectKey, token, onUnauthorized }) {
+  const [findings, setFindings] = useState(null);
+  const [pending, setPending] = useState(null);
+  const [error, setError] = useState('');
+  const path = `/projects/${encodeURIComponent(projectKey)}/adr-conformance-findings`;
+
+  useEffect(() => {
+    const remote = new AbortController();
+    reviewRequest(path, { token, signal: remote.signal }).then(setFindings).catch((failure) => {
+      if (remote.signal.aborted) return;
+      if (failure.status === 401) onUnauthorized();
+      else setError(failure.message);
+    });
+    return () => remote.abort();
+  }, [path, token, onUnauthorized]);
+
+  async function createTask(finding) {
+    setPending(finding.key);
+    setError('');
+    try {
+      const task = await reviewRequest(`${path}/${encodeURIComponent(finding.key)}/task`, { token, body: {} });
+      setFindings((previous) => ({
+        ...previous, items: previous.items.map((item) => item.key === finding.key ? { ...item, task_key: task.key } : item),
+      }));
+    } catch (failure) {
+      if (failure.status === 401) onUnauthorized();
+      else setError(failure.message);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  const recordLink = (key) => `/entities/${encodeURIComponent(key)}?project=${encodeURIComponent(projectKey)}`;
+  return <section className="detail effectiveness-metrics">
+    <h2>ADR conformance findings</h2>
+    {error && <p className="status error" role="alert">{error}</p>}
+    {!findings && !error && <p role="status">Loading findings…</p>}
+    {findings?.items.length === 0 && <p>No ADR conformance findings recorded for this project.</p>}
+    {findings?.items.length > 0 && <ul className="metric-insights">
+      {findings.items.map((finding) => <li key={finding.key}>
+        <h3><a href={recordLink(finding.key)}>{finding.name}</a></h3>
+        <p>{finding.summary}</p>
+        <p><a href={recordLink(finding.adr_key)}>ADR · {finding.adr_name}</a>
+          {finding.evidence.filter((value) => /^https?:\/\/\S+$/.test(value)).map((value, index) => (
+            <Fragment key={value}>{' · '}<a href={value}>Source evidence{index ? ` ${index + 1}` : ''}</a></Fragment>
+          ))}
+        </p>
+        {finding.task_key ? <a href={recordLink(finding.task_key)}>View task</a>
+          : findings.can_write && <button type="button" className="button outlined" disabled={pending !== null}
+            onClick={() => createTask(finding)}>{pending === finding.key ? 'Creating task…' : 'Create task'}</button>}
+      </li>)}
+    </ul>}
+  </section>;
+}
+
 function MemoryQuality({ report }) {
   const quality = report.memory_quality;
   const rows = [
@@ -179,8 +234,7 @@ function MemoryQuality({ report }) {
     ['Task completed', 'completed'],
   ];
   return <details className="detail table-scroll effectiveness-metrics">
-    <summary>Quality checks</summary>
-    <h2>Does memory improve the work?</h2>
+    <summary>Matched task comparisons</summary>
     {quality?.matched_pairs > 0 ? <>
       <p>Matched trials compare the same task using repository files alone or with project memory. Higher percentages are better. Fewer corrections are better.</p>
       <table className="confidence-history">
@@ -202,7 +256,7 @@ function MemoryQuality({ report }) {
             ${quality.corrections_per_task_saved < 0 ? 'more' : 'fewer'} corrections per task across ${quality.correction_pairs} pairs.`
           : 'No completed pair has correction counts for both runs.'}
       </p>
-    </> : <p>No matched task comparisons recorded.</p>}
+    </> : <p>No matched trials are recorded for this scope. A matched trial compares the same task with repository files alone and with project memory.</p>}
     {quality?.unmatched_trials > 0 && <p>{quality.unmatched_trials} trial records excluded because their pair was missing, duplicated, or did not match the controls.</p>}
   </details>;
 }
@@ -310,6 +364,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
       ]} insights={insights} />
       <TraceabilityDetails report={report} kind="ADR" label="ADRs" />
       <TraceabilityDetails report={report} kind="Constraint" label="constraints" />
+      <ConformanceFindings key={report.project_key} projectKey={report.project_key} {...{ token, onUnauthorized }} />
       <RetrievalEfficiency report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">

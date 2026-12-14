@@ -39,6 +39,16 @@ class AssistDraft(BaseModel):
     brief: WorkText
 
 
+class ConformanceFinding(BaseModel):
+    key: MemoryKey
+    name: EntityName
+    summary: str
+    adr_key: MemoryKey
+    adr_name: EntityName
+    evidence: list[str]
+    task_key: MemoryKey | None = None
+
+
 class StartExecution(BaseModel):
     request_id: MemoryKey
     agent: AgentName

@@ -22,6 +22,7 @@ from app.domain.task_completion_review import TaskCompletionReview
 from app.services.github_history import GitHubFiles, GitHubHistory, HistoryKind, read_files, read_history
 from app.domain.project_workspace import (
     AssistDraft,
+    ConformanceFinding,
     RecommendAgent,
     StartExecution,
     TaskEdit,
@@ -100,6 +101,20 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def create(project: MemoryKey, draft: WorkDraft, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.create, project, draft, actor)
+
+    @router.get("/{project}/adr-conformance-findings")
+    async def conformance_findings(project: MemoryKey, request: Request, response: Response):
+        actor = authorize(project, request)
+        access = current_project_access.get()
+        response.headers["Cache-Control"] = "no-store"
+        items: list[ConformanceFinding] = await invoke(workspace.conformance_findings, project)
+        return {"items": items,
+                "can_write": bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write"))}
+
+    @router.post("/{project}/adr-conformance-findings/{finding}/task")
+    async def convert_conformance_finding(project: MemoryKey, finding: MemoryKey, request: Request):
+        actor = authorize(project, request, write=True)
+        return await invoke(workspace.create_conformance_task, project, finding, actor)
 
     @router.post("/{project}/workspace/draft")
     async def draft(project: MemoryKey, data: AssistDraft, request: Request):
