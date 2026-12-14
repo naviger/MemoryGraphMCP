@@ -3,6 +3,7 @@
 import argparse
 import json
 import subprocess
+from xml.etree import ElementTree
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -75,7 +76,35 @@ class Benchmark(Input):
         return self
 
 
+class RegressionProof(Input):
+    test_name: Text
+    baseline_output: Text
+    original_output: Text
+    mutated_output: Text
+    mutation: Text
+
+
+def verify_regression_execution(
+    baseline: Path, original: Path, mutant: Path, *, test_name: str, mutation: str,
+) -> RegressionProof:
+    """Require a new named test to pass on original code and fail by assertion on the mutation."""
+    def occurrences(path):
+        return [case for case in ElementTree.parse(path).iter("testcase") if case.get("name") == test_name]
+
+    before, after, broken = map(occurrences, (baseline, original, mutant))
+    if before or len(after) != 1 or len(broken) != 1:
+        raise ValueError("Expected a new test to execute exactly once in both patched runs")
+    if any(after[0].find(tag) is not None for tag in ("failure", "error", "skipped")):
+        raise ValueError("The new test did not pass on the original code")
+    failure = broken[0].find("failure")
+    if failure is None or broken[0].find("error") is not None or broken[0].find("skipped") is not None:
+        raise ValueError("The new test did not fail on the deliberately broken code")
+    return RegressionProof(test_name=test_name, mutation=mutation, baseline_output=str(baseline),
+                           original_output=str(original), mutated_output=str(mutant))
+
+
 class Check(Input):
+    regression_proof: RegressionProof | None = None
     command: Text
     status: Literal["pass", "fail", "not_run"]
     evidence: Text
@@ -127,7 +156,7 @@ def pinned_source_excerpts(case: Case, repository: Path) -> list[dict]:
     return evidence
 
 
-def collect_scorecard(benchmark: Benchmark, results: TrialSet) -> dict:
+def collect_scorecard(benchmark: Benchmark, results: TrialSet, *, require_regression_proof=False) -> dict:
     trials = {(row.case_id, row.condition): row for row in results.trials}
     conditions = ("repository", "memorygraph")
     pairs = {(case.id, condition) for case in benchmark.cases for condition in conditions}
@@ -156,6 +185,10 @@ def collect_scorecard(benchmark: Benchmark, results: TrialSet) -> dict:
                 claim.id for claim in case.expected
                 if set(claim.citations).intersection(trial.findings.get(claim.id, []))
             ]
+            if require_regression_proof and any(
+                check.status == "pass" and check.regression_proof is None for check in trial.checks.values()
+            ):
+                raise ValueError(f"{case.id}/{trial.condition}: passing regressions require named-test and mutation evidence")
             passed = sum(check.status == "pass" for check in trial.checks.values())
             row[trial.condition] = {
                 "supported_claims": len(supported), "required_claims": len(claim_ids),
@@ -186,6 +219,7 @@ def main() -> None:
     parser.add_argument("action", choices=["plan", "score"])
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--results", type=Path)
+    parser.add_argument("--require-regression-proof", action="store_true")
     args = parser.parse_args()
     if (args.action == "score") != (args.results is not None):
         parser.error("Provide --results for score only")
@@ -193,6 +227,7 @@ def main() -> None:
         benchmark = Benchmark.model_validate_json(args.manifest.read_text(encoding="utf-8"))
         output = trial_plan(benchmark) if args.action == "plan" else collect_scorecard(
             benchmark, TrialSet.model_validate_json(args.results.read_text(encoding="utf-8")),
+            require_regression_proof=args.require_regression_proof,
         )
     except (OSError, ValidationError, ValueError) as exc:
         parser.error(str(exc))

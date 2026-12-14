@@ -115,3 +115,20 @@ def test_source_excerpt_uses_pinned_commit_and_rejects_an_unavailable_range(tmp_
     payload["source_excerpts"][0]["last_line"] = 4
     with pytest.raises(ValueError, match="exceeds pinned file"):
         pinned_source_excerpts(Case.model_validate(payload), tmp_path)
+
+
+def test_regression_proof_requires_new_named_test_to_expose_mutation(tmp_path):
+    from app.pilot_benchmark import verify_regression_execution
+
+    baseline, original, mutant = [tmp_path / f"{name}.xml" for name in ("baseline", "original", "mutant")]
+    baseline.write_text('<testsuite><testcase name="old"/></testsuite>')
+    original.write_text('<testsuite><testcase name="new"/></testsuite>')
+    mutant.write_text('<testsuite><testcase name="new"><failure>assertion</failure></testcase></testsuite>')
+    proof = verify_regression_execution(baseline, original, mutant, test_name="new", mutation="disable cache")
+    assert proof.test_name == "new"
+    mutant.write_text('<testsuite><testcase name="new"/></testsuite>')
+    with pytest.raises(ValueError, match="deliberately broken"):
+        verify_regression_execution(baseline, original, mutant, test_name="new", mutation="disable cache")
+    original.write_text('<testsuite><testcase name="old"/></testsuite>')
+    with pytest.raises(ValueError, match="execute exactly once"):
+        verify_regression_execution(baseline, original, mutant, test_name="new", mutation="disable cache")

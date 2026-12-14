@@ -97,16 +97,16 @@ const CAPTURE = [
   ['Explicit links', 'explicit_links'], ['Stale entities', 'stale_entities'], ['Revalidated records', 'revalidated_entities'],
 ];
 const ECONOMICS = [
-  ['Token savings', 'token_savings', amount],
-  ['Context reduction', 'context_reduction_percent', (value) => amount(value, '%')],
-  ['Model costs avoided', 'model_cost_avoided', (value) => money.format(value)],
+  ['Retrieved context difference (tokens)', 'token_savings', amount],
+  ['Retrieved context reduction', 'context_reduction_percent', (value) => amount(value, '%')],
+  ['Estimated cost difference for retrieved context', 'model_cost_avoided', (value) => money.format(value)],
   ...['Engineering', 'Rework', 'Review', 'Onboarding'].map((label) => [
     `${label} hours avoided`, `${label.toLowerCase()}_hours_avoided`, (value) => amount(value, ' h'),
   ]),
 ];
 
 function percentagePointChange(baseline, assisted) {
-  if (baseline.percent == null || assisted.percent == null) return 'No comparison';
+  if (baseline?.percent == null || assisted?.percent == null) return 'No comparison';
   const difference = Math.round((assisted.percent - baseline.percent) * 10) / 10;
   if (!difference) return 'No difference';
   return `${difference > 0 ? '+' : '−'}${amount(Math.abs(difference))} percentage points`;
@@ -118,7 +118,7 @@ function tokenSavingsText(tokens, reduction, baseline) {
   const more = tokens.value < 0;
   const relative = reduction.value == null ? ''
     : ` (${amount(Math.abs(reduction.value), '%')} ${more ? 'more' : 'fewer'} than ${baseline})`;
-  return `Comparable requests ${more ? 'used' : 'saved'} about ${count(Math.abs(tokens.value))} ${more ? 'extra ' : ''}tokens${relative} across ${count(tokens.samples)} measurements.`;
+  return `Retrieved context was about ${count(Math.abs(tokens.value))} tokens ${more ? 'larger' : 'smaller'}${relative} across ${count(tokens.samples)} comparable requests.`;
 }
 
 function baselineCoverageText(coverage) {
@@ -146,7 +146,8 @@ function RetrievalComparison({ title, tokens, reduction, baseline }) {
 function RetrievalEfficiency({ report }) {
   const estimates = report.economics;
   return <section className="detail effectiveness-metrics">
-    <h2>Retrieval efficiency</h2>
+    <h2>Retrieved context reduction</h2>
+    <p>Compares the context returned by a lookup with its source baseline. Task effort and model tokens are measured in Matched task comparisons.</p>
     <RetrievalComparison title="Document excerpts" tokens={estimates.token_savings}
       reduction={estimates.context_reduction_percent} baseline="the same full documents" />
     <RetrievalComparison title="Graph-only requests" tokens={estimates.graph_token_savings}
@@ -274,6 +275,7 @@ function MemoryQuality({ report }) {
     ['Applicable decision found', 'decision_accuracy'],
     ['Correct revision cited', 'revision_accuracy'],
     ['Task completed', 'completed'],
+    ['Claims with verified evidence', 'verified_citations'],
   ];
   return <details className="detail table-scroll effectiveness-metrics">
     <summary>Matched task comparisons</summary>
@@ -283,10 +285,15 @@ function MemoryQuality({ report }) {
         <thead><tr><th scope="col">Outcome</th><th scope="col">Repository only</th><th scope="col">Memory-assisted</th><th scope="col">Change with memory</th></tr></thead>
         <tbody>{rows.map(([label, key]) => <tr key={key}>
           <th scope="row">{label}</th>
-          <td><HealthScore score={quality.repository[key]} /></td>
-          <td><HealthScore score={quality.memorygraph[key]} /></td>
+          <td>{quality.repository[key] ? <HealthScore score={quality.repository[key]} /> : 'No data'}</td>
+          <td>{quality.memorygraph[key] ? <HealthScore score={quality.memorygraph[key]} /> : 'No data'}</td>
           <td>{percentagePointChange(quality.repository[key], quality.memorygraph[key])}</td>
         </tr>)}
+        <tr><th scope="row">Total model tokens</th>
+          <td>{amount(quality.repository.total_model_tokens)}</td>
+          <td>{amount(quality.memorygraph.total_model_tokens)}</td>
+          <td>{quality.token_pairs ? `${quality.token_pairs} measured pairs` : 'No measured pairs'}</td>
+        </tr>
         <tr><th scope="row">Average corrections per completed task</th>
           <td>{amount(quality.repository.average_corrections)}</td>
           <td>{amount(quality.memorygraph.average_corrections)}</td></tr>
@@ -408,6 +415,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
       <TraceabilityDetails report={report} kind="Constraint" label="constraints" />
       <ProjectFindings key={report.project_key} projectKey={report.project_key} {...{ token, onUnauthorized }} />
       <RetrievalEfficiency report={report} />
+      <MemoryQuality report={report} />
       <div className="metric-grid">
         <section className="detail metric-section">
           <label className="metric-control">Weekly measure <select value={trendMetric} onChange={(event) => setTrendMetric(event.target.value)}>
@@ -454,7 +462,7 @@ export function EffectivenessPage({ projectKey, projects, token, onUnauthorized,
           {ECONOMICS.map(([label, key]) => <div key={key}><dt>{label}</dt><dd>{reports[0].economics[key].methodology}</dd></div>)}
         </dl>
       </details>
-      {showDelivery && <MemoryQuality report={report} />}
+
     </>}
   </>;
 }

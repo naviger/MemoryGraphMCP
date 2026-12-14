@@ -33,7 +33,9 @@ from app.domain.context_usage import (
 )
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import MemoryKey
-from app.services.context_package import ContextPackageService, context_excerpts, finalize_excerpt_answer
+from app.services.context_package import (
+    ContextPackageService, check_excerpt_claims, finalize_excerpt_answer, ranked_context_excerpts,
+)
 from app.services.token_usage import TokenUsageService, document_baseline, identity, retrieval_comparison
 
 _GRAPH = {"find_related_entities", "search_architecture_entities", "trace_architecture", "get_project_guidance"}
@@ -69,6 +71,7 @@ class PreparedContext:
     query: ContextQuery
     principal: ContextPrincipal
     package: ContextPackage
+    excerpts: list[ContextExcerpt]
     expires_at: float
 
 
@@ -173,7 +176,9 @@ def register_context_usage(mcp: FastMCP, service: ContextPackageService, usage: 
             raise ToolError(str(exc)) from exc
 
     @mcp.tool
-    async def prepare_context_excerpts(query: ContextQuery) -> PreparedContextExcerpts:
+    async def prepare_context_excerpts(
+        query: ContextQuery, max_excerpts: Annotated[int, Field(ge=1, le=20)] = 8,
+    ) -> PreparedContextExcerpts:
         """Prepare scoped excerpts and a short-lived context ID for finalization."""
         if query.project_key is None:
             raise ToolError("Provide a project key to reuse excerpt context")
@@ -187,17 +192,27 @@ def register_context_usage(mcp: FastMCP, service: ContextPackageService, usage: 
                             or len(prepared) >= _CONTEXT_CACHE_LIMIT):
             prepared.popitem(last=False)
         context_id = uuid4().hex
-        prepared[context_id] = PreparedContext(query, principal, package, now + _CONTEXT_TTL_SECONDS)
-        return PreparedContextExcerpts(context_id=context_id, excerpts=context_excerpts(package))
+        excerpts = ranked_context_excerpts(package, query.question, max_excerpts)
+        prepared[context_id] = PreparedContext(query, principal, package, excerpts, now + _CONTEXT_TTL_SECONDS)
+        return PreparedContextExcerpts(context_id=context_id, excerpts=excerpts)
 
     @mcp.tool
     async def finalize_context_excerpts(
         query: ContextQuery,
-        excerpt_ids: Annotated[list[Annotated[str, Field(min_length=1, max_length=128)]], Field(max_length=20)],
+        excerpt_ids: Annotated[list[Annotated[str, Field(min_length=1, max_length=128)]], Field(max_length=20)] | None = None,
         context_id: RequestID | None = None,
+        claims: Annotated[list[ContextClaim] | None, Field(max_length=20)] = None,
     ) -> CheckedExcerptAnswer:
-        """Resolve and check selected excerpts. Pass the prepared context ID to reuse the scoped package."""
+        """Verify quoted claims against the exact excerpts returned for this query.
+
+        Submit each verbatim quote with its excerpt ID in claims. Quote verification
+        does not establish that a paraphrase or code claim follows from the quote.
+        Verify implementation references against the requested Git revision.
+        """
+        excerpt_ids = excerpt_ids or []
         try:
+            if claims is not None and (context_id is None or excerpt_ids):
+                raise ToolError("Use the prepared context ID and either quoted claims or excerpt IDs")
             if context_id is None:
                 return await service.finalize_excerpts(query, excerpt_ids)
             if query.project_key is None:
@@ -210,7 +225,12 @@ def register_context_usage(mcp: FastMCP, service: ContextPackageService, usage: 
             if (snapshot is None or snapshot.principal != principal or snapshot.query != query
                     or query.as_of is None and snapshot.package.as_of != datetime.now(UTC).date()):
                 raise ToolError("Prepared context is unavailable for this query. Prepare excerpts again.")
-            return finalize_excerpt_answer(snapshot.package, excerpt_ids)
+            if claims is None:
+                shown = {item.excerpt_id: item for item in snapshot.excerpts}
+                legacy = finalize_excerpt_answer(snapshot.package, [key for key in excerpt_ids if key in shown])
+                legacy.unknown_excerpt_ids = list(dict.fromkeys(key for key in excerpt_ids if key not in shown))
+                return legacy
+            return check_excerpt_claims(snapshot.excerpts, claims)
         except ArchitectureGraphError as exc:
             raise ToolError(str(exc)) from exc
 

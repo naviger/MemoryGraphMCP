@@ -463,6 +463,16 @@ async def test_prepared_context_reuses_package_and_rechecks_scope(context_servic
             "flagged_claims": [],
             "unknown_excerpt_ids": ["invented"],
         }
+        checked = (await client.call_tool("finalize_context_excerpts", {
+            "query": query, "context_id": menu["context_id"],
+            "claims": [
+                {"text": excerpt["text"], "citations": [excerpt["excerpt_id"]]},
+                {"text": excerpt["text"], "citations": [excerpt["citation_id"]]},
+                {"text": "Use another kind of ID.", "citations": [excerpt["excerpt_id"]]},
+            ],
+        })).structured_content
+        assert len(checked["findings"]) == 2
+        assert checked["flagged_claims"][0]["status"] == "unsupported_text"
         for different_query in (query | {"as_of": "2026-11-23"}, query | {"project_key": "elsewhere"}):
             denied = await client.call_tool(
                 "finalize_context_excerpts", args | {"query": different_query}, raise_on_error=False,
