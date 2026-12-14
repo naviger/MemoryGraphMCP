@@ -64,8 +64,8 @@ class ProjectWorkspaceRepository:
         self.graph.record_audit_export(project, window, actor, request_id, "generated", len(events))
         return bundle, len(events)
 
-    def retention_report(self, project):
-        return self.graph.project_retention_report(project)
+    def retention_report(self, project, *, status, offset, limit):
+        return self.graph.project_retention_report(project, status=status, offset=offset, limit=limit)
 
     def task(self, project, key):
         if not any(

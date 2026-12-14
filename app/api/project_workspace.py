@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime
 from functools import partial
-from typing import Annotated
+from typing import Annotated, Literal
 import re
 
 import anyio
@@ -79,9 +79,14 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         return actor
 
     @router.get("/{project}/retention-report")
-    async def retention_report(project: MemoryKey, request: Request, response: Response):
+    async def retention_report(
+        project: MemoryKey, request: Request, response: Response,
+        status: Literal["aged", "protected", "unknown_age"] | None = None,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    ):
         require_audit_admin(project, request)
-        report = await invoke(workspace.retention_report, project)
+        report = await invoke(partial(workspace.retention_report, status=status, offset=offset, limit=limit), project)
         response.headers["Cache-Control"] = "no-store"
         return report
 
