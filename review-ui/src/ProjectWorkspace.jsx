@@ -415,7 +415,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
               setDragged(item.key);
             }}
             onDragEnd={() => { setDragged(null); setDrop(null); }}>⠿</button>}
-          <span>{index + 1}</span>
+          <span>{taskPositions.get(item.key)}</span>
         </div></td>}
         <td>{kind === 'Task' ?
           <DetailLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</DetailLink> :
