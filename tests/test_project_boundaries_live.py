@@ -261,6 +261,8 @@ def test_retention_report_counts_protection_without_writes(application_module, l
         ("obs-aged", old, "alpha", False),
         ("obs-held", old, "alpha", True),
         ("obs-linked", old, "alpha", False),
+        ("obs-both", old, "alpha", True),
+        ("obs-invalid", "invalid timestamp", "alpha", False),
         ("obs-unknown", None, "alpha", False),
         ("obs-recent", now.isoformat(), "alpha", False),
         ("obs-beta", old, "beta", False),
@@ -273,28 +275,69 @@ def test_retention_report_counts_protection_without_writes(application_module, l
                       "_to": f"{graph._entities}/{key}"})
     edges.insert({"_from": f"{graph._entities}/{tasks['alpha'].key}",
                   "_to": f"{graph._entities}/obs-linked"})
+    edges.insert({"_from": f"{graph._entities}/obs-both",
+                  "_to": f"{graph._entities}/{tasks['beta'].key}", "relationship_type": "references"})
+    edges.insert({"_from": f"{graph._entities}/obs-beta",
+                  "_to": f"{graph._entities}/beta", "relationship_type": "belongs_to_project"})
+    edges.insert({"_from": f"{graph._entities}/alpha",
+                  "_to": f"{graph._entities}/obs-beta", "relationship_type": "related_to"})
     for key, project, stamp in (
         ("usage-aged", "alpha", old),
         ("usage-recent", "alpha", (now - timedelta(days=89)).isoformat()),
         ("usage-unscoped", None, old),
+        ("usage-beta", "beta", old),
+        ("usage-held", "alpha", old),
+        ("usage-unknown", "alpha", None),
         ("checkpoint", "alpha", old),
     ):
         journal.insert({"_key": key, "project_key": project, "timestamp": stamp,
+                        "retention_hold": key == "usage-held",
                         "event_type": "capture.checkpoint" if key == "checkpoint" else "retrieval.usage"})
     before = (journal.count(), nodes.count(), edges.count())
     route = "/api/review/projects/alpha/retention-report"
     with TestClient(application_module.create_application(settings)) as client:
         assert client.get(route, headers=headers_for(settings, "writer", "write")).status_code == 403
-        response = client.get(route, headers=headers_for(settings, "admin", "write"))
+        admin = headers_for(settings, "admin", "read")
+        beta_route = route.replace("/alpha/", "/beta/")
+        assert client.get(beta_route, headers=headers_for(settings, "writer", "write")).status_code == 403
+        beta = client.get(beta_route, headers=admin, params={"status": "aged"})
+        assert beta.status_code == 200, beta.text
+        assert {row["key"] for row in beta.json()["records"]} == {"usage-beta"}
+        beta_protected = client.get(beta_route, headers=admin, params={"status": "protected"})
+        assert [row["key"] for row in beta_protected.json()["records"]] == ["obs-beta"]
+        response = client.get(route, headers=admin)
         assert response.status_code == 200, response.text
         report = response.json()
+        assert response.headers["cache-control"] == "no-store"
+        assert report["records"] == []
         assert report["mode"] == "report_only"
         assert report["observations"] == {
-            "aged": 1, "protected": 2, "unknown_age": 1, "within_window": 2,
+            "aged": 1, "protected": 3, "unknown_age": 2, "within_window": 2,
         }
         assert report["retrieval_usage"] == {
-            "aged": 1, "protected": 0, "unknown_age": 0, "within_window": 1,
+            "aged": 1, "protected": 1, "unknown_age": 1, "within_window": 1,
         }
+        def preview(status, **params):
+            response = client.get(route, headers=admin, params={"status": status, **params})
+            assert response.status_code == 200, response.text
+            return {row["key"]: row for row in response.json()["records"]}
+
+        assert set(preview("aged")) == {"obs-aged", "usage-aged"}
+        unknown = preview("unknown_age")
+        assert set(unknown) == {"obs-invalid", "obs-unknown", "usage-unknown"}
+        assert all(row["timestamp"] is None for row in unknown.values())
+        protected = preview("protected")
+        assert {key: row["reasons"] for key, row in protected.items()} == {
+            "obs-both": ["explicit_hold", "linked_record"],
+            "obs-held": ["explicit_hold"],
+            "obs-linked": ["linked_record"],
+            "usage-held": ["explicit_hold"],
+        }
+        assert tasks["beta"].key not in json.dumps(protected)
+        first = preview("protected", limit=2)
+        second = preview("protected", limit=2, offset=2)
+        assert len(first) == len(second) == 2 and set(first).isdisjoint(second)
+        assert set(first) | set(second) == set(protected)
     assert (journal.count(), nodes.count(), edges.count()) == before
 
 

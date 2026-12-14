@@ -1,3 +1,4 @@
+import ProjectRetention from './ProjectRetention.jsx';
 import { EffectivenessPage } from './EffectivenessPage.jsx';
 import { TokenUsagePage } from './TokenUsagePage.jsx';
 import { projectHelpTopics } from './helpTopics.js';
@@ -130,7 +131,7 @@ const GROUPS = {
   Overview: ['Overview'],
   Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
   Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact', 'Saved Evidence Queries'],
-  Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health'],
+  Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health', 'Retention Preview'],
   Timeline: ['Timeline'],
   Review: ['Review'],
 };
@@ -343,7 +344,7 @@ function ProjectSections({ tab, setTab, children }) {
   </>;
 }
 
-export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab, requestedQuery, requestedRevision }) {
+export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab, requestedQuery, requestedRevision, canReviewRetention }) {
   const [project, setProject] = useState(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(() => projectTab(requestedTab));
@@ -353,7 +354,8 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
   const showSaved = tab === 'Saved Evidence Queries';
   const showDelivery = tab === 'Delivery Evidence';
   const showRuntime = tab === 'Runtime Impact';
-  const independentTab = showSaved || showDelivery || showRuntime || tab === 'Source Control';
+  const showRetention = tab === 'Retention Preview';
+  const independentTab = showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -423,7 +425,11 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
           <>
             {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              {showSaved ? <ProjectEvidenceQueries key={projectKey} projectKey={projectKey} token={token}
+              {showRetention ? (canReviewRetention
+                ? <ProjectRetention key={projectKey} projectKey={projectKey} token={token}
+                  navigate={navigate} onUnauthorized={onUnauthorized} />
+                : <p>Project retention preview requires administrator access.</p>)
+                : showSaved ? <ProjectEvidenceQueries key={projectKey} projectKey={projectKey} token={token}
                 query={savedScope.query} revision={savedScope.revision} onScope={selectSavedScope}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showRuntime ? <ProjectRuntimeImpact key={projectKey}

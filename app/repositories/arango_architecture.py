@@ -974,7 +974,7 @@ class ArangoArchitectureRepository:
                 "recorded_at": datetime.now(UTC).isoformat(),
             })
 
-    def project_retention_report(self, project):
+    def project_retention_report(self, project, *, status=None, offset=0, limit=50):
         database = self._database()
         self._require_entity_type(database.collection(self._entities), project, "Project")
         return next(database.aql.execute(
@@ -985,11 +985,19 @@ class ArangoArchitectureRepository:
             LET observations = (
                 FOR edge IN @@edges
                     FILTER edge._from == @project_id OR edge._to == @project_id
+                    FILTER edge.relationship_type IN [null, "belongs_to_project", "defines", "related_to", "about"]
                     LET id = edge._from == @project_id ? edge._to : edge._from
                     COLLECT entityId = id
                     LET node = DOCUMENT(@@entities, PARSE_IDENTIFIER(entityId).key)
                     FILTER node != null AND node._id == entityId AND node.entity_type == "Observation"
-                    LET at = IS_STRING(node.timestamp) ? DATE_TIMESTAMP(node.timestamp) : null
+                    LET owners = (
+                        FOR membership IN @@edges
+                            FILTER membership._from == entityId AND membership.relationship_type == "belongs_to_project"
+                            RETURN membership._to
+                    )
+                    FILTER LENGTH(owners) == 0 OR @project_id IN owners
+                    LET at = IS_STRING(node.timestamp) AND IS_DATESTRING(node.timestamp)
+                        ? DATE_TIMESTAMP(node.timestamp) : null
                     LET linked = FIRST(
                         FOR reference IN @@edges
                             FILTER reference._from == entityId OR reference._to == entityId
@@ -997,32 +1005,49 @@ class ArangoArchitectureRepository:
                             LIMIT 1
                             RETURN true
                     )
-                    RETURN linked OR node.metadata.retention_hold
-                        ? "protected" : at == null ? "unknown_age"
+                    LET reasons = APPEND(node.metadata.retention_hold ? ["explicit_hold"] : [],
+                                         linked ? ["linked_record"] : [])
+                    LET state = LENGTH(reasons) > 0 ? "protected" : at == null ? "unknown_age"
                         : at < observationCutoff ? "aged" : "within_window"
+                    RETURN {kind: "observation", key: node._key, name: node.name,
+                            timestamp: at == null ? null : DATE_ISO8601(at), state, reasons}
             )
             LET usage = (
                 FOR event IN @@events
                     FILTER event.project_key == @project AND event.event_type == "retrieval.usage"
-                    LET at = IS_STRING(event.timestamp) ? DATE_TIMESTAMP(event.timestamp) : null
-                    RETURN event.retention_hold ? "protected" : at == null ? "unknown_age"
+                    LET at = IS_STRING(event.timestamp) AND IS_DATESTRING(event.timestamp)
+                        ? DATE_TIMESTAMP(event.timestamp) : null
+                    LET reasons = event.retention_hold ? ["explicit_hold"] : []
+                    LET state = LENGTH(reasons) > 0 ? "protected" : at == null ? "unknown_age"
                         : at < usageCutoff ? "aged" : "within_window"
+                    RETURN {kind: "retrieval_usage", key: event._key, name: null,
+                            timestamp: at == null ? null : DATE_ISO8601(at), state, reasons}
             )
             LET buckets = ["protected", "unknown_age", "aged", "within_window"]
+            LET rows = (
+                FOR record IN APPEND(observations, usage)
+                    FILTER @status != null AND record.state == @status
+                    SORT record.timestamp == null, record.timestamp, record.kind, record.key
+                    LIMIT @offset, @limit
+                    RETURN record
+            )
             RETURN {
                 as_of: DATE_ISO8601(now),
                 mode: "report_only",
+                windows_days: {observations: 180, retrieval_usage: 90},
                 observations: MERGE(FOR bucket IN buckets RETURN {
-                    [bucket]: LENGTH(FOR state IN observations FILTER state == bucket RETURN 1)
+                    [bucket]: LENGTH(FOR record IN observations FILTER record.state == bucket RETURN 1)
                 }),
                 retrieval_usage: MERGE(FOR bucket IN buckets RETURN {
-                    [bucket]: LENGTH(FOR state IN usage FILTER state == bucket RETURN 1)
-                })
+                    [bucket]: LENGTH(FOR record IN usage FILTER record.state == bucket RETURN 1)
+                }),
+                records: rows
             }
             """,
             bind_vars={
                 "@entities": self._entities, "@edges": self._edges, "@events": self._events,
                 "project": project, "project_id": f"{self._entities}/{project}",
+                "status": status, "offset": offset, "limit": limit,
             },
         ))
 
