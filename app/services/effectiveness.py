@@ -69,6 +69,9 @@ def memory_quality(reports: list[DevelopmentOutcome]) -> MemoryQuality:
         if left.completed and right.completed and left.corrections is not None and right.corrections is not None
     ]
 
+    measured_citations = [pair for pair in matched if all(item.stated_claims is not None for item in pair)]
+    measured_tokens = [pair for pair in matched if all(item.model_tokens is not None for item in pair)]
+
     def scores(index: int) -> EvaluationScores:
         items = [pair[index] for pair in matched]
         return EvaluationScores(
@@ -77,10 +80,16 @@ def memory_quality(reports: list[DevelopmentOutcome]) -> MemoryQuality:
             completed=rate(sum(i.completed for i in items), len(items)),
             average_corrections=round(mean(pair[index] for pair in measured_corrections), 2)
             if measured_corrections else None,
+            verified_citations=rate(
+                sum(pair[index].verified_claims for pair in measured_citations),
+                sum(pair[index].stated_claims for pair in measured_citations),
+            ) if measured_citations else None,
+            total_model_tokens=sum(pair[index].model_tokens for pair in measured_tokens) if measured_tokens else None,
         )
 
     return MemoryQuality(
         matched_pairs=len(matched), unmatched_trials=unmatched, correction_pairs=len(measured_corrections),
+        citation_pairs=len(measured_citations), token_pairs=len(measured_tokens),
         repository=scores(0), memorygraph=scores(1),
         corrections_per_task_saved=round(mean(left - right for left, right in measured_corrections), 2)
         if measured_corrections else None,
@@ -94,7 +103,7 @@ def comparison_estimates(compared, total, baseline_description):
     common = dict(confidence=None, samples=len(compared), baseline_coverage=rate(len(compared), total))
     return (
         Estimate(value=saved if compared else None, **common,
-                 methodology=f"Estimated tokens saved compared with {baseline_description}."),
+                 methodology=f"Estimated difference in retrieved context compared with {baseline_description}. Excludes search, verification, and model generation."),
         Estimate(value=round(100 * saved / baseline, 1) if baseline else None, **common,
                  observed_range=(round(min(reductions), 1), round(max(reductions), 1)) if reductions else None,
                  methodology=f"Aggregate reduction compared with {baseline_description}, with the observed per-request range."),

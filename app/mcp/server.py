@@ -68,8 +68,9 @@ def build_mcp_server(
             )
             + (
                 "Use build_context_package for compact, question-specific graph evidence. "
-                "For graph-assisted answers, use prepare_context_excerpts and select supporting "
-                "excerpt IDs. Call finalize_context_excerpts with the context ID and same query before returning "
+                "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "
+                "as claims to finalize_context_excerpts with the context ID and same query. Verify implementation in the pinned "
+                "checkout; quote verification checks exact source text. Before returning, use the checked "
                 "findings. Display flagged claims and unknown selections as evidence gaps. "
                 if architecture_service is not None and hasattr(architecture_service.repository, "record_usage")
                 else ""

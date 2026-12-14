@@ -34,6 +34,17 @@ class MemoryEvaluation(BaseModel):
     cited_revision: GitCommit | None
     completed: bool
     corrections: int | None = Field(default=None, ge=0, le=1000)
+    stated_claims: int | None = Field(default=None, ge=1, le=100)
+    verified_claims: int | None = Field(default=None, ge=0, le=100)
+    model_tokens: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def validate_claim_counts(self):
+        if (self.stated_claims is None) != (self.verified_claims is None) or (
+            self.stated_claims is not None and self.verified_claims > self.stated_claims
+        ):
+            raise ValueError("Provide both claim counts with verified claims at most the total")
+        return self
 
 
 class DevelopmentOutcome(BaseModel):
@@ -125,12 +136,16 @@ class EvaluationScores(BaseModel):
     revision_accuracy: Rate
     completed: Rate
     average_corrections: float | None
+    verified_citations: Rate | None = None
+    total_model_tokens: int | None = None
 
 
 class MemoryQuality(BaseModel):
     matched_pairs: int
     unmatched_trials: int
     correction_pairs: int
+    citation_pairs: int = 0
+    token_pairs: int = 0
     repository: EvaluationScores
     memorygraph: EvaluationScores
     corrections_per_task_saved: float | None

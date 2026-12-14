@@ -139,7 +139,7 @@ def test_memory_quality_requires_matched_controls_and_completed_correction_pairs
 
     expected_sha, wrong_sha = "a" * 40, "b" * 40
 
-    def trial(pair, condition, *, good=True, completed=True, corrections=None, setup="same"):
+    def trial(pair, condition, *, good=True, completed=True, corrections=None, setup="same", tokens=None):
         return DevelopmentOutcome(
             project_key="project", repository_key="repo", change_id=f"{pair}:{condition}",
             actor="agent", occurred_at=datetime.fromisoformat("2026-01-01T00:00:00+00:00"),
@@ -148,15 +148,16 @@ def test_memory_quality_requires_matched_controls_and_completed_correction_pairs
                 pair_id=pair, condition=condition, model="codex-model", setup=setup,
                 base_commit=expected_sha, expected_decision="adr-1", expected_revision=expected_sha,
                 found_decision="adr-1" if good else None, cited_revision=expected_sha if good else wrong_sha,
-                completed=completed, corrections=corrections,
+                completed=completed, corrections=corrections, model_tokens=tokens,
+                stated_claims=2 if tokens is not None else None, verified_claims=int(good) if tokens is not None else None,
             ),
         )
 
     results = memory_quality([
-        trial("one", "repository", good=False, corrections=2),
-        trial("one", "memorygraph", corrections=1),
+        trial("one", "repository", good=False, corrections=2, tokens=20),
+        trial("one", "memorygraph", corrections=1, tokens=40),
         trial("two", "repository", completed=False, corrections=0),
-        trial("two", "memorygraph", corrections=0),
+        trial("two", "memorygraph", corrections=0, tokens=100),
         trial("three", "repository"),
         trial("three", "memorygraph", setup="different"),
         trial("four", "memorygraph"),
@@ -168,6 +169,10 @@ def test_memory_quality_requires_matched_controls_and_completed_correction_pairs
     assert results.repository.completed.percent == 50
     assert results.correction_pairs == 1
     assert results.corrections_per_task_saved == 1
+    assert results.token_pairs == results.citation_pairs == 1
+    assert results.repository.total_model_tokens == 20
+    assert results.memorygraph.total_model_tokens == 40
+    assert results.memorygraph.verified_citations.percent == 50
     assert memory_quality([]).repository.decision_accuracy.percent is None
 
 

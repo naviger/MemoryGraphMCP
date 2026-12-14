@@ -177,6 +177,42 @@ def context_excerpts(package: ContextPackage) -> list[ContextExcerpt]:
     return list(rows.values())
 
 
+def ranked_context_excerpts(package: ContextPackage, question: str, limit: int) -> list[ContextExcerpt]:
+    terms = set(words(question)) - _STOP
+    excerpts = context_excerpts(package)
+    return sorted(excerpts, key=lambda row: -len(set(words(row.text)) & terms))[:limit]
+
+
+def check_excerpt_claims(excerpts: list[ContextExcerpt], claims: list[ContextClaim]) -> CheckedExcerptAnswer:
+    """Check that each quoted claim matches the selected excerpt, including unique exact-quote record aliases."""
+    by_id = {excerpt.excerpt_id: excerpt for excerpt in excerpts}
+    findings, flagged, unknown = [], [], []
+    for claim in claims:
+        status = "supported" if claim.citations else "missing_citation"
+        sources = []
+        for identifier in claim.citations:
+            excerpt = by_id.get(identifier)
+            if excerpt is None:
+                matching = [row for row in excerpts if row.citation_id == identifier
+                            and _quote(row.text) == _quote(claim.text)]
+                if len(matching) == 1:
+                    excerpt = matching[0]
+            if excerpt is None:
+                unknown.append(identifier)
+                status = "unknown_citation"
+            elif _quote(excerpt.text) != _quote(claim.text):
+                if status != "unknown_citation":
+                    status = "unsupported_text"
+            else:
+                sources.append(excerpt.citation_id)
+        if status == "supported":
+            findings.append(ContextClaim(text=claim.text, citations=list(dict.fromkeys(sources))))
+        else:
+            flagged.append(ContextClaimCheck(claim=claim, status=status))
+    return CheckedExcerptAnswer(findings=findings, flagged_claims=flagged,
+                                unknown_excerpt_ids=list(dict.fromkeys(unknown)))
+
+
 def check_cited_claims(package: ContextPackage, claims: list[ContextClaim]) -> list[ContextClaimCheck]:
     excerpts = {
         citation: {_quote(text) for text in _verbatim_excerpts(source)}

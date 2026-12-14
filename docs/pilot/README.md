@@ -21,8 +21,10 @@ small test-writing task. Each case runs twice, for eight trials total.
    case's as-of date. Verify code citations against the pinned checkout when
    the graph's current index has a different or unknown revision. For an
    assisted answer, pass the `prepare_context_excerpts` results to the model and
-   ask it to select supporting IDs. Call `finalize_context_excerpts` with the
-   same query and returned context ID. When the case configures
+   ask it to return the exact supporting quotes with their excerpt IDs. Send
+   those pairs as `claims` to `finalize_context_excerpts` with the same query
+   and context ID. Check that the verified quote supports the written claim.
+   Verify any implementation citation in the pinned checkout. When the case configures
    `source_excerpts`, use `pinned_source_excerpts` to offer separate repository
    evidence IDs. The overdue-review case uses the pinned revalidation
    rules to distinguish review deadlines from applicability dates. Resolve
@@ -37,7 +39,7 @@ small test-writing task. Each case runs twice, for eight trials total.
 
 ```sh
 python -m app.pilot_benchmark plan docs/pilot/benchmark.json
-python -m app.pilot_benchmark score docs/pilot/benchmark.json --results /path/to/trials.json
+python -m app.pilot_benchmark score docs/pilot/benchmark.json --results /path/to/trials.json --require-regression-proof
 ```
 
 The runner also ships in the API container. From the repository checkout, mount
@@ -76,7 +78,11 @@ Example for one retrieval entry:
 For a delivery entry, each manifest check ID maps to an object with the exact
 `command`, a `status` of `pass`, `fail`, or `not_run`, and an `evidence`
 reference to the output or reason. Review the actual patch as well as the command
-output. Use the same token accounting and timing window within each pair.
+output. For a passing regression, capture JUnit output from the unmodified tests,
+the new test on original code, and the new test with the target bug restored.
+Use `verify_regression_execution` to require the new named test to be absent from
+the first report, pass in the second, and fail in the third. Attach the resulting
+`regression_proof` to the check. Use the same token accounting and timing window within each pair.
 Count retries after the first attempt. Leave unavailable measurements unset.
 
 The scorecard reports supported claims and required claims for retrieval, cases
