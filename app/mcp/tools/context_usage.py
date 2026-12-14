@@ -5,6 +5,8 @@ from time import monotonic
 from typing import Annotated
 from uuid import uuid4
 
+import anyio
+import structlog
 from pydantic import Field
 
 from fastmcp import FastMCP
@@ -32,12 +34,13 @@ from app.domain.context_usage import (
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import MemoryKey
 from app.services.context_package import ContextPackageService, context_excerpts, finalize_excerpt_answer
-from app.services.token_usage import TokenUsageService, document_baseline, identity
+from app.services.token_usage import TokenUsageService, document_baseline, identity, retrieval_comparison
 
 _GRAPH = {"find_related_entities", "search_architecture_entities", "trace_architecture", "get_project_guidance"}
 _LEXICAL = {"search_memory", "search_architecture", "search_adrs", "search_design_language", "search_domain_concepts"}
 _METHODS = {**dict.fromkeys(_GRAPH, "Graph"), **dict.fromkeys(_LEXICAL, "Lexical"),
             "semantic_search": "Semantic", "hybrid_search": "Hybrid"}
+logger = structlog.get_logger(__name__)
 
 
 def request_or_none():
@@ -70,8 +73,9 @@ class PreparedContext:
 
 
 class RetrievalUsageMiddleware(Middleware):
-    def __init__(self, usage: TokenUsageService):
+    def __init__(self, usage: TokenUsageService, memory=None):
         self.usage = usage
+        self.memory = memory
 
     async def on_call_tool(self, context, call_next):
         name = context.message.name
@@ -91,6 +95,20 @@ class RetrievalUsageMiddleware(Middleware):
         baseline = document_baseline(
             [item["document"] for item in rows if isinstance(item, dict) and "document" in item],
         ) if method != "Graph" else None
+        comparison = retrieval_comparison("document", baseline, context_body)
+        if name == "get_project_guidance" and isinstance(payload, dict) and self.memory is not None:
+            decisions = payload.get("decisions") or []
+            if decisions:
+                try:
+                    documents = await anyio.to_thread.run_sync(
+                        lambda: [self.memory.read_document(decision["record_key"]) for decision in decisions],
+                    )
+                    if all(documents):
+                        excerpts = [{field: item[field] for field in ("title", "decision", "rationale")}
+                                    for item in decisions]
+                        comparison = retrieval_comparison("document", document_baseline(documents), excerpts)
+                except Exception as exc:
+                    logger.warning("guidance_baseline_unavailable", error_type=type(exc).__name__)
         modes = {item.get("retrieval_mode") for item in rows if isinstance(item, dict)}
         requested = method
         if modes == {"lexical"}:
@@ -98,14 +116,14 @@ class RetrievalUsageMiddleware(Middleware):
         path = name if requested == method else f"{name} → lexical fallback"
         receipt = await self.usage.record(
             request_or_none(), method, str(query), context_body, project=args.get("project_key"),
-            baseline=baseline, entities=len(rows), path=path,
+            baseline=baseline, comparison=comparison, entities=len(rows), path=path,
         )
         result.meta = {**(result.meta or {}), "memorygraph/token_usage": receipt.model_dump(mode="json")}
         return result
 
 
 def register_context_usage(mcp: FastMCP, service: ContextPackageService, usage: TokenUsageService):
-    mcp.add_middleware(RetrievalUsageMiddleware(usage))
+    mcp.add_middleware(RetrievalUsageMiddleware(usage, service.memory))
     prepared: OrderedDict[str, PreparedContext] = OrderedDict()
 
     @mcp.tool
@@ -117,7 +135,7 @@ def register_context_usage(mcp: FastMCP, service: ContextPackageService, usage: 
             raise ToolError(str(exc)) from exc
         receipt = await usage.record(
             request_or_none(), "ContextPackage", query.question, package, project=query.project_key,
-            baseline=baseline, entities=count,
+            comparison=retrieval_comparison("document", baseline, package.relevant_adrs), entities=count,
             path="graph and document evidence → ADR conflict lookup → budgeted context",
         )
         return MeasuredContextPackage(**package.model_dump(), usage=receipt)

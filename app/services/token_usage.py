@@ -12,6 +12,7 @@ from starlette.requests import Request
 
 from app.auth.browser_oidc import SESSION_COOKIE
 from app.domain.context_usage import (
+    RetrievalComparison,
     RetrievalMethod,
     UsageOutcome,
     UsageReceipt,
@@ -54,12 +55,40 @@ def estimate_tokens(value: object) -> int:
 
 
 def document_baseline(documents) -> int | None:
-    values = [
-        {name: value for name in ("title", "content", "decision", "rationale", "consequences")
-         if (value := item.get(name) if isinstance(item, dict) else getattr(item, name, None))}
-        for item in documents
-    ]
+    values = []
+    for item in documents:
+        get = item.get if isinstance(item, dict) else lambda field: getattr(item, field, None)
+        content = get("content")
+        body = {"content": content} if content else {
+            field: value for field in ("decision", "rationale", "consequences") if (value := get(field))
+        }
+        if body:
+            values.append({"title": get("title"), **body})
     return estimate_tokens(values) if values else None
+
+
+def retrieval_comparison(kind, baseline, delivered) -> RetrievalComparison | None:
+    if not baseline:
+        return None
+    return RetrievalComparison(kind=kind, baseline_tokens=baseline, delivered_tokens=estimate_tokens(delivered))
+
+
+def neighborhood_comparison(neighborhood) -> RetrievalComparison:
+    """Compare the delivered paths with the same graph encoded using shared records."""
+    entities = {neighborhood.center.key: neighborhood.center}
+    relationships = {}
+    paths = []
+    for path in neighborhood.paths:
+        entities.update((node.key, node) for node in [*path.nodes, path.entity])
+        links = []
+        for link in path.relationships:
+            identity = link.model_dump_json(exclude_none=True)
+            links.append(relationships.setdefault(identity, (len(relationships), link))[0])
+        paths.append({"entity": path.entity.key, "nodes": [node.key for node in path.nodes], "relationships": links})
+    flat = {"center": neighborhood.center.key, "entities": list(entities.values()),
+            "relationships": [link for _, link in relationships.values()],
+            "paths": paths, "truncated": neighborhood.truncated}
+    return retrieval_comparison("graph", estimate_tokens(flat), neighborhood)
 
 
 def identity(request: Request | None) -> tuple[str, str | None]:
@@ -83,6 +112,7 @@ class TokenUsageService:
     async def record(
         self, request: Request | None, method: RetrievalMethod, query: str, context: object, *,
         project: str | None = None, baseline: int | None = None, entities: int = 0, path: str,
+        comparison: RetrievalComparison | None = None,
     ) -> UsageReceipt:
         owner, session = identity(request)
         query_tokens, context_tokens = estimate_tokens(query), estimate_tokens(context)
@@ -92,6 +122,7 @@ class TokenUsageService:
             total_tokens=query_tokens + context_tokens, entities_supplied=entities, retrieval_path=path,
             naive_rag_tokens=query_tokens + baseline if baseline is not None else None,
             savings_tokens=baseline - context_tokens if baseline is not None else None,
+            comparison=comparison,
         )
         try:
             await anyio.to_thread.run_sync(self.storage.record_usage, receipt, owner, session)

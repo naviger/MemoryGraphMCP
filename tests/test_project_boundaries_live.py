@@ -872,6 +872,7 @@ def test_keycloak_grant_and_revoke_audit_drill(application_module, live_projects
 
 def test_effectiveness_counts_workspace_completion_in_linked_repository(application_module, live_projects):
     from app.domain.architecture import ArchitectureIndex, ArchitectureLink, Repository, Service
+    from app.domain.models import ArchitecturalDecisionRecord
 
     settings, workspace, tasks = live_projects
     graph = workspace.graph
@@ -882,6 +883,12 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
     ))
     graph.put_link(ArchitectureLink(source_key="alpha", target_key=repo.key, relationship_type="defines", source="fixture"))
     day = datetime.now(timezone.utc).date().isoformat()
+    memory = build_repository(settings)
+    for key, tags in (("required-adr", ["implementation-evidence-required"]), ("informational-adr", [])):
+        memory.create_adr(ArchitecturalDecisionRecord(
+            key=key, title=key, status="accepted", date=day, tags=tags, decision="Use a fixture",
+            rationale="Exercise scoped evidence", consequences="Fixture only", content="Use a fixture.",
+        ), project_key="alpha")
     workspace.task_update("alpha", tasks["alpha"].key, TaskUpdate(
         status="done", outcome="Completed through the workspace",
         commits=[
@@ -890,6 +897,12 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
         ],
     ), "fixture")
     with TestClient(application_module.create_application(settings)) as client:
+        headers = headers_for(settings, "admin", "write")
+        guidance = call_mcp(client, headers, "get_project_guidance", {"project_key": "alpha"})
+        assert guidance["_meta"]["memorygraph/token_usage"]["comparison"]["kind"] == "document"
+        neighborhood = client.get("/api/review/graph/entities/alpha", headers=headers,
+                                  params={"project_key": "alpha", "hops": 1})
+        assert neighborhood.status_code == 200, neighborhood.text
         for scope in ({}, {"repository_key": repo.key}):
             response = client.get("/api/review/effectiveness", headers=headers_for(settings, "admin", "write"),
                                   params={"project_key": "alpha", "start": day, "end": day, **scope})
@@ -902,6 +915,18 @@ def test_effectiveness_counts_workspace_completion_in_linked_repository(applicat
             assert data["delivery"]["unattributed_changes"] == 1
             assert data["delivery_trend"][-1]["agent_changes"] == 1
             assert data["delivery_trend"][-1]["unattributed_changes"] == 1
-            assert data["traceability_items"] == [
-                {"key": "svc", "name": "Indexed service", "kind": "Service", "covered": False},
-            ]
+            assert all(item["kind"] != "Service" for item in data["traceability_items"])
+            if not scope:
+                assert data["economics"]["token_savings"]["samples"] == 1
+                assert data["economics"]["graph_token_savings"]["samples"] == 1
+                assert data["traceability_items"] == [
+                    {"key": "required-adr", "name": "required-adr", "kind": "ADR", "covered": False,
+                     "destination": "records"},
+                ]
+                assert data["health"]["constraint_test_coverage"]["denominator"] == 0
+        required = graph.find_memory_entities("required-adr")[0]
+        graph.put_link(ArchitectureLink(source_key="svc", target_key=required.key,
+                                        relationship_type="implements", source="fixture"))
+        report = client.get("/api/review/effectiveness", headers=headers_for(settings, "admin", "write"),
+                            params={"project_key": "alpha"}).json()
+        assert report["health"]["traceability_score"] == {"numerator": 1, "denominator": 1, "percent": 100.0}

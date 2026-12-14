@@ -37,9 +37,10 @@ def test_exact_commit_attempts_fill_missing_agent_results():
 
 def test_estimates_use_only_comparable_rows_and_cited_effort():
     telemetry = [
-        {"event_type": "retrieval.usage", "context_tokens": 100, "savings_tokens": 200},
-        {"event_type": "retrieval.usage", "context_tokens": 150, "savings_tokens": -50},
-        {"event_type": "retrieval.usage", "context_tokens": 20, "savings_tokens": None},
+        {"event_type": "retrieval.usage", "comparison": {"kind": "document", "baseline_tokens": 300, "delivered_tokens": 100}},
+        {"event_type": "retrieval.usage", "comparison": {"kind": "document", "baseline_tokens": 100, "delivered_tokens": 150}},
+        {"event_type": "retrieval.usage", "comparison": {"kind": "graph", "baseline_tokens": 20, "delivered_tokens": 30}},
+        {"event_type": "retrieval.usage", "context_tokens": 676, "savings_tokens": -382},
     ]
     estimates = economics(telemetry, [
         change(avoided_effort=[
@@ -50,10 +51,12 @@ def test_estimates_use_only_comparable_rows_and_cited_effort():
     assert estimates["token_savings"].value == 150
     assert estimates["token_savings"].confidence is None
     assert estimates["token_savings"].baseline_coverage.model_dump() == {
-        "numerator": 2, "denominator": 3, "percent": 66.7,
+        "numerator": 2, "denominator": 4, "percent": 50.0,
     }
     assert estimates["context_reduction_percent"].value == 37.5
     assert estimates["context_reduction_percent"].observed_range == (-50.0, 66.7)
+    assert estimates["graph_context_reduction_percent"].value == -50.0
+    assert estimates["graph_context_reduction_percent"].baseline_coverage.numerator == 1
     assert estimates["model_cost_avoided"].value == .00075
     assert estimates["engineering_hours_avoided"].value == 3
     assert estimates["engineering_hours_avoided"].confidence == .6

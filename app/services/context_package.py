@@ -23,7 +23,7 @@ from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import ADRConflictQuery, ArchitecturalDecisionRecord, MemoryDocument, markdown_adr_status
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
-from app.services.token_usage import estimate_tokens, words
+from app.services.token_usage import document_baseline, estimate_tokens, words
 
 _ANCHORS = {"Goal", "DomainConcept", "ApiEndpoint"}
 _GROUPS = {"ADR": "relevant_adrs", "Constraint": "relevant_constraints",
@@ -396,13 +396,13 @@ class ContextPackageService:
 
         conflict_keys = {key for identity in conflicts for key in identity}
         adr_items = {}
-        baseline_documents = []
+        baseline_documents = {}
         rationale = bool({"why", "rationale"}.intersection(words(query.question)))
         for record, reason in ordered.values():
             parts = decision_parts(record, day)
             full = {"title": record.title, "decision": parts.decision, "rationale": parts.rationale,
                     "consequences": parts.consequences, "content": record.content}
-            baseline_documents.append(full)
+            baseline_documents[record.key] = full
             excerpt = _short(parts.decision)
             if rationale and parts.rationale:
                 excerpt = _short(parts.rationale)
@@ -444,7 +444,7 @@ class ContextPackageService:
         if not supplied:
             package.summary = ("No matching evidence fit the budget." if entries
                                else "No applicable evidence matched the question.")
-        baseline = estimate_tokens(baseline_documents) if baseline_documents else None
+        baseline = document_baseline(baseline_documents[item.key] for item in package.relevant_adrs)
         return BuiltContext(package, baseline, supplied)
 
     @staticmethod

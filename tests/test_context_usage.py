@@ -86,7 +86,7 @@ async def test_context_package_links_scope_date_and_hard_estimate_budget(context
                          as_of=date(2026, 2, 10), max_context_tokens=400)
     package, baseline, count = await context_service.build(query)
     assert 0 < estimate_tokens(package) <= query.max_context_tokens
-    assert baseline > estimate_tokens(package)
+    assert baseline > estimate_tokens(package.relevant_adrs)
     assert count == 3
     assert package.relevant_adrs[0].text == "Use canonical asset IDs."
     assert package.relevant_tests[0].key == "test-suite"
@@ -274,6 +274,8 @@ async def test_mcp_context_returns_usage_and_records_outcome(context_service):
         assert result.structured_content["relevant_adrs"][0]["citation_id"] == "records:record"
         receipt = result.structured_content["usage"]
         assert receipt["method"] == "ContextPackage" and receipt["entities_supplied"] >= 3
+        assert receipt["comparison"]["kind"] == "document"
+        assert receipt["comparison"]["delivered_tokens"] < receipt["context_tokens"]
         assert receipt["response_tokens"] is None
         request_id = receipt["request_id"]
         outcome = await client.call_tool("report_retrieval_outcome", {"request_id": request_id, "outcome": {

@@ -87,30 +87,38 @@ def memory_quality(reports: list[DevelopmentOutcome]) -> MemoryQuality:
     )
 
 
+def comparison_estimates(compared, total, baseline_description):
+    baseline = sum(row["baseline_tokens"] for row in compared)
+    saved = baseline - sum(row["delivered_tokens"] for row in compared)
+    reductions = [100 * (1 - row["delivered_tokens"] / row["baseline_tokens"]) for row in compared]
+    common = dict(confidence=None, samples=len(compared), baseline_coverage=rate(len(compared), total))
+    return (
+        Estimate(value=saved if compared else None, **common,
+                 methodology=f"Estimated tokens saved compared with {baseline_description}."),
+        Estimate(value=round(100 * saved / baseline, 1) if baseline else None, **common,
+                 observed_range=(round(min(reductions), 1), round(max(reductions), 1)) if reductions else None,
+                 methodology=f"Aggregate reduction compared with {baseline_description}, with the observed per-request range."),
+    )
+
+
 def economics(events: list[dict], reports: list[DevelopmentOutcome], price: float | None) -> dict[str, Estimate]:
     retrievals = [row for row in events if row["event_type"] == "retrieval.usage"]
-    compared = [
-        row for row in retrievals
-        if row.get("savings_tokens") is not None and row["context_tokens"] + row["savings_tokens"] > 0
-    ]
-    saved = sum(row["savings_tokens"] for row in compared)
-    baseline = sum(row["context_tokens"] + row["savings_tokens"] for row in compared)
-    coverage = rate(len(compared), len(retrievals))
-    reductions = [100 * row["savings_tokens"] / (row["context_tokens"] + row["savings_tokens"])
-                  for row in compared]
+    comparisons = [row["comparison"] for row in retrievals if row.get("comparison")]
+    tokens, reduction = comparison_estimates(
+        [row for row in comparisons if row["kind"] == "document"], len(retrievals), "the same full documents",
+    )
+    graph_tokens, graph_reduction = comparison_estimates(
+        [row for row in comparisons if row["kind"] == "graph"], len(retrievals), "the same graph paths with shared nodes and links stored once",
+    )
     result = {
-        "token_savings": Estimate(value=saved if compared else None, confidence=None, samples=len(compared),
-                                 baseline_coverage=coverage,
-                                 methodology="Sum of comparable full-document baseline minus delivered context estimates."),
-        "context_reduction_percent": Estimate(
-            value=round(100 * saved / baseline, 1) if baseline else None,
-            confidence=None, samples=len(compared), baseline_coverage=coverage,
-            observed_range=(round(min(reductions), 1), round(max(reductions), 1)) if reductions else None,
-            methodology="Aggregate net token savings divided by the comparable full-context baseline. The observed range is the lowest and highest per-request reduction."),
+        "token_savings": tokens,
+        "context_reduction_percent": reduction,
+        "graph_token_savings": graph_tokens,
+        "graph_context_reduction_percent": graph_reduction,
         "model_cost_avoided": Estimate(
-            value=round(saved * price / 1_000_000, 6) if compared and price is not None else None,
-            confidence=None, samples=len(compared), baseline_coverage=coverage,
-            methodology="Net input tokens saved times the supplied USD price per million input tokens."),
+            value=round(tokens.value * price / 1_000_000, 6) if tokens.value is not None and price is not None else None,
+            confidence=None, samples=tokens.samples, baseline_coverage=tokens.baseline_coverage,
+            methodology="Estimated document context tokens saved times the supplied USD price per million input tokens."),
     }
     hours = [item for report in reports for item in report.avoided_effort]
     for category in ("rework", "review", "onboarding", "engineering"):
@@ -332,13 +340,26 @@ class EffectivenessService:
                 tests_with_constraints.add(source)
 
         services_with_adrs = {code_key for _, code_key in adr_code_links if code_key in by_type["Service"]}
-        traceability = sorted([
+        implementation_adrs = [row for row in records if row.get("implementation_required")]
+        graph_adrs = {}
+        for node in nodes:
+            if node["type"] == "ADR" and node["memory_key"]:
+                graph_adrs.setdefault(node["memory_key"], set()).add(node["key"])
+        linked_adrs = {adr for adr, _ in adr_code_links}
+        decision_items = [
+            TraceabilityItem(key=row["key"], name=row.get("title") or row["key"], kind="ADR",
+                             covered=bool(graph_adrs.get(row["key"], set()) & linked_adrs), destination="records")
+            for row in implementation_adrs
+        ]
+        traceability = sorted([*decision_items, *(
             TraceabilityItem(
-                key=node["key"], name=node.get("name") or node["key"], kind=node["type"],
-                covered=node["key"] in (services_with_adrs if node["type"] == "Service" else constraints_with_tests),
+                key=node["key"], name=node.get("name") or node["key"], kind="Constraint",
+                covered=node["key"] in constraints_with_tests,
             )
-            for node in nodes if node["type"] == "Service" or node["key"] in active
-        ], key=lambda item: (item.covered, item.kind, item.name.casefold(), item.key))
+            for node in nodes if node["key"] in active
+        )], key=lambda item: (item.covered, item.kind, item.name.casefold(), item.key))
+        adr_implementation = rate(sum(item.covered for item in decision_items), len(decision_items))
+        constraint_tests = rate(len(constraints_with_tests), len(active))
 
         events = self.graph.effectiveness_events(
             project.key, query.repository_key, query.start.isoformat() if query.start else None,
@@ -400,7 +421,7 @@ class EffectivenessService:
             architecture={
                 "adr_conflicts_detected": unresolved + resolved, "unresolved_adr_conflicts": unresolved,
                 "adr_conflicts_resolved": resolved, "constraint_violations": sum(len(r.violated_constraints) for r in reports),
-                "constraint_coverage": rate(len(constraints_with_tests), len(active)),
+                "constraint_coverage": constraint_tests,
                 "services_linked_to_adrs": len(services_with_adrs), "tests_linked_to_constraints": len(tests_with_constraints),
                 "adr_code_links": len(adr_code_links), "adr_test_links": len(adr_test_links),
                 "adrs_with_code": rate(len({adr for adr, _ in adr_code_links}), adr_count),
@@ -414,8 +435,8 @@ class EffectivenessService:
             },
             health={
                 "memory_score": rate(documented, adr_count + types["Constraint"] + types["Goal"]),
-                "traceability_score": rate(len(services_with_adrs) + len(constraints_with_tests),
-                                           len(by_type["Service"]) + len(active)),
+                "traceability_score": adr_implementation,
+                "constraint_test_coverage": constraint_tests,
                 "validation_score": rate(current, len(scheduled)),
             },
             traceability_items=traceability,
@@ -427,8 +448,8 @@ class EffectivenessService:
                 "delivery": "Reported changes and dated task implementation commits are counted once per repository and change ID. Reported timestamps take precedence over task completion dates. Missing or conflicting authorship is unattributed. Agent first-pass and retry rates use explicit agent outcome records and, where available, exact-commit CI. CI retries count imported non-cancelled reruns. Task finishes count dated task states, applied tracker events, and reported outcomes once per task in the UTC period. Duration requires an explicit start.",
                 "architecture": "Detected conflicts include unresolved pairs overlapping the selected period plus pairs resolved during it. Historical detection time is unavailable. Coverage is active constraints with a validating test. ADR evidence counts unique ADR-to-code or ADR-to-test pairs; summary rates use all scoped ADRs.",
                 "capture": "Automatic observation counts use capture provenance. Inferred links include pending suggestions and lower-confidence static links. Explicit links are stored edges without an inference marker. Revalidation counts distinct records with dated evidence.",
-                "health": "Memory measures documented ADRs, constraints, and goals. Traceability measures ADR-linked services and test-covered active constraints. Validation measures scheduled records whose review deadline has not passed.",
+                "health": "ADR implementation coverage applies to current accepted decisions tagged implementation-evidence-required. Constraint test coverage separately measures active constraints linked to validating test suites. Validation measures scheduled records whose review deadline has not passed.",
                 "memory_quality": "Reviewer-scored pairs require the same repository, case ID, model, setup, base revision, and expected evidence. Decision and revision rates count a missing citation as incorrect. Corrections are compared only when both runs completed and both counts are recorded. Evaluation trials are excluded from delivery totals.",
-                "economics": "Baseline coverage is the share of recorded retrievals with a usable full-document baseline. The model-independent estimates and their observed range describe measured requests. Effort confidence comes from cited writer estimates.",
+                "economics": "Baseline coverage is the share of recorded retrievals with a comparable baseline. Document estimates compare delivered excerpts with the same originals. Graph estimates compare the delivered paths with the same graph facts stored once. Older receipts without a comparable baseline are excluded from savings.",
             },
         )
