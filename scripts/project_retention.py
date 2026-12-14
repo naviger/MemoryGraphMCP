@@ -1,0 +1,52 @@
+"""Run one explicitly identified project retention batch or replay its recovery receipt."""
+
+import argparse
+import json
+from pathlib import Path
+from uuid import UUID
+
+from pydantic import TypeAdapter, ValidationError
+
+from app.config.settings import Settings
+from app.domain.exceptions import ArchitectureGraphError
+from app.domain.models import MemoryKey
+from app.domain.retention import RETENTION_BATCH_LIMIT, RetentionBatch
+from app.repositories.factory import build_repository
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    apply = commands.add_parser("apply")
+    apply.add_argument("--batch-id", type=UUID, required=True)
+    apply.add_argument("--actor", required=True)
+    apply.add_argument("--limit", type=int, default=RETENTION_BATCH_LIMIT)
+    export = commands.add_parser("export")
+    export.add_argument("--batch-id", type=UUID, required=True)
+    replay = commands.add_parser("replay")
+    replay.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
+    settings = Settings(_env_file=None)
+    if args.command != "export" and settings.retention_operation_mode != "maintenance":
+        parser.exit(2, "Retention is report-only. Maintenance operations are disabled.\n")
+
+    try:
+        project = TypeAdapter(MemoryKey).validate_python(args.project)
+        graph = build_repository(settings).architecture
+        if args.command == "apply":
+            batch = graph.apply_retention_batch(project, args.batch_id, args.actor.strip(), args.limit)
+            print(batch.model_dump_json())
+        elif args.command == "export":
+            print(graph.read_retention_batch(project, args.batch_id).model_dump_json())
+        else:
+            batch = RetentionBatch.model_validate_json(args.receipt.read_bytes())
+            if batch.project_key != project:
+                raise ValueError("Receipt does not belong to the requested project")
+            print(json.dumps({"replayed": graph.replay_retention_batch(batch)}))
+    except (ValidationError, ArchitectureGraphError, OSError, ValueError) as exc:
+        parser.exit(1, f"Retention operation stopped: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

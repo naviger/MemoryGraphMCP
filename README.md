@@ -681,12 +681,36 @@ operator-run and safe to replay, including overlapping windows. Excluded rows
 are counted without retaining their payloads. Project exports use Keycloak's
 event time and include opaque actor and target IDs for the attributed project.
 
-Administrators can preview the proposed age rules using
-`GET /api/review/projects/{project}/retention-report`. The API returns aggregate
-counts for project-linked observations (180 days) and attributed retrieval
-receipts (90 days). Separately linked or held observations are protected, and
-records with an unknown date are counted separately. This report describes two
-record classes and performs no cleanup.
+Administrators can preview the approved **180-day observation** and **90-day
+retrieval receipt** windows in Projects → Insights → Retention Preview, or via
+`GET /api/review/projects/{project}/retention-report`. Explicit holds, links to
+other records, unknown dates, and records owned elsewhere stay out of the
+would-expire list. The API and UI are report-only.
+
+The maintenance CLI is disabled by default and is separate from the running
+API. In an authorized maintenance environment, run
+`python -m scripts.project_retention --project PROJECT apply --batch-id UUID --actor OPERATOR`
+with `MGMCP_RETENTION_OPERATION_MODE=maintenance`. Use a new UUID per batch and
+the same UUID when retrying that batch. A batch removes at most 100 records
+and journals one project audit event in the same transaction. Use a consistent
+operator ID. The audit export contains target types and IDs and excludes record
+contents and recovery fingerprints.
+
+Keep each resulting JSON receipt in the independently protected backup chain.
+If delivery of a receipt fails, recover it with
+`python -m scripts.project_retention --project PROJECT export --batch-id UUID`.
+Record completed batch IDs and verify receipt coverage before declaring a
+backup recoverable. An older database snapshot alone cannot recover deletion
+receipts created after that snapshot.
+
+Restore into an isolated database. Reconcile holds recorded after the backup,
+then replay each trusted receipt missing from the backup, in chronological order,
+using `python -m scripts.project_retention --project PROJECT replay --receipt FILE`
+in maintenance mode. Verify the replay before serving traffic. Replay can be
+repeated. A target that changed, moved projects, or gained protection stops the
+whole batch for review. Keep continuous, independently recoverable receipt
+storage and its recovery procedure in place before running maintenance against
+live data.
 
 ### Automated knowledge capture
 

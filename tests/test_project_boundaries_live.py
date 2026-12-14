@@ -341,6 +341,110 @@ def test_retention_report_counts_protection_without_writes(application_module, l
     assert (journal.count(), nodes.count(), edges.count()) == before
 
 
+def test_retention_deletion_rollback_audit_and_restore(application_module, live_projects, monkeypatch):
+    from app.domain.exceptions import ArchitectureGraphError
+    from app.domain.retention import RETENTION_DELETED_EVENT, RetentionBatch
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    db = graph._database()
+    nodes = db.collection(graph._entities)
+    edges = db.collection(graph._edges)
+    journal = db.collection(graph._events)
+    now = datetime.now(timezone.utc)
+    expired = (now - timedelta(days=181)).isoformat()
+    for key, project, stamp, hold in (
+        ("remove-observation", "alpha", expired, False),
+        ("held-observation", "alpha", expired, True),
+        ("linked-observation", "alpha", expired, False),
+        ("unknown-observation", "alpha", None, False),
+        ("beta-observation", "beta", expired, False),
+    ):
+        nodes.insert({"_key": key, "entity_type": "Observation", "timestamp": stamp,
+                      "metadata": {"retention_hold": hold}})
+        edges.insert({"_key": f"{key}-membership", "_from": f"{graph._entities}/{key}",
+                      "_to": f"{graph._entities}/{project}", "relationship_type": "belongs_to_project"})
+    edges.insert({"_from": f"{graph._entities}/linked-observation",
+                  "_to": f"{graph._entities}/{tasks['alpha'].key}", "relationship_type": "about"})
+    for key, project, stamp, hold in (
+        ("remove-receipt", "alpha", (now - timedelta(days=91)).isoformat(), False),
+        ("held-receipt", "alpha", expired, True),
+        ("beta-receipt", "beta", expired, False),
+        ("unscoped-receipt", None, expired, False),
+        ("recent-receipt", "alpha", (now - timedelta(days=89)).isoformat(), False),
+    ):
+        journal.insert({"_key": key, "project_key": project, "event_type": "retrieval.usage",
+                        "timestamp": stamp, "retention_hold": hold})
+
+    def get_restore_records():
+        originals = [(nodes, nodes.get("remove-observation")),
+                     (edges, edges.get("remove-observation-membership")),
+                     (journal, journal.get("remove-receipt"))]
+        return [(collection, {k: v for k, v in row.items() if k not in {"_rev", "_id"}})
+                for collection, row in originals]
+
+    originals = get_restore_records()
+    batch_id = uuid4()
+
+    def fail_event(*args):
+        raise RuntimeError("audit unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "_write_retention_event", fail_event)
+        with pytest.raises(RuntimeError, match="audit unavailable"):
+            graph.apply_retention_batch("alpha", batch_id, "fixture", 100)
+    assert all(collection.has(row["_key"]) for collection, row in originals)
+    batch = graph.apply_retention_batch("alpha", batch_id, "fixture", 100)
+    assert {(item.kind, item.key) for item in batch.targets} == {
+        ("observation", "remove-observation"), ("retrieval_usage", "remove-receipt"),
+    }
+    assert graph.apply_retention_batch("alpha", batch_id, "fixture", 100) == batch
+    assert graph.read_retention_batch("alpha", batch_id) == batch
+    assert not any(collection.has(row["_key"]) for collection, row in originals)
+    assert all(nodes.has(key) for key in ("held-observation", "linked-observation", "unknown-observation",
+                                          "beta-observation"))
+    assert all(journal.has(key) for key in ("held-receipt", "beta-receipt", "unscoped-receipt",
+                                            "recent-receipt"))
+    assert graph.project_retention_report("alpha")["mode"] == "report_only"
+
+    window = {"start": now.date().isoformat(), "end": (now.date() + timedelta(days=1)).isoformat()}
+    with TestClient(application_module.create_application(settings)) as client:
+        for project in ("alpha", "beta"):
+            response = client.get(f"/api/review/projects/{project}/audit-export", params=window,
+                                  headers=headers_for(settings, "admin", "read"))
+            assert response.status_code == 200, response.text
+            with ZipFile(BytesIO(response.content)) as archive:
+                events = [json.loads(line) for line in archive.read("events.jsonl").splitlines()]
+            deletions = [event for event in events if event["type"] == RETENTION_DELETED_EVENT]
+            if project == "alpha":
+                assert len(deletions) == 1
+                assert deletions[0]["batch_id"] == str(batch_id)
+                assert {target["key"] for target in deletions[0]["targets"]} == {
+                    "remove-observation", "remove-receipt",
+                }
+                assert all(set(target) == {"kind", "key"} for target in deletions[0]["targets"])
+            else:
+                assert deletions == []
+
+    # Restore pre-deletion records with fresh revisions and replay an independently saved receipt.
+    receipt = RetentionBatch.model_validate_json(batch.model_dump_json())
+    event_key = graph._retention_batch_key("alpha", batch_id)
+    journal.delete(event_key)
+    for collection, row in originals:
+        collection.insert(row)
+    nodes.update({"_key": "remove-observation", "metadata": {"retention_hold": True}})
+    with pytest.raises(ArchitectureGraphError, match="changed or is protected"):
+        graph.replay_retention_batch(receipt)
+    assert all(collection.has(row["_key"]) for collection, row in originals)
+    assert not journal.has(event_key)
+
+    nodes.replace(originals[0][1])
+    assert graph.replay_retention_batch(receipt) == 2
+    assert graph.replay_retention_batch(receipt) == 0
+    assert not any(collection.has(row["_key"]) for collection, row in originals)
+    assert journal.has(event_key)
+
+
 def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
     from app.domain.exceptions import ArchitectureGraphError

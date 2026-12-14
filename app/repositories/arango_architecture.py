@@ -4,6 +4,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from hashlib import sha256
+import json
+from uuid import UUID
 
 from arango.database import StandardDatabase, TransactionDatabase
 from arango.exceptions import ArangoServerError, CollectionCreateError
@@ -65,6 +67,7 @@ from app.domain.project_guidance import (
 from app.domain.review_details import ProjectScope
 from app.domain.test_drafts import FixWorkflow
 from app.domain.rule_evidence import IMPLEMENTING_CODE, RuleEvidenceAttachment, RuleEvidenceLink, RuleEvidenceNode
+from app.domain.retention import RETENTION_BATCH_LIMIT, RETENTION_DELETED_EVENT, RetentionBatch, RetentionTarget
 from app.domain.runtime_impact import RuntimeDependency, RuntimeImpact, dependent_paths
 from app.domain.test_runs import (
     FailingAttempt,
@@ -909,7 +912,10 @@ class ArangoArchitectureRepository:
                 SORT at ASC, event._key ASC
                 LIMIT @limit
                 LET export = event.event_type == "project.audit.exported"
-                LET detail = export
+                LET detail = event.event_type == @retention
+                    ? {actor_id: event.actor_id, batch_id: event.batch_id, outcome: "applied",
+                       targets: (FOR target IN event.targets RETURN KEEP(target, ["kind", "key"]))}
+                    : export
                     ? {
                         actor_id: event.actor_id,
                         outcome: event.outcome,
@@ -951,6 +957,7 @@ class ArangoArchitectureRepository:
                 "project": project,
                 "types": list(AUDIT_EVENT_TYPES),
                 "keycloak": KEYCLOAK_AUDIT_EVENT,
+                "retention": RETENTION_DELETED_EVENT,
                 "start": start.isoformat() + "T00:00:00Z",
                 "end": end.isoformat() + "T00:00:00Z",
                 "limit": AUDIT_EXPORT_LIMIT + 1,
@@ -975,7 +982,9 @@ class ArangoArchitectureRepository:
             })
 
     def project_retention_report(self, project, *, status=None, offset=0, limit=50):
-        database = self._database()
+        return self._retention_report(self._database(), project, status, offset, limit)
+
+    def _retention_report(self, database, project, status, offset, limit, targets=None):
         self._require_entity_type(database.collection(self._entities), project, "Project")
         return next(database.aql.execute(
             """
@@ -1027,6 +1036,7 @@ class ArangoArchitectureRepository:
             LET rows = (
                 FOR record IN APPEND(observations, usage)
                     FILTER @status != null AND record.state == @status
+                    FILTER @targets == null OR KEEP(record, ["kind", "key"]) IN @targets
                     SORT record.timestamp == null, record.timestamp, record.kind, record.key
                     LIMIT @offset, @limit
                     RETURN record
@@ -1047,9 +1057,108 @@ class ArangoArchitectureRepository:
             bind_vars={
                 "@entities": self._entities, "@edges": self._edges, "@events": self._events,
                 "project": project, "project_id": f"{self._entities}/{project}",
-                "status": status, "offset": offset, "limit": limit,
+                "status": status, "offset": offset, "limit": limit, "targets": targets,
             },
         ))
+
+    @staticmethod
+    def _retention_batch_key(project, batch_id):
+        return architecture_key("retention-batch-v1", project, str(batch_id))
+
+    @staticmethod
+    def _retention_batch_from_event(event):
+        return RetentionBatch.model_validate({
+            field: event[field] for field in RetentionBatch.model_fields
+        })
+
+    def read_retention_batch(self, project: str, batch_id: UUID) -> RetentionBatch:
+        event = self._database().collection(self._events).get(self._retention_batch_key(project, batch_id))
+        if not event or event.get("event_type") != RETENTION_DELETED_EVENT:
+            raise ArchitectureGraphError("Retention batch was not found")
+        return self._retention_batch_from_event(event)
+
+    @staticmethod
+    def _retention_fingerprint(record):
+        data = {key: value for key, value in record.items() if key not in {"_id", "_rev"}}
+        return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _retention_collection(self, transaction, kind):
+        return transaction.collection(self._entities if kind == "observation" else self._events)
+
+    def _remove_retention_target(self, transaction, project, target):
+        if target.kind == "observation":
+            project_id = f"{self._entities}/{project}"
+            target_id = f"{self._entities}/{target.key}"
+            list(transaction.aql.execute(
+                """
+                FOR edge IN @@edges
+                    FILTER (edge._from == @project AND edge._to == @target)
+                        OR (edge._from == @target AND edge._to == @project)
+                    REMOVE edge IN @@edges
+                """,
+                bind_vars={"@edges": self._edges, "project": project_id, "target": target_id},
+            ))
+        self._retention_collection(transaction, target.kind).delete(target.key)
+
+    def _write_retention_event(self, transaction, batch):
+        transaction.collection(self._events).insert({
+            "_key": self._retention_batch_key(batch.project_key, batch.batch_id),
+            "event_type": RETENTION_DELETED_EVENT,
+            **batch.model_dump(mode="json"),
+        })
+
+    def apply_retention_batch(self, project: str, batch_id: UUID, actor: str, limit: int) -> RetentionBatch:
+        if not 1 <= limit <= RETENTION_BATCH_LIMIT:
+            raise ValueError(f"Retention batch limit must be 1 to {RETENTION_BATCH_LIMIT}")
+        with self._transaction(with_events=True, write_edges=True) as transaction:
+            journal = transaction.collection(self._events)
+            existing = journal.get(self._retention_batch_key(project, batch_id))
+            if existing is not None:
+                batch = self._retention_batch_from_event(existing)
+                if batch.actor_id != actor:
+                    raise ArchitectureGraphError("Retention batch already belongs to another operator")
+                return batch
+
+            preview = self._retention_report(transaction, project, "aged", 0, limit)
+            targets = []
+            for row in preview["records"]:
+                record = self._retention_collection(transaction, row["kind"]).get(row["key"])
+                targets.append(RetentionTarget(
+                    kind=row["kind"], key=row["key"], fingerprint=self._retention_fingerprint(record),
+                ))
+            batch = RetentionBatch(
+                project_key=project, batch_id=batch_id, actor_id=actor,
+                recorded_at=datetime.fromisoformat(preview["as_of"]), targets=targets,
+            )
+            for target in batch.targets:
+                self._remove_retention_target(transaction, project, target)
+            self._write_retention_event(transaction, batch)
+            return batch
+
+    def replay_retention_batch(self, batch: RetentionBatch) -> int:
+        project = batch.project_key
+        with self._transaction(with_events=True, write_edges=True) as transaction:
+            journal = transaction.collection(self._events)
+            existing = journal.get(self._retention_batch_key(project, batch.batch_id))
+            if existing is not None and self._retention_batch_from_event(existing) != batch:
+                raise ArchitectureGraphError("Retention recovery batch conflicts with the stored audit event")
+
+            targets = [{"kind": target.kind, "key": target.key} for target in batch.targets]
+            preview = self._retention_report(transaction, project, "aged", 0, RETENTION_BATCH_LIMIT, targets)
+            eligible = {(row["kind"], row["key"]) for row in preview["records"]}
+            restored = []
+            for target in batch.targets:
+                record = self._retention_collection(transaction, target.kind).get(target.key)
+                if record is None:
+                    continue
+                if (target.kind, target.key) not in eligible or self._retention_fingerprint(record) != target.fingerprint:
+                    raise ArchitectureGraphError("Restored retention target changed or is protected; recovery stopped")
+                restored.append(target)
+            for target in restored:
+                self._remove_retention_target(transaction, project, target)
+            if existing is None:
+                self._write_retention_event(transaction, batch)
+            return len(restored)
 
     def known_test_run_ids(self, repository_key: str, run_ids: list[str]) -> set[str]:
         if not run_ids:
