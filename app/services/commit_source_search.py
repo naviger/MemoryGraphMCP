@@ -110,8 +110,27 @@ def python_scope_terms(lines, query):
         matched = source_terms(node.name) & query
         if matched:
             for index in range(node.lineno - 1, node.end_lineno):
-                context[index] = matched
+                context[index] = (node.lineno, matched)
     return context
+
+
+def short_sort_helper(lines, start, end):
+    """Find one short local helper used by the selected return expression."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    helpers = {node.name: node for node in tree.body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and node.end_lineno - node.lineno < 8}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Return) or not start < node.lineno <= end:
+            continue
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in helpers:
+                helper = helpers[call.func.id]
+                return helper.lineno - 1, helper.end_lineno
+    return None
 
 
 def rank_source_windows(files, question, slug, commit, limit):
@@ -147,7 +166,8 @@ def rank_source_windows(files, question, slug, commit, limit):
                 continue
             score = sum(weight[t] for t in sorted(matched))
             score += 0.25 * len(path_match) + 0.15 * len(hits[anchor])
-            scope = scopes.get(anchor, set()) - matched
+            scope_line, scope_terms = scopes.get(anchor, (None, set()))
+            scope = scope_terms - matched
             score += 0.65 * sum(weight.get(t, 0) for t in sorted(scope))
             if expects_backend:
                 score *= 1.35 if backend else 0.85
@@ -162,22 +182,32 @@ def rank_source_windows(files, question, slug, commit, limit):
                     predicates = set().union(*(hits.get(i, set()) for i in range(start, end)
                                                if lines[i].lstrip().startswith(("if ", "and ", "or "))))
                     score += 1.25 * sum(weight[t] for t in sorted(predicates))
-            candidates.append((score, path, start, end, matched, text, operation_matches))
+            operation_scope = (path, scope_line) if scope_line is not None else None
+            candidates.append((score, path, start, end, matched, text, operation_matches, operation_scope))
     candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
     selected = []
     budget = _BUDGET
     covered = set()
     remaining_operations = paired_operations.copy()
+    pending_helper = None
+    paired_scope = None
     while candidates and len(selected) < limit:
         # Preserve room for separate operations in a short response, even when
         # repeated domain nouns would otherwise favor neighboring excerpts.
         best = max(range(len(candidates)), key=lambda i: (
             bool(candidates[i][6] & remaining_operations),
+            bool(candidates[i][6] & remaining_operations and paired_scope is not None and candidates[i][7] == paired_scope),
             candidates[i][0] + 1.45 * sum(weight[t] for t in sorted(candidates[i][4] - covered)),
         ))
-        _, path, start, end, matched, text, operations = candidates.pop(best)
+        _, path, start, end, matched, text, operations, scope = candidates.pop(best)
         if len(text) > budget:
             continue
+        if "sort" in operations and pending_helper is None and path.endswith(".py"):
+            span = short_sort_helper(files[path], start, end)
+            if span:
+                pending_helper = (path, *span)
+        if operations and paired_scope is None:
+            paired_scope = scope
         remaining_operations.difference_update(operations)
         covered.update(matched)
         budget -= len(text)
@@ -186,6 +216,19 @@ def rank_source_windows(files, question, slug, commit, limit):
             url=f"https://github.com/{slug}/blob/{commit}/{quote(path)}#L{start + 1}-L{end}",
         ))
         candidates = [row for row in candidates if row[1] != path or end <= row[2] or row[3] <= start]
+        if pending_helper and not remaining_operations and len(selected) < limit:
+            helper_path, lo, hi = pending_helper
+            pending_helper = None
+            helper_text = "\n".join(files[helper_path][lo:hi])
+            if len(helper_text) <= min(budget, 1600) and all(
+                excerpt.path != helper_path or excerpt.end <= lo or hi < excerpt.start for excerpt in selected
+            ):
+                selected.append(VerifiedSourceExcerpt(
+                    path=helper_path, start=lo + 1, end=hi, text=helper_text,
+                    url=f"https://github.com/{slug}/blob/{commit}/{quote(helper_path)}#L{lo + 1}-L{hi}",
+                ))
+                budget -= len(helper_text)
+                candidates = [row for row in candidates if row[1] != helper_path or hi <= row[2] or row[3] <= lo]
     return selected
 
 

@@ -85,6 +85,7 @@ class ExactChangeCI(ChangeCI):
 
 
 class DecisionEvidence(BaseModel):
+    decision: str | None = None
     status: str | None = None
     record_key: str
     title: str

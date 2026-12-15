@@ -55,6 +55,20 @@ def _documents(changes, project_key):
     return changes.memory.project_documents(project_key, scope.repository_names, linked, "", None)
 
 
+def _adr_reference(decision):
+    row = {"record": decision.record_key, "title": decision.title,
+           "implementation": [item.url or item.path or item.entity_key for item in decision.implementation]}
+    if decision.status:
+        row["status"] = decision.status
+    if decision.decision:
+        row["decision"] = decision.decision
+    reviews = [{"url": item.url, **item.review.model_dump(mode="json")}
+               for item in decision.implementation if item.review]
+    if reviews:
+        row["implementation_reviews"] = reviews
+    return row
+
+
 def register_evidence_tools(mcp, changes, usage):
     @mcp.tool
     async def search_project_passages(project_key: MemoryKey, question: Question,
@@ -122,7 +136,7 @@ def register_evidence_tools(mcp, changes, usage):
     @mcp.tool(annotations={"readOnlyHint": True})
     async def search_commit_source(
         project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
-        question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 6,
+        question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 4,
     ):
         """Search actual source and documentation at the exact commit without knowing paths or lines.
 
@@ -157,6 +171,23 @@ def register_evidence_tools(mcp, changes, usage):
             raise ToolError(str(exc)) from exc
         return {"commit": commit, "excerpts": excerpts}
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def get_commit_adr_evidence(
+        project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+        question: Question, as_of: date | None = None,
+    ):
+        """Get the recorded decision, ADR status, and exact-commit review without fetching source again."""
+        _authorize(project_key)
+        try:
+            brief = await changes.exact_commit_adrs(project_key, repository_key, commit, question, as_of)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        if brief is None:
+            raise ToolError("ADR evidence is unavailable")
+        return {"commit": commit, "as_of": brief.as_of.isoformat(),
+                "decisions": [_adr_reference(item) for item in brief.decisions],
+                "conflicting_records": brief.conflicting_records}
+
     @mcp.tool
     async def get_change_evidence(project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
                                   question: Question, as_of: date | None = None,
@@ -177,16 +208,7 @@ def register_evidence_tools(mcp, changes, usage):
             "commit": commit,
             "as_of": brief.as_of.isoformat(),
             "changed_lines": review["changed_lines"],
-            "decisions": [
-                {"record": decision.record_key, "title": decision.title,
-                 **({"status": decision.status} if decision.status else {}),
-                 "implementation": [item.url or item.path or item.entity_key for item in decision.implementation],
-                 **({"implementation_reviews": reviews} if (reviews := [
-                     {"url": item.url, **item.review.model_dump(mode="json")}
-                     for item in decision.implementation if item.review
-                 ]) else {})}
-                for decision in brief.decisions
-            ],
+            "decisions": [_adr_reference(decision) for decision in brief.decisions],
             "ci": {"status": ci.status, "url": ci.url} if ci else {"status": "no_exact_run"},
         }
         if brief.source_excerpts:

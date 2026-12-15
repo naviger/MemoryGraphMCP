@@ -31,6 +31,7 @@ from app.domain.project_changes import (
     ProjectChanges,
 )
 from app.repositories.architecture_protocol import ArchitectureRepository
+from app.services.context_package import decision_parts
 from app.services.github_history import read_files
 from app.services.architecture_service import ArchitectureService
 
@@ -281,19 +282,28 @@ class ProjectChangesService:
             )
         return run, ci
 
+    async def exact_commit_adrs(self, project, repository, commit, question, as_of):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        return await self._decision_brief(project, repo, commit, question, as_of, None, None, include_decision=True)
+
+    async def _decision_brief(self, project, repo, commit, question, as_of, run, test_name, *, include_decision=False):
+        if not question or self.context_packages is None:
+            return None
+        package, _, _ = await self.context_packages.build(
+            ContextQuery(project_key=project, question=question, as_of=as_of, max_context_tokens=900)
+        )
+        return await anyio.to_thread.run_sync(
+            self._brief, project, repo, commit, question, package, run, test_name, include_decision,
+        )
+
     async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
         run, ci = self._recorded_ci(project, repo, commit, runs)
-        brief = None
-        if question and self.context_packages is not None:
-            package, _, _ = await self.context_packages.build(
-                ContextQuery(project_key=project, question=question, as_of=as_of, max_context_tokens=900)
-            )
-            brief = await anyio.to_thread.run_sync(
-                self._brief, project, repo, commit, question, package, run, test_name,
-            )
+        brief = await self._decision_brief(project, repo, commit, question, as_of, run, test_name)
         return ci, brief
 
-    def _brief(self, project, repository, commit, question, package, run, test_name):
+    def _brief(self, project, repository, commit, question, package, run, test_name, include_decision=False):
         source = self.graph.read_entity(repository.key)
         architecture = ArchitectureService(self.graph, self.memory)
         github = repository.github or (
@@ -311,7 +321,11 @@ class ProjectChangesService:
                     implementation[row.url or row.entity_key] = row
                 for row in self._reviewed_implementation(record, item.key, github, commit):
                     implementation[row.url] = row
-            decisions.append(DecisionEvidence(record_key=item.key, title=item.title, status=status,
+            parts = decision_parts(record, package.as_of) if include_decision and record else None
+            decision = parts.decision if parts else None
+            if decision and len(decision) > 480:
+                decision = decision[:479].rsplit(" ", 1)[0] + "…"
+            decisions.append(DecisionEvidence(record_key=item.key, title=item.title, status=status, decision=decision,
                                               implementation=sorted(implementation.values(), key=lambda row: row.review is None)[:8]))
         named = self._named_test(run, test_name) if test_name else None
         return ChangeEvidenceBrief(question=question, as_of=package.as_of, decisions=decisions,
