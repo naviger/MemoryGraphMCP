@@ -77,24 +77,33 @@ def test_mismatch_search_prefers_compound_backend_guard():
     path = "api/routes/administration.py"
     files = {
         path: [
-            "def get_objective(objective, cycle_id, corporate_id):",
+            "def _get_objective(objective, cycle_id, corporate_id):",
             "    if (not objective or objective.get('planning_cycle_id') != cycle_id",
             "            or objective.get('owner_organization_id') != corporate_id):",
             "        raise HTTPException(status_code=404, detail='Shared objective not found')",
             "    return objective",
+            *[""] * 13,
+            "@router.get('/objective')",
+            "def get_objective():",
+            "    return _get_objective(objective, cycle_id, corporate_id)",
+            "",
+            "@router.put('/objective')",
+            "def put_objective():",
+            "    return _get_objective(objective, cycle_id, corporate_id)",
         ],
         "docs/domain/organization.md": [
             "An objective belongs to a planning cycle and has a Corporate owner.",
             "Each planning cycle may contain a different objective with a different Corporate owner.",
         ],
     }
-    [excerpt] = rank_source_windows(
+    excerpt, callers = rank_source_windows(
         files, "What happens when the objective belongs to a different planning cycle or Corporate owner?",
-        "org/repo", "a" * 40, 1,
+        "org/repo", "a" * 40, 2,
     )
     assert excerpt.path == path
     assert "planning_cycle_id" in excerpt.text and "owner_organization_id" in excerpt.text
     assert "status_code=404" in excerpt.text
+    assert callers.path == path and "@router.get(" in callers.text and "@router.put(" in callers.text
 
 
 @pytest.mark.asyncio
