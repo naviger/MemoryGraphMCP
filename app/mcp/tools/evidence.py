@@ -27,7 +27,9 @@ class CommitEvidenceRequest(BaseModel):
     as_of: date | None = None
 
 
-_REVIEW_SPAN = re.compile(r"https://github\.com/[^/]+/[^/]+/blob/([a-f0-9]{40})/([^?#]+)#L([1-9]\d*)(?:-L([1-9]\d*))?")
+_REVIEW_SPAN = re.compile(
+    r"https://github\.com/[^/]+/[^/]+/blob/([a-f0-9]{40})/([^?#]+)#L([1-9]\d{0,6})(?:-L([1-9]\d{0,6}))?"
+)
 
 
 def _review_targets(decisions, commit):
@@ -39,13 +41,16 @@ def _review_targets(decisions, commit):
             if not match or match[1] != commit:
                 continue
             path, start, end = unquote(match[2]), int(match[3]), int(match[4] or match[3])
-            if (path, start, end) in seen or not 0 <= end - start < 48:
+            if (path, start, end) in seen or len(path) > 500 or not 0 <= end - start < 48:
+                continue
+            spans = range(start, end + 1, 24)
+            if len(targets) + len(spans) > 2:
                 continue
             seen.add((path, start, end))
-            for line in range(start, end + 1, 24):
+            for line in spans:
                 targets.append(SourceExcerptTarget(path=path, start=line, end=min(line + 23, end)))
-            if len(targets) >= 2:
-                return targets[:2]
+            if len(targets) == 2:
+                return targets
     return targets
 
 
