@@ -53,6 +53,32 @@ class ProjectWorkspaceRepository:
     def entities(self, project, include_details=True):
         return self.graph.project_scope(project, strict_scope=True, include_details=include_details).entities
 
+    def task_blockers(self, project, task_keys):
+        rows = self.graph._database().aql.execute(
+            """
+            WITH @@nodes
+            FOR task_key IN @task_keys
+                LET blockers = (
+                    FOR blocker, edge IN 1..1 OUTBOUND CONCAT(@collection, "/", task_key) @@edges
+                        FILTER edge.relationship_type == "blocked_by" AND blocker.entity_type == "Task"
+                        RETURN DISTINCT blocker._key
+                )
+                FILTER LENGTH(blockers) > 0
+                LET visible = (
+                    FOR key IN blockers
+                        FILTER key IN @task_keys
+                        LET blocker = DOCUMENT(@collection, key)
+                        FILTER blocker.metadata.workspace_project == null OR blocker.metadata.workspace_project == @project
+                        SORT LOWER(blocker.name), key
+                        RETURN key
+                )
+                RETURN {task_key, keys: visible, unavailable: LENGTH(visible) != LENGTH(blockers)}
+            """,
+            bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
+                       "collection": self.graph._entities, "project": project, "task_keys": task_keys},
+        )
+        return {row["task_key"]: {"keys": row["keys"], "unavailable": row["unavailable"]} for row in rows}
+
     def audit_export(self, project, window, actor):
         request_id = uuid4().hex
         try:
