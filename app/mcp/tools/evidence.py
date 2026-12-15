@@ -96,12 +96,24 @@ def register_evidence_tools(mcp, changes, usage):
 
         return await anyio.to_thread.run_sync(read)
 
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def get_deployment_receipts(
+        project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+        component: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)],
+    ):
+        """Find recorded deployments for the exact commit and runtime component name or key."""
+        _authorize(project_key)
+        try:
+            return await changes.deployment_receipts(project_key, repository_key, commit, component)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+
     @mcp.tool
     async def get_change_evidence(project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
                                   question: Question, as_of: date | None = None,
                                   test_name: Annotated[str, StringConstraints(strip_whitespace=True,
                                                                             min_length=1, max_length=300)] | None = None):
-        """Get decisions, implementation citations, exact CI and a named-test outcome for one commit."""
+        """Get exact CI, source excerpts, and ADR statuses, implementation links and recorded reviews."""
         _authorize(project_key)
         try:
             review = await changes.evidence(project_key, repository_key, commit, question=question,
@@ -118,7 +130,12 @@ def register_evidence_tools(mcp, changes, usage):
             "changed_lines": review["changed_lines"],
             "decisions": [
                 {"record": decision.record_key, "title": decision.title,
-                 "implementation": [item.url or item.path or item.entity_key for item in decision.implementation]}
+                 **({"status": decision.status} if decision.status else {}),
+                 "implementation": [item.url or item.path or item.entity_key for item in decision.implementation],
+                 **({"implementation_reviews": reviews} if (reviews := [
+                     {"url": item.url, **item.review.model_dump(mode="json")}
+                     for item in decision.implementation if item.review
+                 ]) else {})}
                 for decision in brief.decisions
             ],
             "ci": {"status": ci.status, "url": ci.url} if ci else {"status": "no_exact_run"},

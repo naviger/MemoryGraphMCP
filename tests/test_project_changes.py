@@ -190,7 +190,7 @@ def test_reviewed_implementation_citation_requires_exact_repository_and_sha():
     from types import SimpleNamespace
 
     records = SimpleNamespace(read_document=lambda _: SimpleNamespace(kind="adr", validation_history=[
-        SimpleNamespace(reviewer="reviewer", evidence=[
+        SimpleNamespace(reviewer="reviewer", checked_at=_DATE, evidence=[
             f"Implementation evidence: https://github.com/example/repo/blob/{_HEAD}/app/main.py#L7-L10",
             f"Implementation evidence: https://github.com/example/repo/blob/{_MERGE}/app/old.py#L1",
             f"Implementation evidence: https://github.com/example/other/blob/{_HEAD}/app/other.py#L1",
@@ -198,7 +198,8 @@ def test_reviewed_implementation_citation_requires_exact_repository_and_sha():
         ])
     ]))
     service = project_changes.ProjectChangesService(Settings(_env_file=None, auth_required=False), None, memory=records)
-    [proof] = service._reviewed_implementation("adr", "example/repo", _HEAD)
+    [proof] = service._reviewed_implementation(records.read_document("adr"), "adr", "example/repo", _HEAD)
+    assert proof.review.reviewer == "reviewer" and proof.review.checked_at.isoformat() == "2026-11-22T12:00:00+00:00"
     assert (proof.path, proof.url) == ("app/main.py", f"https://github.com/example/repo/blob/{_HEAD}/app/main.py#L7-L10")
 
 
@@ -239,3 +240,44 @@ async def test_historical_change_evidence_uses_the_published_diff_when_ranges_ar
         links, _ = await svc._locations(repo, _HEAD, "new behavior", files, False)
         assert links == [f"https://github.com/example/primary/blob/{_HEAD}/app/main.py#L2-L2"]
     assert calls == [f"https://github.com/example/primary/commit/{_HEAD}.diff"] * 2
+
+
+async def test_deployment_receipts_match_the_exact_revision_repository_and_component():
+    from app.domain.architecture import Deployment, Repository
+    from app.domain.delivery_evidence import ComponentDeliveryEvidence, DeploymentEvidence, ProjectDeliveryEvidence
+
+    component = "runtime-api"
+    def deployment(key, sha, repo, component_key):
+        return DeploymentEvidence(ci_status="missing", deployment=Deployment(
+            key=key, name=key, project_key="project", verified_at=_DATE, environment="Local",
+            revision={"repository_key": repo, "commit": sha},
+            component_receipts=[{"component_key": component_key, "container_id": "a"*64,
+                                 "image_id": "sha256:" + "b"*64, "health_url": "http://localhost/health"}],
+        ))
+
+    good = deployment("correct-receipt", _HEAD, "repo", component)
+
+    class Graph:
+        def read_entity(self, key):
+            return Project(key=key, name="Example")
+
+        def project_source_repositories(self, project):
+            return [Repository(key="repo", name="Repo", role="source")]
+
+        def project_delivery_evidence(self, project, commit, repository):
+            assert (project, commit, repository) == ("project", _HEAD, "repo")
+            return ProjectDeliveryEvidence(components=[ComponentDeliveryEvidence(
+                key=component, name="Project API", evidence=good, receipts=[
+                    good, deployment("wrong-repo", _HEAD, "other", component),
+                    deployment("wrong-commit", _MERGE, "repo", component),
+                    deployment("wrong-component", _HEAD, "repo", "other-component"),
+                ],
+            )], unassigned=[], unassigned_count=0)
+
+    svc = project_changes.ProjectChangesService(Settings(_env_file=None, auth_required=False), Graph())
+    for query in [component, "project api"]:
+        result = await svc.deployment_receipts("project", "repo", _HEAD, query)
+        assert [row["receipt_key"] for row in result["receipts"]] == ["correct-receipt"]
+    assert not (await svc.deployment_receipts("project", "repo", _HEAD, "unknown"))["receipts"]
+    with pytest.raises(LookupError):
+        await svc.deployment_receipts("project", "other", _HEAD, component)

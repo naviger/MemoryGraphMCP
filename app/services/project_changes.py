@@ -14,7 +14,8 @@ from app.services.changed_lines import capture_index, ranked_ranges
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
-from app.domain.project_guidance import GuidanceRevisionEvidence
+from app.domain.models import markdown_adr_status
+from app.domain.project_guidance import GuidanceRevisionEvidence, ImplementationReview
 from app.domain.project_changes import (
     ChangeCI,
     ChangeEvidenceBrief,
@@ -152,6 +153,35 @@ class ProjectChangesService:
             raise LookupError("Repository is not linked to this project.")
         return repo
 
+    async def deployment_receipts(self, project, repository, commit, component):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        delivery = await anyio.to_thread.run_sync(self.graph.project_delivery_evidence, project, commit, repo.key)
+        if delivery is None:
+            raise LookupError("Project not found")
+        matches = [row for row in delivery.components
+                   if row.key == component or row.name.casefold() == component.casefold()]
+        if len(matches) > 1:
+            raise LookupError("Component name is ambiguous. Supply its runtime component key.")
+        receipts = []
+        if matches:
+            match = matches[0]
+            candidates = {item.deployment.key: item for item in [*match.receipts, match.evidence] if item}
+            for item in candidates.values():
+                deployment = item.deployment
+                if (deployment.project_key != project or deployment.revision.repository_key != repo.key
+                        or deployment.revision.commit != commit
+                        or not any(proof.component_key == match.key for proof in deployment.component_receipts)):
+                    continue
+                receipts.append({
+                    "receipt_key": deployment.key, "environment": deployment.environment,
+                    "verified_at": deployment.verified_at.isoformat(), "ci_status": item.ci_status,
+                    "evidence_url": deployment.evidence_url,
+                })
+        return {"project_key": project, "repository_key": repo.key, "commit": commit,
+                "component": matches[0].name if matches else component, "receipts": receipts}
+
     async def evidence(self, project, repository, commit, question, as_of=None, test_name=None):
         repo = await self._review_repository(project, repository)
         if repo is None:
@@ -234,31 +264,28 @@ class ProjectChangesService:
         )
         conflicts = sorted({key for conflict in package.conflicts
                             for key in (conflict.original_key, conflict.competing_key)})
-        decisions = [
-            DecisionEvidence(
-                record_key=item.key, title=item.title,
-                implementation=list({
-                    row.url or row.entity_key: row for row in [
-                        *architecture.revision_implementation_for_record(project, item.key, source, commit),
-                        *self._reviewed_implementation(item.key, github, commit),
-                    ]
-                }.values())[:8] if isinstance(source, Repository) and item.key not in conflicts else [],
-            )
-            for item in package.relevant_adrs[:4]
-        ]
+        decisions = []
+        for item in package.relevant_adrs[:4]:
+            record = self.memory.read_document(item.key) if self.memory is not None else None
+            status = (record.status or markdown_adr_status(record.content)) if record and record.kind == "adr" else None
+            implementation = {}
+            if isinstance(source, Repository) and item.key not in conflicts:
+                for row in architecture.revision_implementation_for_record(project, item.key, source, commit):
+                    implementation[row.url or row.entity_key] = row
+                for row in self._reviewed_implementation(record, item.key, github, commit):
+                    implementation[row.url] = row
+            decisions.append(DecisionEvidence(record_key=item.key, title=item.title, status=status,
+                                              implementation=sorted(implementation.values(), key=lambda row: row.review is None)[:8]))
         named = self._named_test(run, test_name) if test_name else None
         return ChangeEvidenceBrief(question=question, as_of=package.as_of, decisions=decisions,
                                    conflicting_records=conflicts, named_test=named)
 
-    def _reviewed_implementation(self, record_key, github, commit):
-        if self.memory is None or not github:
-            return []
-        record = self.memory.read_document(record_key)
-        if record is None or record.kind != "adr":
+    def _reviewed_implementation(self, record, record_key, github, commit):
+        if not github or record is None or record.kind != "adr":
             return []
         prefix = f"Implementation evidence: https://github.com/{github}/blob/{commit}/"
         evidence = []
-        for validation in reversed(record.validation_history):
+        for validation in sorted(record.validation_history, key=lambda entry: entry.checked_at):
             for citation in validation.evidence:
                 if not citation.startswith(prefix):
                     continue
@@ -271,6 +298,7 @@ class ProjectChangesService:
                 evidence.append(GuidanceRevisionEvidence(
                     entity_key=record_key, name=path.name, path=path.as_posix(),
                     source=f"Reviewed by {validation.reviewer}", url=citation.removeprefix("Implementation evidence: "),
+                    review=ImplementationReview(reviewer=validation.reviewer, checked_at=validation.checked_at),
                 ))
         return evidence
 
