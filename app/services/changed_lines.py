@@ -93,7 +93,12 @@ def capture_index(diff, paths):
 
 def ranked_ranges(files, question, limit=8):
     """Prefer relevant ranges and spread a short result across the question's topics."""
-    clauses = [search_terms(clause) for clause in re.split(r"[?!.;]+", question) if clause.strip()]
+    parts = re.split(r"[?!.;]+|\b(?:and|or)\s+(?=what|where|when|which|how|why|who)\b", question, flags=re.I)
+    clauses = [search_terms(part) for part in parts if part.strip()]
+    # Match the vocabulary of rendered form controls as well as their labels.
+    for clause in clauses:
+        if clause & {"selectable", "dropdown", "selector"}:
+            clause.update({"option", "select"})
     query = set().union(*clauses)
     keys = {term_key(term): term for term in query}
     candidates = []
@@ -109,20 +114,23 @@ def ranked_ranges(files, question, limit=8):
     weights = {term: min(2.0, log1p(len(candidates) / count)) for term, count in frequencies.items()}
     seen = Counter()
     selected = []
+    file_hits = Counter()
     while candidates and len(selected) < limit:
+        # Give each part a turn, then discount evidence already supplied for it.
         clause = clauses[len(selected) % len(clauses)] if clauses else set()
 
         def score(item):
             file, _, _, body, path = item
             value = fsum(weights[t] / (1 + seen[t]) for t in body)
-            value += 2 * fsum(weights[t] for t in body & clause)
+            value += 2 * fsum(weights[t] / (1 + seen[t]) for t in body & clause)
             value += fsum(0.4 * weights[t] / (1 + seen[t]) for t in path)
             if "test" not in query and "test" in search_terms(file.path):
                 value *= 0.5
-            return value
+            return value / (1 + file_hits[file.path]) ** 0.5
 
         best = max(range(len(candidates)), key=lambda i: score(candidates[i]))
         file, start, end, body, path = candidates.pop(best)
         selected.append((file, start, end))
         seen.update(body | path)
+        file_hits[file.path] += 1
     return selected

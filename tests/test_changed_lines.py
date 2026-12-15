@@ -25,3 +25,20 @@ def test_late_source_ranges_are_ranked_before_limiting_and_legacy_links_survive(
     assert "line_index" not in file.model_dump()
     old = ChangeFile(path="settings.py", line_ranges=[(14, 16)])
     assert ranked_ranges([old], "settings") == [(old, 14, 16)]
+
+
+def test_multi_part_question_surfaces_parallel_controls_and_backend_rule():
+    from app.domain.project_changes import ChangeFile
+    from app.services.changed_lines import ranked_ranges
+
+    def source(path, lines):
+        patch = "\n".join(f"@@ -0,0 +{n},1 @@\n+{line}" for n, line in enumerate(lines, 1))
+        return ChangeFile(path=path, line_index=changed_line_index(patch))
+
+    backend = source("routes/locations.py", ["validate_location_hierarchy(rule)"] * 12)
+    forms = [source(path, ['<option value="Office">Office</option>'])
+             for path in ("pages/LocationEditor.tsx", "pages/OrganizationEditor.tsx")]
+    result = ranked_ranges([backend, *forms],
+                           "Which type became selectable in both forms, and where is the hierarchy rule enforced?",
+                           limit=4)
+    assert {file.path for file, _, _ in result} == {backend.path, *(form.path for form in forms)}
