@@ -85,6 +85,7 @@ class ExactChangeCI(ChangeCI):
 
 
 class DecisionEvidence(BaseModel):
+    status: str | None = None
     record_key: str
     title: str
     implementation: list[GuidanceRevisionEvidence] = Field(default_factory=list)

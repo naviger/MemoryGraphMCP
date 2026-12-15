@@ -18,7 +18,9 @@ class MinimalMCP:
     def __init__(self):
         self.tools = {}
 
-    def tool(self, fn):
+    def tool(self, fn=None, **kwargs):
+        if fn is None:
+            return self.tool
         self.tools[fn.__name__] = fn
         return fn
 
@@ -164,5 +166,7 @@ async def test_compact_project_passages_and_scope():
         assert page["passage"].endswith("retention hold") and page["next_offset"] is None
         with pytest.raises(ProjectAccessDenied):
             await mcp.tools["get_change_evidence"]("other", "r", "a"*40, "why")
+        with pytest.raises(ProjectAccessDenied):
+            await mcp.tools["get_deployment_receipts"]("other", "r", "a"*40, "API")
     finally:
         current_project_access.reset(token)

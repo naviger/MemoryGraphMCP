@@ -12,12 +12,18 @@ class GuidanceRevision(BaseModel):
     commit: GitCommit
 
 
+class ImplementationReview(BaseModel):
+    reviewer: str
+    checked_at: AwareDatetime
+
+
 class GuidanceRevisionEvidence(BaseModel):
     entity_key: MemoryKey
     name: str
     source: str
     path: str | None = None
     url: str | None = None
+    review: ImplementationReview | None = None
 
 
 class UnknownGuidanceDecision(BaseModel):

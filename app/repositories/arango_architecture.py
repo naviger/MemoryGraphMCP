@@ -2265,7 +2265,8 @@ class ArangoArchitectureRepository:
             outages=row["outages"][:25], outages_truncated=len(row["outages"]) > 25,
         )
 
-    def project_delivery_evidence(self, project: str, revision: str | None = None) -> ProjectDeliveryEvidence | None:
+    def project_delivery_evidence(self, project: str, revision: str | None = None,
+                                  repository: str | None = None) -> ProjectDeliveryEvidence | None:
         rows = self._database().aql.execute(
             """
             WITH @@entities
@@ -2281,11 +2282,13 @@ class ArangoArchitectureRepository:
                 FOR node IN @@entities
                     FILTER node.entity_type == "Deployment" AND node.project_key == @project
                     FILTER @revision == null OR node.revision.commit == @revision
+                    FILTER @repository == null OR node.revision.repository_key == @repository
                     SORT DATE_TIMESTAMP(node.verified_at) DESC, node._key
                     LET targets = (
                         FOR component, edge IN 1..1 OUTBOUND node._id @@edges
                             FILTER edge.relationship_type == "deploys"
                             FILTER component._key IN components[*].key
+                            FILTER @repository == null OR component._key IN (node.component_receipts || [])[*].component_key
                             RETURN DISTINCT component._key
                     )
                     LET linked = (
@@ -2342,7 +2345,8 @@ class ArangoArchitectureRepository:
             }
             """,
             bind_vars={"@entities": self._entities, "@edges": self._edges,
-                       "project_id": f"{self._entities}/{project}", "project": project, "revision": revision},
+                       "project_id": f"{self._entities}/{project}", "project": project, "revision": revision,
+                       "repository": repository},
         )
         row = next(iter(rows), None)
         return ProjectDeliveryEvidence.model_validate(row) if row is not None else None
