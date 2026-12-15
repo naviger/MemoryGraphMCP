@@ -26,6 +26,12 @@ E               AuthenticationError: private wrapper details
         "failed": 2,
         "skipped": 1,
         "test_files": [{"source_path": "tests/test_sample.py", "passed": 1, "failed": 1, "skipped": 1}],
+        "named_tests": [
+            {"name": "test_ok", "source_path": "tests/test_sample.py", "status": "passed"},
+            {"name": "test_skip", "source_path": "tests/test_sample.py", "status": "skipped"},
+            {"name": "tests.test_sample.test_fail", "source_path": "tests/test_sample.py", "status": "failed"},
+            {"name": "test_error", "source_path": None, "status": "failed"},
+        ],
         "failures": [
             {
                 "name": "tests.test_sample.test_fail",

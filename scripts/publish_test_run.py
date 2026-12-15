@@ -10,7 +10,9 @@ from xml.etree import ElementTree
 
 MAX_FAILURES = 500
 MAX_TEST_FILES = 500
+MAX_NAMED_TESTS = 2000
 MAX_LABEL = 1000
+_NAMED_TEST = re.compile(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", re.ASCII)
 _EXCEPTION = re.compile(
     r"^E[ \t]+(?:[\w]+\.)*([A-Za-z_][A-Za-z_0-9]*(?:Error|Exception))\b",
     re.MULTILINE,
@@ -98,8 +100,10 @@ def read_report(path: Path) -> dict:
     counts = {"passed": 0, "failed": 0, "skipped": 0}
     failures = []
     by_file = {}
+    named = {}
+    ambiguous = set()
     if not path.is_file():
-        return {**counts, "failures": failures, "test_files": []}
+        return {**counts, "failures": failures, "test_files": [], "named_tests": []}
     for case in ElementTree.parse(path).iter("testcase"):
         kind = next((tag for tag in ("error", "failure") if case.find(tag) is not None), None)
         status = "failed" if kind else "skipped" if case.find("skipped") is not None else "passed"
@@ -111,8 +115,14 @@ def read_report(path: Path) -> dict:
         if source_path and (source_path in by_file or len(by_file) < MAX_TEST_FILES):
             file_counts = by_file.setdefault(source_path, {"passed": 0, "failed": 0, "skipped": 0})
             file_counts[status] += 1
+        name = ".".join(filter(None, (case.get("classname"), case.get("name"))))
+        if len(name) <= MAX_LABEL and _NAMED_TEST.fullmatch(name):
+            identity = (name, source_path)
+            if identity in named:
+                ambiguous.add(identity)
+            elif len(named) < MAX_NAMED_TESTS:
+                named[identity] = {"name": name, "source_path": source_path, "status": status}
         if kind and len(failures) < MAX_FAILURES:
-            name = ".".join(filter(None, (case.get("classname"), case.get("name"))))
             detail = {"kind": kind, "name": (name or "Unnamed test")[:MAX_LABEL], "source_path": source_path}
             # Keep the first reported exception class without exporting the traceback.
             node = case.find(kind)
@@ -121,7 +131,8 @@ def read_report(path: Path) -> dict:
                 detail["exception_type"] = exception[1][:100]
             failures.append(detail)
     test_files = [{"source_path": name, **results} for name, results in sorted(by_file.items())]
-    return {**counts, "failures": failures, "test_files": test_files}
+    return {**counts, "failures": failures, "test_files": test_files,
+            "named_tests": [result for key, result in named.items() if key not in ambiguous]}
 
 
 def main(report: Path) -> None:

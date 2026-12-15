@@ -90,3 +90,22 @@ with all checks passing for delivery, and paired token, time, and retry
 differences when both values are recorded. The scorecard checks the grader's
 reported citations and commands. It relies on the grader to verify the answers,
 patches, and logs. Treat the eight trials as a pilot sample.
+
+## Verify Change Review evidence
+
+For historical ADR implementations, inspect the source at the requested Git
+commit and revalidate the ADR with an evidence citation of the form
+`Implementation evidence: https://github.com/OWNER/REPO/blob/SHA/path#L42-L48`.
+Change Review uses the citation only for its exact repository and SHA.
+
+New CI artifacts include bounded named outcomes from the JUnit report. The
+publisher includes plain qualified test names and omits parameter values.
+A suite result or a test file in Git does not prove an individual test ran.
+
+For an older run, only record a required-check outcome after verifying the
+GitHub job succeeded at that exact commit and attempt, and reviewing the
+pinned workflow to confirm it fails if the exact named test is absent,
+skipped, or fails. From an operator environment with explicit database
+configuration, use `python -m scripts.record_required_ci_test` with the
+project key, repository key, commit, run ID, qualified test name and path,
+and verified job URL.

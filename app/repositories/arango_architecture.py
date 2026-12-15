@@ -76,6 +76,7 @@ from app.domain.test_runs import (
     FailingAttempt,
     RecurringTestFailure,
     RecurringTestFailures,
+    NamedTestResult,
     TestFailureDetail,
     TestRun,
     TestRunDetail,
@@ -1310,9 +1311,16 @@ class ArangoArchitectureRepository:
             if existing is not None:
                 previous = TestRun.model_validate(existing["payload"])
                 if run.adds_artifact_to(previous):
-                    events.update({"_key": key, "payload": payload})
-                    previous = run
-                elif previous != run and not previous.adds_artifact_to(run):
+                    artifact_tests = {(item.name, item.source_path): item for item in run.named_tests}
+                    reviewed = {(item.name, item.source_path): item for item in previous.named_tests if item.evidence_url}
+                    if any(artifact_tests[key].status != reviewed[key].status for key in artifact_tests.keys() & reviewed.keys()):
+                        raise ArchitectureGraphError("Artifact conflicts with a reviewed named result")
+                    named = [*reviewed.values(), *(item for key, item in artifact_tests.items() if key not in reviewed)]
+                    previous = TestRun.model_validate({**payload, "named_tests": named[:2000]})
+                    events.update({"_key": key, "payload": previous.model_dump(mode="json")})
+                elif previous.model_copy(update={"named_tests": [
+                    item for item in previous.named_tests if item.evidence_url is None
+                ]}) != run and previous != run and not previous.adds_artifact_to(run):
                     raise ArchitectureGraphError("This test run ID already has a different payload")
                 self.publish_test_run_node(transaction, key, previous)
                 return previous
@@ -1958,6 +1966,34 @@ class ArangoArchitectureRepository:
             if row["commit"] not in runs:
                 runs[row["commit"]] = TestRun.model_validate(row)
         return runs
+
+    def record_reviewed_named_test(self, project, repository, commit, run_id, result: NamedTestResult):
+        """Attach independently reviewed required-check evidence to an existing exact run."""
+        key = architecture_key("test-run", "github-actions", repository, run_id)
+        with self._transaction(with_events=True, with_entities=False) as transaction:
+            events = transaction.collection(self._events)
+            event = events.get(key)
+            if event is None:
+                raise ArchitectureGraphError("Import the exact CI run before adding named evidence")
+            run = TestRun.model_validate(event["payload"])
+            if (run.project_key, run.repository_key, run.commit, run.run_id) != (
+                project, repository, commit, run_id,
+            ) or run.revision_basis == "pr_head" or run.status != "passed":
+                raise ArchitectureGraphError("Named evidence requires the exact passing project run")
+            run_url = (run.evidence_url or "").split("/attempts/", 1)[0]
+            if not run_url or not result.evidence_url or not result.evidence_url.startswith(run_url + "/job/"):
+                raise ArchitectureGraphError("Named evidence must link a job from the imported run")
+            identity = (result.name, result.source_path)
+            existing = next((item for item in run.named_tests if (item.name, item.source_path) == identity), None)
+            if existing:
+                if existing.status != result.status or existing.evidence_url not in (None, result.evidence_url):
+                    raise ArchitectureGraphError("Named evidence conflicts with the stored test outcome")
+                return existing
+            updated = TestRun.model_validate({
+                **run.model_dump(), "named_tests": [*run.named_tests, result],
+            })
+            events.update({"_key": key, "payload": updated.model_dump(mode="json")})
+            return result
 
     def change_branch_cleanups(self, project: str, urls: list[str]) -> dict[str, BranchCleanup]:
         rows = self._database().aql.execute(
