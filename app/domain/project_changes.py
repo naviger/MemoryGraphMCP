@@ -48,6 +48,7 @@ class ProjectChanges(BaseModel):
 
 class ChangeFile(BaseModel):
     published_commit_url: str | None = None
+    line_index: list[tuple[int, int, list[str]]] = Field(default_factory=list, exclude=True)
     line_ranges: list[tuple[int, int]] = Field(default_factory=list)
     path: str
     previous_path: str | None = None
@@ -98,6 +99,7 @@ class NamedTestEvidence(BaseModel):
 
 
 class ChangeEvidenceBrief(BaseModel):
+    changed_lines: list[str] = Field(default_factory=list)
     question: str
     as_of: date
     decisions: list[DecisionEvidence]

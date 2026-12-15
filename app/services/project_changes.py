@@ -9,6 +9,7 @@ from urllib.parse import quote, unquote
 import anyio
 import httpx
 
+from app.services.changed_lines import ranked_ranges
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
@@ -113,6 +114,7 @@ class ProjectChangesService:
         files, partial = await anyio.to_thread.run_sync(
             self.graph.captured_change_files, project, repo.key, commit,
         )
+        captured_files = files
         source = "capture" if files else "unavailable"
         if repo.github and (not files or partial):
             headers = {"Accept": "application/vnd.github+json"}
@@ -135,6 +137,8 @@ class ProjectChangesService:
             anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit]),
         )
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
+        if brief is not None:
+            brief.changed_lines = await self._locations(repo, commit, question, captured_files)
         return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
                             files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
 
@@ -154,22 +158,20 @@ class ProjectChangesService:
         runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
         files, _ = await anyio.to_thread.run_sync(self.graph.captured_change_files, project, repo.key, commit)
+        locations = await self._locations(repo, commit, question, files)
+        return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations}
+
+    async def _locations(self, repo, commit, question, files):
         root = await anyio.to_thread.run_sync(self.graph.read_entity, repo.key)
         slug = repo.github or (root.source_revision.github_repository
                                if isinstance(root, Repository) and root.source_revision else None)
         locations = []
-        terms = set(re.findall(r"[a-z0-9]+", question.lower()))
-
-        def relevance(file):
-            return -len(terms.intersection(re.findall(r"[a-z0-9]+", file.path.lower())))
-
-        for file in sorted(files, key=relevance):
-            for start, end in file.line_ranges:
-                reference = f"{quote(file.path)}#L{start}-L{end}"
-                if slug and _SLUG.fullmatch(slug) and file.published_commit_url == f"https://github.com/{slug}/commit/{commit}":
-                    reference = f"https://github.com/{slug}/blob/{commit}/{reference}"
-                locations.append(reference)
-        return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations[:32]}
+        for file, start, end in ranked_ranges(files, question):
+            reference = f"{quote(file.path)}#L{start}-L{end}"
+            if slug and _SLUG.fullmatch(slug) and file.published_commit_url == f"https://github.com/{slug}/commit/{commit}":
+                reference = f"https://github.com/{slug}/blob/{commit}/{reference}"
+            locations.append(reference)
+        return locations
 
     async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
         run = runs.get(commit)

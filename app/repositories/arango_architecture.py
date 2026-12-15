@@ -283,6 +283,19 @@ class ArangoArchitectureRepository:
                 edges.insert(self._edge_payload(link, observation.timestamp.isoformat()))
             return Observation.model_validate(result["new"])
 
+    def index_existing_capture(self, project, key, repository, commit, index):
+        """Fill a legacy capture once, only for the same scoped Git object."""
+        list(self._database().aql.execute("""
+            FOR node IN @@nodes
+                FILTER node._key == @key AND node.source == "commit"
+                FILTER node.metadata.capture_project == @project
+                LET change = node.metadata.change_details
+                FILTER change.repository_key == @repo AND change.revision == @commit
+                FILTER !HAS(change, "line_index")
+                UPDATE node WITH {metadata: {change_details: {line_index: @index}}} IN @@nodes
+        """, bind_vars={"@nodes": self._entities, "key": key, "project": project,
+                        "repo": repository, "commit": commit, "index": index}))
+
     def confirm_github_commit(self, project: str, key: str, url: str) -> None:
         # Local capture can win the race. Add upstream evidence to that event.
         list(self._database().aql.execute(
@@ -1886,10 +1899,13 @@ class ArangoArchitectureRepository:
         change = next(iter(rows), None) or {}
         paths = change.get("changed_files") or []
         statuses = change.get("file_changes") or {}
-        return [ChangeFile(path=path, status=statuses.get(path),
-                           published_commit_url=change.get("published_commit_url"), line_ranges=(change.get("line_ranges") or {}).get(path, [])) for path in paths[:300]], bool(
-            change.get("truncated") or len(paths) > 300
-        )
+        files = []
+        for path in paths[:300]:
+            index = (change.get("line_index") or {}).get(path, [])
+            ranges = [(lo, hi) for lo, hi, _ in index] or (change.get("line_ranges") or {}).get(path, [])
+            files.append(ChangeFile(path=path, status=statuses.get(path), line_ranges=ranges, line_index=index,
+                                    published_commit_url=change.get("published_commit_url")))
+        return files, bool(change.get("truncated") or len(paths) > 300)
 
     def timeline_change_evidence(self, project: str, repository: str, shas: list[str], paths: list[str]) -> dict:
         scope = self.project_scope(project, strict_scope=True, include_details=False)

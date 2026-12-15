@@ -1288,5 +1288,18 @@ def test_exact_changed_lines_are_scoped_and_replayable(live_projects):
     url = f"https://github.com/example/source/commit/{sha}"
     graph.confirm_github_commit("alpha", first.key, url)
     assert graph.captured_change_files("alpha", key, sha)[0][0].published_commit_url == url
+    # Recreate the previous capture format, then replay the exact Git envelope.
+    collection = graph._database().collection(graph._entities)
+    stored = collection.get(first.key)
+    details = stored["metadata"]["change_details"]
+    details.pop("line_index")
+    details["line_ranges"] = {"app/core.py": [[9, 9]]}
+    collection.replace(stored)
+    graph.index_existing_capture("beta", first.key, key, sha, {"wrong": []})
+    assert "line_index" not in collection.get(first.key)["metadata"]["change_details"]
+    capture.commit("alpha", key, commit)
+    upgraded = graph.captured_change_files("alpha", key, sha)[0][0]
+    assert upgraded.line_index[0][:2] == (9, 9)
+    assert upgraded.published_commit_url == url
     assert graph.captured_change_files("beta", key, sha)[0] == []
     assert graph.captured_change_files("alpha", key, "d" * 40)[0] == []
