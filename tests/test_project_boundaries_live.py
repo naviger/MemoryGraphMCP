@@ -1262,6 +1262,52 @@ def test_ai_grouping_suggests_without_creating_tasks(application_module, live_pr
         assert client.post(f"{path}/{keys[0]}/task", headers=writer).json()["key"] == task_key
 
 
+def test_finding_keeps_assigned_task_if_reference_link_is_missing(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink, Observation, Task, architecture_key
+
+    settings, workspace, _ = live_projects
+    graph = workspace.graph
+    finding_keys = ["alpha-input", "alpha-output", "alpha-unassigned"]
+    for key in finding_keys:
+        graph.add_observation(Observation(
+            key=key, name=key, source="project-quality-audit", summary="Review workflow evidence.",
+            timestamp=datetime.now(timezone.utc), confidence=1, related_entity_keys=["alpha"],
+        ))
+    # Task metadata from another project cannot claim a finding in this project.
+    graph.put_entity(Task(
+        key="beta-task", name="Other project task",
+        metadata={"workspace_project": "alpha", "project_findings": [finding_keys[2]]},
+    ))
+    graph.put_link(ArchitectureLink(source_key="beta", target_key="beta-task",
+                                    relationship_type="has_project_member", source="fixture"))
+
+    path = "/api/review/projects/alpha/findings"
+    writer = headers_for(settings, "writer", "write")
+    with TestClient(application_module.create_application(settings)) as client:
+        original = client.post(f"{path}/group-task", headers=writer, json={
+            "title": "Review the input and output", "finding_keys": finding_keys[:2],
+        })
+        assert original.status_code == 200, original.text
+        task_key = original.json()["key"]
+        assigned, _, unassigned = finding_keys
+        edge_key = architecture_key(task_key, "references", assigned, "project-workspace")
+        edges = graph._database().collection(graph._edges)
+        edges.delete(edge_key)
+
+        listing = client.get(path, headers=writer)
+        assert listing.status_code == 200, listing.text
+        assignments = {item["key"]: item["task_key"] for item in listing.json()["items"]}
+        assert assignments[unassigned] is None
+        overlapping = client.post(f"{path}/group-task", headers=writer, json={
+            "title": "Overlapping group", "finding_keys": [assigned, unassigned],
+        })
+        assert (assignments[assigned], overlapping.status_code) == (task_key, 409), overlapping.text
+        replay = client.post(f"{path}/{assigned}/task", headers=writer)
+        assert replay.status_code == 200, replay.text
+        assert replay.json()["key"] == task_key
+        assert edges.has(edge_key)
+
+
 def test_exact_changed_lines_are_scoped_and_replayable(live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
     from app.domain.knowledge_capture import CommitCapture
