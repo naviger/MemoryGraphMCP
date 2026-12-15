@@ -136,6 +136,23 @@ class ProjectWorkspaceRepository:
         rows = db.aql.execute(
             """
             WITH @@nodes
+            LET task_assignments = (
+                FOR task, membership IN 1..1 ANY @project_id @@edges
+                    FILTER task.entity_type == "Task" AND task.metadata.workspace_project == @project
+                        AND membership.relationship_type IN ["defines", "belongs_to_project", "related_to", "references"]
+                    FILTER LENGTH(
+                        FOR owner, edge IN 1..1 ANY task._id @@edges
+                            FILTER owner.entity_type == "Project" AND owner._id != @project_id
+                                AND edge.relationship_type IN ["defines", "belongs_to_project", "related_to", "references"]
+                            LIMIT 1 RETURN 1
+                    ) == 0
+                    LET grouped = task.metadata.project_findings
+                    FOR key IN UNION(IS_ARRAY(grouped) ? grouped : [], [task.metadata.conformance_finding])
+                        FILTER IS_STRING(key)
+                        COLLECT finding_key = key AGGREGATE task_key = MIN(task._key)
+                        RETURN {finding_key, task_key}
+            )
+            LET assigned_tasks = ZIP(task_assignments[*].finding_key, task_assignments[*].task_key)
             FOR finding, membership IN 1..1 ANY @project_id @@edges
                 FILTER finding.entity_type == "Observation" AND finding.kind == "finding"
                     AND finding.source IN ["adr-conformance-audit", "project-quality-audit"]
@@ -166,18 +183,10 @@ class ProjectWorkspaceRepository:
                 LET is_adr = finding.source == "adr-conformance-audit"
                 FILTER !is_adr OR LENGTH(decisions) == 1
                 LET adr = FIRST(decisions)
-                LET task_key = FIRST(
-                    FOR task, citation IN 1..1 INBOUND finding._id @@edges
-                        FILTER citation.relationship_type == "references" AND task.entity_type == "Task"
-                            AND task.metadata.workspace_project == @project
-                            AND (task.metadata.conformance_finding == finding_key
-                                OR finding_key IN NOT_NULL(task.metadata.project_findings, []))
-                        LIMIT 1
-                        RETURN task._key
-                )
                 SORT finding.timestamp DESC, finding_key
                 RETURN {key: finding_key, name: finding.name, summary: finding.summary, category: is_adr ? "adr" : "project",
-                    adr_key: adr.key, adr_name: adr.name, evidence: NOT_NULL(finding.evidence, []), task_key}
+                    adr_key: adr.key, adr_name: adr.name, evidence: NOT_NULL(finding.evidence, []),
+                    task_key: assigned_tasks[finding_key]}
             """,
             bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
                        "project_id": f"{self.graph._entities}/{project}", "project": project},
@@ -197,6 +206,7 @@ class ProjectWorkspaceRepository:
             scoped = {finding.key: finding for finding in self._project_findings(tx, project)}
             if any(k not in scoped or self.graph._direct_projects(nodes, edges, k) != {project} for k in keys):
                 raise ArchitectureGraphError("A finding is outside this project or no longer available")
+            findings = [scoped[k] for k in keys]
             existing = nodes.get(key)
             if existing:
                 metadata = existing.get("metadata", {})
@@ -204,13 +214,15 @@ class ProjectWorkspaceRepository:
                         or (metadata.get("project_findings") != keys and [metadata.get("conformance_finding")] != keys)
                         or self.graph._direct_projects(nodes, edges, key) != {project}):
                     raise ArchitectureGraphError("The findings' task could not be verified")
+            elif len(findings) == 1 and findings[0].task_key:
+                existing = nodes.get(findings[0].task_key)
+                if not existing or self.graph._direct_projects(nodes, edges, existing["_key"]) != {project}:
+                    raise ArchitectureGraphError("The findings' task could not be verified")
+            if existing:
+                for finding in findings:
+                    self.link(tx, existing["_key"], finding.key, "references", now)
                 return Task.model_validate(existing)
-            findings = [scoped[k] for k in keys]
             if any(finding.task_key for finding in findings):
-                if len(findings) == 1:
-                    existing = nodes.get(findings[0].task_key)
-                    if existing and self.graph._direct_projects(nodes, edges, existing["_key"]) == {project}:
-                        return Task.model_validate(existing)
                 raise ArchitectureGraphError("A finding already has a task. Refresh and review the remaining findings.")
             description = []
             for finding in findings:
