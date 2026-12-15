@@ -1875,14 +1875,19 @@ class ArangoArchitectureRepository:
                 FILTER change.repository_key == @repository AND change.revision == @commit
                 SORT change.truncated ASC, node.timestamp DESC
                 LIMIT 1
-                RETURN change
+                LET url = FIRST(FOR evidence IN APPEND(node.evidence || [], [node.metadata.github_commit_url])
+                    FILTER IS_STRING(evidence) AND STARTS_WITH(evidence, "https://github.com/")
+                    AND RIGHT(evidence, LENGTH(@commit) + 8) == CONCAT("/commit/", @commit)
+                    LIMIT 1 RETURN evidence)
+                RETURN MERGE(change, {published_commit_url: url})
             """,
             bind_vars={"@nodes": self._entities, "project": project, "repository": repository, "commit": commit},
         )
         change = next(iter(rows), None) or {}
         paths = change.get("changed_files") or []
         statuses = change.get("file_changes") or {}
-        return [ChangeFile(path=path, status=statuses.get(path)) for path in paths[:300]], bool(
+        return [ChangeFile(path=path, status=statuses.get(path),
+                           published_commit_url=change.get("published_commit_url"), line_ranges=(change.get("line_ranges") or {}).get(path, [])) for path in paths[:300]], bool(
             change.get("truncated") or len(paths) > 300
         )
 

@@ -124,3 +124,11 @@ available. The response includes the matching decision records, implementation
 references, exact CI status and available named-test evidence. An empty implementation
 list means the service found no verified link for that decision at the revision.
 Use Change Review for the changed files, dependencies and wider impact.
+
+Commit capture also records ranges of added or replaced lines from complete Git
+diff hunks in source and configuration files. The compact change evidence tool
+returns these as `changed_lines` citations for the selected project, repository and
+commit. They identify what changed at that revision. Decision-specific
+implementation evidence continues to require a verified relationship to the ADR.
+Local commits use repository-relative line references until GitHub confirms the commit.
+Deleted lines and files without usable hunks have no post-change line citation.
