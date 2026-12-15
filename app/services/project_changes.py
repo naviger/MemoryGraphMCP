@@ -11,6 +11,7 @@ import httpx
 
 from app.services.source_excerpts import read_source, targeted_excerpts, verified_excerpts
 from app.services.changed_lines import capture_index, ranked_ranges
+from app.services.commit_source_search import search_published_commit
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
@@ -201,6 +202,15 @@ class ProjectChangesService:
         runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
         _, ci = self._recorded_ci(project, repo, commit, runs)
         return ci
+
+    async def search_commit_source(self, project, repository, commit, question, limit):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        slug = await self._github_slug(repo)
+        if not slug:
+            raise LookupError("No GitHub source is configured for this repository")
+        return await search_published_commit(slug, commit, question, limit, self.settings.ci_github_read_token)
 
     async def read_source_excerpts(self, project, repository, commit, targets):
         repo = await self._review_repository(project, repository)
