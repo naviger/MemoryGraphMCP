@@ -33,7 +33,7 @@ function EvidenceBrief({ brief, projectKey, navigate }) {
         <a href={href} onClick={(event) => navigate(event, href)}>ADR · {decision.title}</a>
         {conflicts.has(decision.record_key) ? <p>Conflicting decisions require review.</p> :
           decision.implementation.length ? <ul>{decision.implementation.map((item) =>
-            <li key={`${item.entity_key}:${item.source}`}>
+            <li key={item.url || `${item.entity_key}:${item.source}`}>
               {/^(https?:)\/\//i.test(item.url ?? '') ? <a href={item.url} target="_blank" rel="noreferrer">
                 {item.path || item.name}</a> : <PreviewLink destination="entities" entityKey={item.entity_key}
                   navigate={navigate}>{item.path || item.name}</PreviewLink>}
@@ -43,10 +43,17 @@ function EvidenceBrief({ brief, projectKey, navigate }) {
       </li>;
     })}</ul> : <p>No applicable ADR found for this question and date.</p>}
     {named && <p><code>{named.name}</code> · {{
+      passed: 'Passed for this exact commit',
+      failed: 'Failed for this exact commit',
+      skipped: 'Skipped for this exact commit',
+      ambiguous: 'More than one test matched. Enter the fully qualified test name.',
       reported_failure: 'Failure reported by CI for this exact commit',
       not_reported: 'No result reported for this named test',
       no_exact_run: 'No verified CI run available for this commit',
-    }[named.status]}{named.failure_paths.length > 0 && ` (${named.failure_paths.join(', ')})`}</p>}
+    }[named.status]}{named.source_path && ` · ${named.source_path}`}
+      {named.failure_paths.length > 0 && ` (${named.failure_paths.join(', ')})`}
+      {/^https?:\/\//i.test(named.url ?? '') && <> · <a href={named.url} target="_blank"
+        rel="noreferrer">Named-test evidence</a></>}</p>}
     <p className="muted">A passing CI run or aggregate test count does not establish that a named test ran.</p>
   </section>;
 }

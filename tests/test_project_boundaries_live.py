@@ -522,6 +522,36 @@ def test_external_retention_journal_recovers_holds_and_deletions(live_projects, 
     assert not nodes.has("delete-later") and not edges.has("delete-later")
 
 
+def test_reviewed_named_result_is_retained_when_a_run_gains_an_artifact(live_projects):
+    from app.domain.architecture import ArchitectureLink, Repository
+    from app.domain.exceptions import ArchitectureGraphError
+    from app.domain.test_runs import NamedTestResult, TestRun
+
+    _, workspace, _ = live_projects
+    graph = workspace.graph
+    graph.put_entity(Repository(key="named-ci-repo", name="Source", role="source"))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key="named-ci-repo",
+                                    relationship_type="defines", source="fixture"))
+    commit = "a" * 40
+    base = "https://github.com/example/repo/actions/runs/42"
+    old = TestRun(project_key="alpha", repository_key="named-ci-repo", commit=commit, run_id="42:1",
+                  finished_at=datetime.now(timezone.utc), status="passed", passed=0, failed=0, skipped=0,
+                  failures=[], counts_reported=False, revision_basis="workflow_head",
+                  evidence_url=f"{base}/attempts/1")
+    graph.put_test_run(old)
+    named = NamedTestResult(name="test_policy.test_hold", status="passed",
+                            source_path="tests/test_policy.py", evidence_url=f"{base}/job/12")
+    with pytest.raises(ArchitectureGraphError, match="exact passing project run"):
+        graph.record_reviewed_named_test("alpha", "named-ci-repo", "b" * 40, "42:1", named)
+    assert graph.record_reviewed_named_test("alpha", "named-ci-repo", commit, "42:1", named) == named
+    assert graph.record_reviewed_named_test("alpha", "named-ci-repo", commit, "42:1", named) == named
+
+    artifact = old.model_copy(update={"counts_reported": True, "revision_basis": "artifact", "passed": 2})
+    assert graph.put_test_run(artifact).named_tests == [named]
+    assert graph.put_test_run(artifact).named_tests == [named]
+    assert graph.change_test_runs("alpha", "named-ci-repo", [commit])[commit].named_tests == [named]
+
+
 def test_delivery_evidence_appears_in_the_project_graph(live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
     from app.domain.exceptions import ArchitectureGraphError

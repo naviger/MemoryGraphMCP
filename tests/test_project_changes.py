@@ -4,7 +4,7 @@ import pytest
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.project_changes import BranchCleanup
-from app.domain.test_runs import TestFailure, TestRun
+from app.domain.test_runs import NamedTestResult, TestFailure, TestRun
 from app.services import project_changes
 
 _MERGE = "a" * 40
@@ -182,3 +182,31 @@ async def test_evidence_brief_refuses_wrong_revision_and_flags_missing_named_tes
     assert review.exact_ci.status == "failed"
     assert review.evidence_brief.named_test.status == "reported_failure"
     assert review.evidence_brief.named_test.failure_paths == ["tests/test_rule.py"]
+
+
+def test_reviewed_implementation_citation_requires_exact_repository_and_sha():
+    from types import SimpleNamespace
+
+    records = SimpleNamespace(read_document=lambda _: SimpleNamespace(kind="adr", validation_history=[
+        SimpleNamespace(reviewer="reviewer", evidence=[
+            f"Implementation evidence: https://github.com/example/repo/blob/{_HEAD}/app/main.py#L7-L10",
+            f"Implementation evidence: https://github.com/example/repo/blob/{_MERGE}/app/old.py#L1",
+            f"Implementation evidence: https://github.com/example/other/blob/{_HEAD}/app/other.py#L1",
+            f"https://github.com/example/repo/blob/{_HEAD}/app/context.py#L1",
+        ])
+    ]))
+    service = project_changes.ProjectChangesService(Settings(_env_file=None, auth_required=False), None, memory=records)
+    [proof] = service._reviewed_implementation("adr", "example/repo", _HEAD)
+    assert (proof.path, proof.url) == ("app/main.py", f"https://github.com/example/repo/blob/{_HEAD}/app/main.py#L7-L10")
+
+
+def test_named_results_preserve_outcome_and_refuse_ambiguous_match():
+    run = TestRun(project_key="project", repository_key="repo", commit=_HEAD, run_id="42:1",
+                  finished_at=_DATE, status="passed", passed=1, failed=0, skipped=1, failures=[],
+                  named_tests=[NamedTestResult(name="test_a.test_policy", status="passed"),
+                               NamedTestResult(name="test_b.test_policy", status="skipped")])
+    lookup = project_changes.ProjectChangesService._named_test
+    assert lookup(run, "test_a.test_policy").status == "passed"
+    assert lookup(run, "test_b.test_policy").status == "skipped"
+    assert lookup(run, "test_policy").status == "ambiguous"
+    assert lookup(run, "test_absent").status == "not_reported"

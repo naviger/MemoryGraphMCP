@@ -89,7 +89,9 @@ class DecisionEvidence(BaseModel):
 
 class NamedTestEvidence(BaseModel):
     name: str
-    status: Literal["reported_failure", "not_reported", "no_exact_run"]
+    status: Literal["passed", "failed", "skipped", "reported_failure", "ambiguous", "not_reported", "no_exact_run"]
+    source_path: str | None = None
+    url: str | None = None
     failure_paths: list[str] = Field(default_factory=list)
 
 

@@ -58,6 +58,16 @@ class TestFileResult(BaseModel):
         return value
 
 
+class NamedTestResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: TestLabel
+    status: Literal["passed", "failed", "skipped"]
+    source_path: TestLabel | None = None
+    evidence_url: Annotated[str, StringConstraints(pattern=r"^https://github\.com/[^/]+/[^/]+/actions/runs/\d+/job/\d+$")] | None = None
+
+
+
 class TestRunInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -69,6 +79,7 @@ class TestRunInput(BaseModel):
     failed: int = Field(ge=0)
     skipped: int = Field(ge=0)
     failures: list[TestFailure] = Field(max_length=500)
+    named_tests: list[NamedTestResult] = Field(default_factory=list, max_length=2000)
     test_files: list[TestFileResult] = Field(default_factory=list, max_length=500)
     build_status: Literal["passed", "failed", "skipped"] | None = None
     counts_reported: bool = True
@@ -93,6 +104,18 @@ class TestRunInput(BaseModel):
             for status in ("passed", "failed", "skipped")
         ) or (self.test_files and not self.counts_reported):
             raise ValueError("File-level results must be unique and agree with reported totals")
+        if len({(item.name, item.source_path) for item in self.named_tests}) != len(self.named_tests):
+            raise ValueError("Named test identities must be unique")
+        artifact_tests = [item for item in self.named_tests if item.evidence_url is None]
+        if artifact_tests and (not self.counts_reported or any(
+            sum(item.status == status for item in artifact_tests) > getattr(self, status)
+            for status in ("passed", "failed", "skipped")
+        )):
+            raise ValueError("Named artifact results must agree with reported totals")
+        if any(item.evidence_url and (self.status != "passed" or item.status != "passed"
+               or f"/actions/runs/{self.run_id.split(':')[0]}/job/" not in item.evidence_url)
+               for item in self.named_tests):
+            raise ValueError("Reviewed required checks must refer to a passing job in this run")
         return self
 
 

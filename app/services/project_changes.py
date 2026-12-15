@@ -3,6 +3,8 @@
 import asyncio
 import re
 from datetime import date
+from pathlib import PurePosixPath
+from urllib.parse import unquote
 
 import anyio
 import httpx
@@ -10,6 +12,7 @@ import httpx
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
+from app.domain.project_guidance import GuidanceRevisionEvidence
 from app.domain.project_changes import (
     ChangeCI,
     ChangeEvidenceBrief,
@@ -153,35 +156,77 @@ class ProjectChangesService:
                 ContextQuery(project_key=project, question=question, as_of=as_of, max_context_tokens=900)
             )
             brief = await anyio.to_thread.run_sync(
-                self._brief, project, repo.key, commit, question, package, run, test_name,
+                self._brief, project, repo, commit, question, package, run, test_name,
             )
         return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
                             files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
 
     def _brief(self, project, repository, commit, question, package, run, test_name):
-        source = self.graph.read_entity(repository)
+        source = self.graph.read_entity(repository.key)
         architecture = ArchitectureService(self.graph, self.memory)
+        github = repository.github or (
+            source.source_revision.github_repository if isinstance(source, Repository) and source.source_revision else None
+        )
         conflicts = sorted({key for conflict in package.conflicts
                             for key in (conflict.original_key, conflict.competing_key)})
         decisions = [
             DecisionEvidence(
                 record_key=item.key, title=item.title,
-                implementation=architecture.revision_implementation_for_record(
-                    project, item.key, source, commit,
-                )[:8] if isinstance(source, Repository) and item.key not in conflicts else [],
+                implementation=list({
+                    row.url or row.entity_key: row for row in [
+                        *architecture.revision_implementation_for_record(project, item.key, source, commit),
+                        *self._reviewed_implementation(item.key, github, commit),
+                    ]
+                }.values())[:8] if isinstance(source, Repository) and item.key not in conflicts else [],
             )
             for item in package.relevant_adrs[:4]
         ]
-        named = None
-        if test_name:
-            failures = [failure for failure in run.failures if failure.name == test_name] if run else []
-            named = NamedTestEvidence(
-                name=test_name,
-                status="reported_failure" if failures else "not_reported" if run else "no_exact_run",
-                failure_paths=sorted({failure.source_path for failure in failures if failure.source_path}),
-            )
+        named = self._named_test(run, test_name) if test_name else None
         return ChangeEvidenceBrief(question=question, as_of=package.as_of, decisions=decisions,
                                    conflicting_records=conflicts, named_test=named)
+
+    def _reviewed_implementation(self, record_key, github, commit):
+        if self.memory is None or not github:
+            return []
+        record = self.memory.read_document(record_key)
+        if record is None or record.kind != "adr":
+            return []
+        prefix = f"Implementation evidence: https://github.com/{github}/blob/{commit}/"
+        evidence = []
+        for validation in reversed(record.validation_history):
+            for citation in validation.evidence:
+                if not citation.startswith(prefix):
+                    continue
+                match = re.fullmatch(r"([^?#\s]+)#L[1-9]\d*(?:-L[1-9]\d*)?", citation[len(prefix):])
+                if not match:
+                    continue
+                path = PurePosixPath(unquote(match[1]))
+                if path.is_absolute() or ".." in path.parts or not path.name:
+                    continue
+                evidence.append(GuidanceRevisionEvidence(
+                    entity_key=record_key, name=path.name, path=path.as_posix(),
+                    source=f"Reviewed by {validation.reviewer}", url=citation.removeprefix("Implementation evidence: "),
+                ))
+        return evidence
+
+    @staticmethod
+    def _named_test(run, name):
+        if run is None:
+            return NamedTestEvidence(name=name, status="no_exact_run")
+        matches = [item for item in run.named_tests if item.name == name]
+        if not matches:
+            matches = [item for item in run.named_tests if item.name.endswith(f".{name}")]
+        if len(matches) > 1:
+            return NamedTestEvidence(name=name, status="ambiguous")
+        if matches:
+            item = matches[0]
+            return NamedTestEvidence(name=item.name, status=item.status, source_path=item.source_path,
+                                     url=item.evidence_url or run.evidence_url)
+        failures = [item for item in run.failures if item.name == name or item.name.endswith(f".{name}")]
+        return NamedTestEvidence(
+            name=name, status="reported_failure" if failures else "not_reported",
+            failure_paths=sorted({item.source_path for item in failures if item.source_path}),
+        )
 
     async def _history(
         self, github: httpx.AsyncClient, project: str, view: ChangeView, repo: ChangeRepository,
