@@ -107,6 +107,8 @@ class ProjectEntity(BaseModel):
     started_at: str | None = None
     ended_at: str | None = None
     position: int | None = None
+    owner: str | None = None
+    priority: str | None = None
     reason: str
     decision_links: list[ProjectDecisionLink] = Field(default_factory=list)
 

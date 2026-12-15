@@ -9,6 +9,7 @@ from app.domain.architecture import EntityName, TaskStatus
 from app.domain.models import MemoryKey
 
 GraphEventType = Literal["task.upserted", "task.completed"]
+TRACKER_TASK_FIELDS = {"owner", "priority"}
 
 
 class TaskEvent(BaseModel):
@@ -34,6 +35,8 @@ class TaskUpserted(TaskEvent):
     name: EntityName
     description: str | None = None
     status: TaskStatus | None = None
+    owner: EntityName | None = None
+    priority: EntityName | None = None
 
 
 class TaskCompleted(TaskEvent):

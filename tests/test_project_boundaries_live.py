@@ -85,6 +85,56 @@ def call_mcp(client, headers, name, arguments):
     return message["result"]
 
 
+def test_workspace_shows_tracker_owned_task_fields(application_module, live_projects):
+    from app.domain.architecture import Task, architecture_key
+    from app.domain.exceptions import ArchitectureGraphError
+
+    settings, workspace, _ = live_projects
+    settings = settings.model_copy(update={"graph_event_producer_subject": "admin", "graph_event_project_key": "alpha"})
+    tracker = headers_for(settings, "admin", "write")
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    event = {
+        "event_type": "task.upserted", "event_id": "old-delivery", "project_key": "alpha",
+        "task_key": "tracker-task", "name": "Tracker task", "occurred_at": "2026-01-01T12:00:00Z",
+    }
+    with TestClient(application_module.create_application(settings)) as client:
+        def send(headers=tracker, **updates):
+            return call_mcp(client, headers, "ingest_graph_event", {"event": {**event, **updates}})
+
+        def task_row():
+            response = client.get("/api/review/projects/alpha/workspace", headers=reader)
+            assert response.status_code == 200, response.text
+            return next(row for row in response.json()["items"] if row["key"] == event["task_key"])
+
+        legacy = send()["structuredContent"]
+        journal = workspace.graph._database().collection(workspace.graph._events)
+        receipt = journal.get(architecture_key("tracker-event", "admin", "alpha", "old-delivery"))
+        assert receipt["payload"] == {**event, "description": None, "status": None}
+        assert (task_row()["owner"], task_row()["priority"]) == (None, None)
+
+        values = {"event_id": "assign", "occurred_at": "2026-01-01T13:00:00Z",
+                  "owner": "Platform team", "priority": "P1"}
+        assert send(headers=writer, **values)["isError"]
+        assert send(**values)["structuredContent"]["outcome"] == "applied"
+        assert send()["structuredContent"] == legacy
+        assert send(owner=None)["isError"]
+        assert (task_row()["owner"], task_row()["priority"]) == ("Platform team", "P1")
+
+        with pytest.raises(ArchitectureGraphError, match="managed by the external tracker"):
+            workspace.graph.put_entity(Task(key="tracker-task", name="Tracker task", owner=None))
+        with pytest.raises(ArchitectureGraphError, match="managed by the external tracker"):
+            workspace.graph.put_entity(Task(key="tracker-task", name="Tracker task", priority="P0"))
+        workspace.graph.put_entity(Task(key="tracker-task", name="Local title update"))
+        assert (task_row()["owner"], task_row()["priority"]) == ("Platform team", "P1")
+
+        assert send(event_id="clear-owner", occurred_at="2026-01-01T14:00:00Z", owner=None)["structuredContent"]["outcome"] == "applied"
+        assert send(event_id="late", occurred_at="2026-01-01T13:30:00Z", priority="P0")["structuredContent"]["outcome"] == "ignored_stale"
+        assert (task_row()["owner"], task_row()["priority"]) == (None, "P1")
+        assert send(event_id="clear-priority", occurred_at="2026-01-01T15:00:00Z", priority=None)["structuredContent"]["outcome"] == "applied"
+        assert (task_row()["owner"], task_row()["priority"]) == (None, None)
+
+
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
     from app.domain.architecture import ArchitectureLink
 

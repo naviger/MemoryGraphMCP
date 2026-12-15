@@ -41,6 +41,7 @@ from app.domain.architecture import (
     architecture_key,
 )
 from app.domain.architecture_events import (
+    TRACKER_TASK_FIELDS,
     GraphEvent,
     GraphEventReceipt,
     TaskUpserted,
@@ -196,6 +197,11 @@ class ArangoArchitectureRepository:
                 else:
                     entity = entity.model_copy(update={"created_at": now, "updated_at": now})
             if isinstance(entity, Task):
+                tracker_values = {field: (existing or {}).get(field) for field in TRACKER_TASK_FIELDS}
+                if any(getattr(entity, field) != tracker_values[field]
+                       for field in entity.model_fields_set & TRACKER_TASK_FIELDS):
+                    raise ArchitectureGraphError("Task owner and priority are managed by the external tracker")
+                entity = entity.model_copy(update=tracker_values)
                 if existing:
                     previous_task = Task.model_validate(existing)
                     entity = entity.model_copy(update={
@@ -800,7 +806,8 @@ class ArangoArchitectureRepository:
                 "Event project does not match the configured tracker project"
             )
         key = architecture_key("tracker-event", source, project_key, event.event_id)
-        payload = event.model_dump(mode="json")
+        # Preserve the journal payload of legacy events and retain explicit clears.
+        payload = event.model_dump(mode="json", exclude=TRACKER_TASK_FIELDS - event.model_fields_set)
         with self._transaction(with_events=True, write_edges=True) as transaction:
             journal = transaction.collection(self._events)
             previous_event = journal.get(key)
@@ -843,6 +850,7 @@ class ArangoArchitectureRepository:
                     updates = event.model_dump(
                         include={"name", "description", "status"}, exclude_none=True,
                     )
+                    updates.update(event.model_dump(include=TRACKER_TASK_FIELDS, exclude_unset=True))
                     if "status" in updates:
                         previous = Task.model_validate(task) if task else Task(
                             key=event.task_key, name=event.name
@@ -3172,7 +3180,7 @@ class ArangoArchitectureRepository:
                     RETURN MERGE(KEEP(node, [
                         "name", "entity_type", "source_path", "memory_key",
                         "repository", "repository_key", "role", "qualified_name", "status",
-                        "started_at", "ended_at", "position"
+                        "started_at", "ended_at", "position", "owner", "priority"
                     ]), {
                         key, decision_links, parent_key, created_at: task_created_at,
                         reason: key IN direct ? "Linked to project"
@@ -3209,7 +3217,8 @@ class ArangoArchitectureRepository:
                     LET node = DOCUMENT(@entities, key)
                     SORT node.entity_type, LOWER(node.name), key
                     RETURN MERGE(KEEP(node, ["name", "entity_type", "memory_key", "repository_key",
-                                             "status", "created_at", "started_at", "ended_at", "position"]),
+                                             "status", "created_at", "started_at", "ended_at", "position",
+                                             "owner", "priority"]),
                                  {key, reason: "Project scope"})
             )
             RETURN {entities, dependencies: [], repository_names}

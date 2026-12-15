@@ -383,6 +383,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
           {kind === 'Task' ? <button type="button" className="task-sort-header" onClick={() => setColumn('status')}>State</button> : 'State'}
         </th>
         {kind === 'Task' && <>
+          <th scope="col" title="Reported by the external tracker">Owner</th>
+          <th scope="col" title="Reported by the external tracker">Priority</th>
           <th scope="col">Blocking tasks</th>
           {[['started_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
             <th scope="col" key={field} aria-sort={sort.field === field ? sort.direction : undefined}>
@@ -430,6 +432,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             {Object.entries(STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select> : STATES[item.status] || item.status || '—'}</td>
         {kind === 'Task' && <>
+          <td>{item.owner ?? '—'}</td>
+          <td>{item.priority ?? '—'}</td>
           <td><TaskBlockers blockers={data.task_blockers?.[item.key]} tasksByKey={tasksByKey}
             projectKey={projectKey} navigate={navigate} /></td>
           <td>{stamp(item.started_at)}</td><td>{stamp(item.ended_at)}</td>
