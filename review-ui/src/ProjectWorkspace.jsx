@@ -424,6 +424,10 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         <td>{kind === 'Task' ?
           <DetailLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</DetailLink> :
           <PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink>}
+          {kind === 'Task' && data.task_issue_links?.[item.key] &&
+            <div><a href={data.task_issue_links[item.key].url} target="_blank" rel="noreferrer">
+              GitHub issue #{data.task_issue_links[item.key].number}
+            </a></div>}
           {kind === 'Task' && item.status === 'done' && <div className="muted">Completion evidence in task details</div>}
         </td>
         <td>{kind === 'Task' && data.can_write && item.status !== 'done' ?

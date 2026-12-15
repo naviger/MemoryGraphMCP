@@ -226,8 +226,16 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ))
     if workspace:
         app.include_router(build_agent_settings_router(REVIEW_API_PREFIX, agent_registry))
+        github_issue_links = {}
+        if issue_sync:
+            issue_repository = issue_sync.status.repository
+            github_issue_links[issue_sync.project_key] = {
+                key: {"number": number, "url": f"https://github.com/{issue_repository}/issues/{number}"}
+                for number, key in settings.github_issue_task_map.items()
+            }
         app.include_router(build_workspace_router(
             REVIEW_API_PREFIX, workspace, executor, capture_workers, automatic_capture,
+            github_issue_links=github_issue_links,
         ))
     app.include_router(build_test_run_router(settings, graph_repository))
     app.mount(settings.mcp_mount_path, mcp_app)

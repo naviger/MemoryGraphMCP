@@ -135,6 +135,40 @@ def test_workspace_shows_tracker_owned_task_fields(application_module, live_proj
         assert (task_row()["owner"], task_row()["priority"]) == (None, None)
 
 
+def test_workspace_lists_issue_links_only_for_mapped_tasks_in_the_tracker_project(
+    application_module, live_projects, monkeypatch,
+):
+    settings, workspace, tasks = live_projects
+    unlinked = workspace.create(
+        "alpha", WorkDraft(kind="Task", name="Task without a tracker issue", description="Fixture"), "fixture",
+    )
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "tracker", "graph_event_project_key": "alpha",
+        "github_issue_tracker_repository": "naviger/example",
+        "github_issue_task_map": {10: tasks["alpha"].key, 11: tasks["beta"].key},
+    })
+
+    async def skip_polling(_sync):
+        pass
+
+    monkeypatch.setattr("app.services.github_issues.GitHubIssueSync.run", skip_polling)
+    token = jwt.encode({
+        "sub": "reader", "roles": ["reader"], "mgmcp_projects": {"alpha": "read", "beta": "read"},
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+    }, settings.jwt_secret_key, algorithm="HS256")
+    with TestClient(application_module.create_application(settings)) as client:
+        headers = {"Authorization": f"Bearer {token}"}
+        alpha = client.get("/api/review/projects/alpha/workspace", headers=headers)
+        assert alpha.status_code == 200, alpha.text
+        assert unlinked.key in {task["key"] for task in alpha.json()["items"]}
+        assert alpha.json()["task_issue_links"] == {
+            tasks["alpha"].key: {"number": 10, "url": "https://github.com/naviger/example/issues/10"},
+        }
+        beta = client.get("/api/review/projects/beta/workspace", headers=headers)
+        assert beta.status_code == 200, beta.text
+        assert beta.json()["task_issue_links"] == {}
+
+
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
     from app.domain.architecture import ArchitectureLink
 

@@ -34,7 +34,8 @@ from app.domain.project_workspace import (
 )
 
 
-def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None):
+def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None, *,
+                           github_issue_links=None):
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -62,6 +63,7 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         items = await invoke(workspace.entities, project, False)
         task_keys = [node.key for node in items if node.entity_type == "Task"]
         task_blockers = await invoke(workspace.task_blockers, project, task_keys) if task_keys else {}
+        project_issue_links = (github_issue_links or {}).get(project, {})
         await executor.refresh()
         return {
             "items": [
@@ -69,6 +71,7 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             ],
             "can_write": can_write,
             "task_blockers": task_blockers,
+            "task_issue_links": {key: project_issue_links[key] for key in task_keys if key in project_issue_links},
             "agents": executor.modes(),
             "draft_available": bool(executor.local.url),
         }
