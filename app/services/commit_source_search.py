@@ -160,6 +160,7 @@ def rank_source_windows(files, question, slug, commit, limit):
     candidates = []
     wants_docs = bool(query & {"guidance", "instruction", "policy", "documentation"})
     wants_ci = bool(query & {"ci", "workflow"})
+    wants_mismatch = bool(query & {"different", "mismatch"} or {"belongs", "another"} <= query)
     operation_queries = query & {"filter", "sort"}
     paired_operations = operation_queries if len(operation_queries) > 1 else set()
     for path, hits in row_matches.items():
@@ -201,6 +202,10 @@ def rank_source_windows(files, question, slug, commit, limit):
                 score *= 0.77
             if wants_ci and path.startswith(".github/workflows/"):
                 score *= 1.5
+            if wants_mismatch and backend and len(matched) >= 3 and "!=" in text and "raise " in text:
+                score *= 1.65
+                if any(line.lstrip().startswith("or ") and "!=" in line for line in lines[start:end]):
+                    score *= 1.2
             if python and all(not line.strip() or line.lstrip().startswith(("#", "import ", "from ", '"""'))
                               for line in lines[start:end]):
                 score *= 0.4

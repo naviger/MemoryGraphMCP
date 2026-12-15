@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 import anyio
 import httpx
 
-from app.services.source_excerpts import read_source, targeted_excerpts, verified_excerpts
+from app.services.source_excerpts import read_source, targeted_excerpts, targeted_path, verified_excerpts
 from app.services.changed_lines import capture_index, ranked_ranges
 from app.services.commit_source_search import search_published_commit
 from app.config.settings import Settings
@@ -21,6 +21,7 @@ from app.domain.project_changes import (
     ChangeCI,
     ChangeEvidenceBrief,
     DecisionEvidence,
+    SourceDocumentRange,
     NamedTestEvidence,
     ChangeFile,
     ChangeReview,
@@ -326,10 +327,23 @@ class ProjectChangesService:
             if decision and len(decision) > 480:
                 decision = decision[:479].rsplit(" ", 1)[0] + "…"
             decisions.append(DecisionEvidence(record_key=item.key, title=item.title, status=status, decision=decision,
+                                              document_source=self._adr_document_source(record) if include_decision else None,
                                               implementation=sorted(implementation.values(), key=lambda row: row.review is None)[:8]))
         named = self._named_test(run, test_name) if test_name else None
         return ChangeEvidenceBrief(question=question, as_of=package.as_of, decisions=decisions,
                                    conflicting_records=conflicts, named_test=named)
+
+    @staticmethod
+    def _adr_document_source(record):
+        if not record or record.kind != "adr" or not record.source or len(record.source) > 500:
+            return None
+        source = record.source
+        if not source.lower().endswith((".md", ".rst")) or not targeted_path(source) or ":" in source:
+            return None
+        lines = record.content.splitlines()
+        if not lines or not lines[0].startswith("# "):
+            return None
+        return SourceDocumentRange(path=source, heading=lines[0], end=min(len(lines), 18))
 
     def _reviewed_implementation(self, record, record_key, github, commit):
         if not github or record is None or record.kind != "adr":
