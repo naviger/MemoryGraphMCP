@@ -212,3 +212,30 @@ def test_named_results_preserve_outcome_and_refuse_ambiguous_match():
     assert lookup(run, "test_b.test_policy").status == "skipped"
     assert lookup(run, "test_policy").status == "ambiguous"
     assert lookup(run, "test_absent").status == "not_reported"
+
+
+async def test_historical_change_evidence_uses_the_published_diff_when_ranges_are_missing(monkeypatch):
+    from app.domain.project_changes import ChangeFile, ChangeRepository
+
+    class Graph:
+        def read_entity(self, key):
+            return Repository(key=key, name="Primary", role="source")
+
+    calls = []
+
+    async def read(client, url, headers=None):
+        calls.append(url)
+        return ("diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n"
+                "@@ -2 +2 @@\n-old()\n+new()\n")
+
+    async def excerpts(*args):
+        return []
+
+    monkeypatch.setattr(project_changes, "read_source", read)
+    monkeypatch.setattr(project_changes, "verified_excerpts", excerpts)
+    svc = project_changes.ProjectChangesService(Settings(_env_file=None, auth_required=False), Graph())
+    repo = ChangeRepository(key="primary", name="Primary", github="example/primary")
+    for files in ([], [ChangeFile(path="app/main.py")]):
+        links, _ = await svc._locations(repo, _HEAD, "new behavior", files, False)
+        assert links == [f"https://github.com/example/primary/blob/{_HEAD}/app/main.py#L2-L2"]
+    assert calls == [f"https://github.com/example/primary/commit/{_HEAD}.diff"] * 2

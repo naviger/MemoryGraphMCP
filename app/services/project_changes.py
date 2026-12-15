@@ -9,8 +9,8 @@ from urllib.parse import quote, unquote
 import anyio
 import httpx
 
-from app.services.source_excerpts import verified_excerpts
-from app.services.changed_lines import ranked_ranges
+from app.services.source_excerpts import read_source, verified_excerpts
+from app.services.changed_lines import capture_index, ranked_ranges
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
@@ -115,7 +115,7 @@ class ProjectChangesService:
         files, partial = await anyio.to_thread.run_sync(
             self.graph.captured_change_files, project, repo.key, commit,
         )
-        captured_files = files
+        captured_files, capture_partial = files, partial
         source = "capture" if files else "unavailable"
         if repo.github and (not files or partial):
             headers = {"Accept": "application/vnd.github+json"}
@@ -139,7 +139,7 @@ class ProjectChangesService:
         )
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
         if brief is not None:
-            brief.changed_lines, brief.source_excerpts = await self._locations(repo, commit, question, captured_files)
+            brief.changed_lines, brief.source_excerpts = await self._locations(repo, commit, question, captured_files, capture_partial)
         return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
                             files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
 
@@ -158,18 +158,24 @@ class ProjectChangesService:
             return None
         runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
-        files, _ = await anyio.to_thread.run_sync(self.graph.captured_change_files, project, repo.key, commit)
-        locations, excerpts = await self._locations(repo, commit, question, files)
+        files, partial = await anyio.to_thread.run_sync(self.graph.captured_change_files, project, repo.key, commit)
+        locations, excerpts = await self._locations(repo, commit, question, files, partial)
         if brief is not None:
             brief.source_excerpts = excerpts
         return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations}
 
-    async def _locations(self, repo, commit, question, files):
+    async def _locations(self, repo, commit, question, files, partial):
         root = await anyio.to_thread.run_sync(self.graph.read_entity, repo.key)
         slug = repo.github or (root.source_revision.github_repository
                                if isinstance(root, Repository) and root.source_revision else None)
         locations = []
         ranked = ranked_ranges(files, question)
+        if slug and _SLUG.fullmatch(slug) and (partial or not ranked):
+            published = await self._published_ranges(slug, commit)
+            if published:
+                indexed = {file.path: file for file in files if file.line_index or file.line_ranges}
+                indexed.update((file.path, file) for file in published)
+                ranked = ranked_ranges(indexed.values(), question)
         for file, start, end in ranked:
             reference = f"{quote(file.path)}#L{start}-L{end}"
             if slug and _SLUG.fullmatch(slug) and file.published_commit_url == f"https://github.com/{slug}/commit/{commit}":
@@ -177,6 +183,24 @@ class ProjectChangesService:
             locations.append(reference)
         excerpts = await verified_excerpts(slug, commit, ranked, question, self.settings.ci_github_read_token) if slug and _SLUG.fullmatch(slug) else []
         return locations, excerpts
+
+    async def _published_ranges(self, slug, commit):
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            return []
+        url = f"https://github.com/{slug}/commit/{commit}"
+        async with httpx.AsyncClient(timeout=5) as github:
+            diff = await read_source(github, url + ".diff")
+            token = self.settings.ci_github_read_token
+            if diff is None and token:
+                diff = await read_source(
+                    github, f"https://api.github.com/repos/{slug}/commits/{commit}",
+                    {"Accept": "application/vnd.github.diff", "Authorization": f"Bearer {token.get_secret_value()}"},
+                )
+        if not diff:
+            return []
+        paths = re.findall(r"^\+\+\+ b/([^\n]+)$", diff, re.M)
+        return [ChangeFile(path=path, line_index=index, published_commit_url=url)
+                for path, index in capture_index(diff, paths).items()]
 
     async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
         run = runs.get(commit)
