@@ -504,6 +504,11 @@ It polls every five minutes by default; set `MGMCP_GITHUB_ISSUE_TRACKER_INTERVAL
 to change the interval. For private repositories, the configured GitHub read token
 (`MGMCP_CI_GITHUB_READ_TOKEN`) also needs Issues read access. Project Overview
 shows the mapping count, last poll, and any issues that could not be synced.
+Project writers can link an existing issue from the task row. To let them also
+create issues there, set `MGMCP_GITHUB_ISSUE_TRACKER_WRITE_TOKEN` to a token with
+Issues write access on the configured repository. The app publishes the title and
+description shown in the issue form. Links added in the UI are stored in ArangoDB
+and picked up automatically by the tracker poller.
 
 Project Overview shows tracker configuration status and the last ten receipts
 in processing order. It links to tasks still associated with the project and

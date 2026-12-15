@@ -25,6 +25,7 @@ from app.domain.project_workspace import (
     ConformanceFinding,
     FindingGroup,
     FindingGrouping,
+    GitHubIssueAction,
     RecommendAgent,
     StartExecution,
     TaskEdit,
@@ -35,7 +36,7 @@ from app.domain.project_workspace import (
 
 
 def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None, *,
-                           github_issue_links=None):
+                           issue_sync=None):
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -63,7 +64,8 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         items = await invoke(workspace.entities, project, False)
         task_keys = [node.key for node in items if node.entity_type == "Task"]
         task_blockers = await invoke(workspace.task_blockers, project, task_keys) if task_keys else {}
-        project_issue_links = (github_issue_links or {}).get(project, {})
+        tracker = issue_sync if issue_sync and issue_sync.project_key == project else None
+        project_issue_links = await invoke(tracker.workspace_links) if tracker else {}
         await executor.refresh()
         return {
             "items": [
@@ -72,6 +74,8 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             "can_write": can_write,
             "task_blockers": task_blockers,
             "task_issue_links": {key: project_issue_links[key] for key in task_keys if key in project_issue_links},
+            "task_issue_actions": {"repository": tracker.repository, "can_create": tracker.can_create}
+            if tracker and can_write else None,
             "agents": executor.modes(),
             "draft_available": bool(executor.local.url),
         }
@@ -114,6 +118,23 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     async def create(project: MemoryKey, draft: WorkDraft, request: Request):
         actor = authorize(project, request, write=True)
         return await invoke(workspace.create, project, draft, actor)
+
+    @router.post("/{project}/workspace/tasks/{task}/github-issue")
+    async def save_task_issue(project: MemoryKey, task: MemoryKey, data: GitHubIssueAction, request: Request):
+        actor = authorize(project, request, write=True)
+        if not issue_sync or issue_sync.project_key != project:
+            raise HTTPException(404, "GitHub issue tracking is not configured for this project")
+        await invoke(workspace.task, project, task)
+        try:
+            return await issue_sync.save_task_issue(task, actor, data)
+        except ArchitectureGraphError as error:
+            raise HTTPException(409, str(error)) from error
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code == 404 and data.action == "link":
+                raise HTTPException(404, "GitHub issue was not found in the configured repository") from error
+            raise HTTPException(502, "GitHub could not process the issue request") from error
+        except (httpx.HTTPError, ValueError) as error:
+            raise HTTPException(502, "GitHub did not confirm the request. Check GitHub before retrying.") from error
 
     @router.get("/{project}/adr-conformance-findings")
     async def conformance_findings(project: MemoryKey, request: Request, response: Response):

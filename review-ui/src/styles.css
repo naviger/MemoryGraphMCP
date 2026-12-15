@@ -591,6 +591,8 @@ select {
 .workspace-filter fieldset input { width: auto; }
 .workspace-table { margin-bottom: 1rem; }
 .workspace-table .workspace-actions { margin: 0; }
+.task-issue-actions summary { cursor: pointer; }
+.task-issue-actions form { min-width: 12rem; }
 .workspace-blockers { margin: 0; padding-inline-start: 1.1rem; }
 
 .execution-layout {

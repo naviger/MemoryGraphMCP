@@ -798,6 +798,55 @@ class ArangoArchitectureRepository:
                     owners.add(node["_key"])
         return owners
 
+    def github_issue_task_links(self, project: str, repository: str) -> dict[int, str]:
+        rows = self._database().collection(self._events).find({
+            "event_type": "github_issue_link", "project_key": project, "repository": repository,
+        })
+        return {row["issue_number"]: row["task_key"] for row in rows if row["issue_number"] is not None}
+
+    def save_github_issue_task_link(
+        self, project: str, repository: str, task: str, actor: str, configured: dict[int, str],
+        number: int | None = None, *, allow_reserved: bool = False,
+    ) -> int | None:
+        key = architecture_key("github-issue-link", project, repository, task)
+        with self._transaction(with_events=True, read_edges=True) as tx:
+            nodes = tx.collection(self._entities)
+            self._require_entity_type(nodes, task, "Task")
+            if self._direct_projects(nodes, tx.collection(self._edges), task) != {project}:
+                raise ArchitectureGraphError("Task is outside the configured tracker project")
+            if number and number in configured and configured[number] != task:
+                raise ArchitectureGraphError("GitHub issue is already linked to another task")
+            existing_number = next((n for n, target in configured.items() if target == task), None)
+            journal = tx.collection(self._events)
+            previous = journal.get(key)
+            if existing_number is None and previous:
+                existing_number = previous["issue_number"]
+            if existing_number is not None:
+                if existing_number == number:
+                    return number
+                raise ArchitectureGraphError("Task already has a GitHub issue")
+            if previous and (number is None or not allow_reserved):
+                raise ArchitectureGraphError("An issue creation was requested. Find its GitHub issue and link it here.")
+            if number is not None and any(journal.find({
+                "event_type": "github_issue_link", "project_key": project,
+                "repository": repository, "issue_number": number,
+            })):
+                raise ArchitectureGraphError("GitHub issue is already linked to another task")
+            journal.insert({
+                "_key": key, "event_type": "github_issue_link", "project_key": project,
+                "repository": repository, "task_key": task, "issue_number": number, "recorded_by": actor,
+                "recorded_at": datetime.now(UTC).isoformat(),
+            }, overwrite_mode="replace")
+            return number
+
+    def cancel_github_issue_reservation(self, project: str, repository: str, task: str) -> None:
+        key = architecture_key("github-issue-link", project, repository, task)
+        with self._transaction(with_events=True, with_entities=False) as tx:
+            journal = tx.collection(self._events)
+            row = journal.get(key)
+            if row and row["issue_number"] is None:
+                journal.delete(key)
+
     def ingest_event(
         self, source: str, project_key: str, event: GraphEvent, *, attribution_only: bool = False,
     ) -> GraphEventReceipt:
