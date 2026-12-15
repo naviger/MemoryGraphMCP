@@ -483,8 +483,11 @@ The configured producer can submit `task.upserted` and `task.completed` using
 `ingest_graph_event` and retrieve receipts with `get_graph_event`.
 
 Each event includes `project_key`, `task_key`, `event_id`, and a timezone-aware
-`occurred_at`. An upsert includes `name` and may include `description` and
-`status`. New tasks, their ownership links, and receipts are written together.
+`occurred_at`. An upsert includes `name` and may include `description`,
+`status`, `owner`, and `priority`. Send owner and priority as tracker display
+labels. Omit either field to preserve its current value or send `null` to clear it.
+Project Overview displays both fields as read-only tracker data.
+New tasks, their ownership links, and receipts are written together.
 Existing tasks must link directly and exclusively to that project through a
 `defines`, `related_to`, or `references` edge. Replaying the same payload returns
 its original receipt. Reusing its ID with a different payload is rejected.

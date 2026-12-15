@@ -288,6 +288,8 @@ TaskStatus = Literal["open", "in_progress", "done", "cancelled"]
 class Task(ArchitectureNode):
     entity_type: Literal["Task"] = "Task"
     status: TaskStatus = "open"
+    owner: EntityName | None = None
+    priority: EntityName | None = None
     created_at: AwareDatetime | None = None
     started_at: AwareDatetime | None = None
     ended_at: AwareDatetime | None = None
