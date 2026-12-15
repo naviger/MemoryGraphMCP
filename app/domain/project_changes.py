@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
 from app.domain.project_guidance import GuidanceRevisionEvidence
 
@@ -97,6 +97,22 @@ class NamedTestEvidence(BaseModel):
     source_path: str | None = None
     url: str | None = None
     failure_paths: list[str] = Field(default_factory=list)
+
+
+class SourceExcerptTarget(BaseModel):
+    path: Annotated[str, StringConstraints(min_length=1, max_length=500)]
+    start: int | None = Field(default=None, ge=1)
+    end: int | None = Field(default=None, ge=1)
+    match: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=200)] | None = None
+
+    @model_validator(mode="after")
+    def validate_location(self):
+        if self.match is not None:
+            if self.start is not None or self.end is not None or "\n" in self.match or "\r" in self.match:
+                raise ValueError("Supply one single-line literal match or an explicit line range")
+        elif self.start is None or self.end is None or not self.start <= self.end < self.start + 24:
+            raise ValueError("Supply a one-based line range of at most 24 lines")
+        return self
 
 
 class VerifiedSourceExcerpt(BaseModel):

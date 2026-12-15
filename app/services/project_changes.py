@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 import anyio
 import httpx
 
-from app.services.source_excerpts import read_source, verified_excerpts
+from app.services.source_excerpts import read_source, targeted_excerpts, verified_excerpts
 from app.services.changed_lines import capture_index, ranked_ranges
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
@@ -194,10 +194,32 @@ class ProjectChangesService:
             brief.source_excerpts = excerpts
         return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations}
 
-    async def _locations(self, repo, commit, question, files, partial):
+    async def exact_commit_ci(self, project, repository, commit):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
+        _, ci = self._recorded_ci(project, repo, commit, runs)
+        return ci
+
+    async def read_source_excerpts(self, project, repository, commit, targets):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        slug = await self._github_slug(repo)
+        if not slug:
+            raise LookupError("No GitHub source is configured for this repository")
+        return await targeted_excerpts(slug, commit, targets, self.settings.ci_github_read_token)
+
+    async def _github_slug(self, repo):
+        if repo.github:
+            return repo.github
         root = await anyio.to_thread.run_sync(self.graph.read_entity, repo.key)
-        slug = repo.github or (root.source_revision.github_repository
-                               if isinstance(root, Repository) and root.source_revision else None)
+        slug = root.source_revision.github_repository if isinstance(root, Repository) and root.source_revision else None
+        return slug if slug and _SLUG.fullmatch(slug) else None
+
+    async def _locations(self, repo, commit, question, files, partial):
+        slug = await self._github_slug(repo)
         locations = []
         ranked = ranked_ranges(files, question)
         if slug and _SLUG.fullmatch(slug) and (partial or not ranked):
@@ -232,7 +254,8 @@ class ProjectChangesService:
         return [ChangeFile(path=path, line_index=index, published_commit_url=url)
                 for path, index in capture_index(diff, paths).items()]
 
-    async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
+    @staticmethod
+    def _recorded_ci(project, repo, commit, runs):
         run = runs.get(commit)
         ci = None
         if run and (run.project_key != project or run.repository_key != repo.key
@@ -246,6 +269,10 @@ class ProjectChangesService:
                 run_id=run.run_id, status=run.status, url=url, finished_at=run.finished_at,
                 counts_reported=run.counts_reported, passed=run.passed, failed=run.failed, skipped=run.skipped,
             )
+        return run, ci
+
+    async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
+        run, ci = self._recorded_ci(project, repo, commit, runs)
         brief = None
         if question and self.context_packages is not None:
             package, _, _ = await self.context_packages.build(

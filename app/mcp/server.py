@@ -69,7 +69,7 @@ def build_mcp_server(
                 if workspace is not None else ""
             )
             + (
-                "For project search start with search_project_passages. For exact commit evidence use get_change_evidence directly. "
+                "For project search start with search_project_passages. For an exact CI result use get_exact_commit_ci. For an exact source passage use read_source_excerpts. For combined change evidence use get_change_evidence. "
                 "Use verified source_excerpts as pinned source. Open changed_lines or search when a requested behavior still lacks evidence. "
                 "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "

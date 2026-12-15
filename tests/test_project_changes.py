@@ -281,3 +281,30 @@ async def test_deployment_receipts_match_the_exact_revision_repository_and_compo
     assert not (await svc.deployment_receipts("project", "repo", _HEAD, "unknown"))["receipts"]
     with pytest.raises(LookupError):
         await svc.deployment_receipts("project", "other", _HEAD, component)
+
+
+async def test_ci_only_reuses_exact_scope_and_skips_source_and_context_queries():
+    class Graph:
+        def read_entity(self, key):
+            return Project(key=key, name="Example")
+
+        def project_source_repositories(self, project):
+            return [Repository(key="repo", name="Repo", role="source")]
+
+        def change_test_runs(self, project, repository, commits):
+            assert (project, repository, commits) == ("project", "repo", [_HEAD])
+            return {_HEAD: run}
+
+    run = TestRun(project_key="project", repository_key="repo", commit=_HEAD,
+                  run_id="42:1", finished_at=_DATE, status="passed",
+                  passed=2, failed=0, skipped=0, failures=[])
+    settings = Settings(_env_file=None, auth_required=False, github_change_repositories="repo=example/repo")
+    service = project_changes.ProjectChangesService(settings, Graph())
+    result = await service.exact_commit_ci("project", "repo", _HEAD)
+    assert (result.status, result.url) == ("passed", "https://github.com/example/repo/actions/runs/42/attempts/1")
+    for field, value in [("revision_basis", "pr_head"), ("commit", _MERGE),
+                         ("project_key", "elsewhere"), ("repository_key", "other")]:
+        original = getattr(run, field)
+        setattr(run, field, value)
+        assert await service.exact_commit_ci("project", "repo", _HEAD) is None
+        setattr(run, field, original)
