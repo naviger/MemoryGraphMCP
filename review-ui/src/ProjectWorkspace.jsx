@@ -271,6 +271,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
   const tasks = (data?.items || []).filter((item) => item.entity_type === 'Task');
   tasks.sort((left, right) =>
     (left.position ?? Infinity) - (right.position ?? Infinity) || left.key.localeCompare(right.key));
+  const tasksByKey = new Map(tasks.map((task) => [task.key, task]));
   const taskPositions = new Map(tasks.map((item, index) => [item.key, index + 1]));
   const items = (data?.items || []).filter((item) => item.entity_type === kind && (kind !== 'Task' || states.includes(item.status)));
   if (kind === 'Task') items.sort((left, right) => {
@@ -382,6 +383,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
           {kind === 'Task' ? <button type="button" className="task-sort-header" onClick={() => setColumn('status')}>State</button> : 'State'}
         </th>
         {kind === 'Task' && <>
+          <th scope="col">Blocking tasks</th>
           {[['started_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
             <th scope="col" key={field} aria-sort={sort.field === field ? sort.direction : undefined}>
               <button type="button" className="task-sort-header" onClick={() => setColumn(field)}>{label}</button>
@@ -428,6 +430,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             {Object.entries(STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select> : STATES[item.status] || item.status || '—'}</td>
         {kind === 'Task' && <>
+          <td><TaskBlockers blockers={data.task_blockers?.[item.key]} tasksByKey={tasksByKey}
+            projectKey={projectKey} navigate={navigate} /></td>
           <td>{stamp(item.started_at)}</td><td>{stamp(item.ended_at)}</td>
           <td><button type="button" className="button outlined"
             onClick={() => setEditor({ type: 'execution', task: item })}>History</button></td>
@@ -435,6 +439,20 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}
   </section>;
+}
+
+function TaskBlockers({ blockers, tasksByKey, projectKey, navigate }) {
+  if (!blockers) return '—';
+  const visible = blockers.keys.map((key) => tasksByKey.get(key)).filter(Boolean);
+  return <ul className="workspace-blockers">
+    {visible.map((task) => <li key={task.key}>
+      <DetailLink destination="entities" entityKey={task.key} navigate={navigate} scope={{ projectKey }}>
+        {task.name}
+      </DetailLink>
+      {' · '}{STATES[task.status]}
+    </li>)}
+    {(blockers.unavailable || visible.length !== blockers.keys.length) && <li>Some blocker details unavailable</li>}
+  </ul>;
 }
 
 function elapsed(value) {

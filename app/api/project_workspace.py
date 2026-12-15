@@ -60,12 +60,15 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             actor and (not access or access.unrestricted or access.grants.get(project) == "write")
         )
         items = await invoke(workspace.entities, project, False)
+        task_keys = [node.key for node in items if node.entity_type == "Task"]
+        task_blockers = await invoke(workspace.task_blockers, project, task_keys) if task_keys else {}
         await executor.refresh()
         return {
             "items": [
                 node for node in items if node.entity_type in {"Task", "Goal", "Risk", "Constraint"}
             ],
             "can_write": can_write,
+            "task_blockers": task_blockers,
             "agents": executor.modes(),
             "draft_available": bool(executor.local.url),
         }

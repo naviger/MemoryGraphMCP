@@ -85,6 +85,35 @@ def call_mcp(client, headers, name, arguments):
     return message["result"]
 
 
+def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink
+
+    settings, workspace, tasks = live_projects
+    task = tasks["alpha"]
+    blocker = workspace.create("alpha", WorkDraft(kind="Task", name="Build prerequisite", description="Fixture"),
+                               "fixture")
+    dependent = workspace.create("alpha", WorkDraft(kind="Task", name="Downstream", description="Fixture"),
+                                 "fixture")
+    for left, right, kind, source in (
+        (task, blocker, "blocked_by", "fixture"),
+        (blocker, task, "blocks", "second-fixture"),
+        (dependent, task, "blocked_by", "fixture"),
+        (task, tasks["beta"], "blocked_by", "fixture"),
+    ):
+        workspace.graph.put_link(ArchitectureLink(source_key=left.key, target_key=right.key,
+                                                  relationship_type=kind, source=source))
+    reader = headers_for(settings, "reader", "read")
+    with TestClient(application_module.create_application(settings)) as client:
+        response = client.get("/api/review/projects/alpha/workspace", headers=reader)
+        assert response.status_code == 200, response.text
+        assert response.json().get("task_blockers") == {
+            task.key: {"keys": [blocker.key], "unavailable": True},
+            dependent.key: {"keys": [task.key], "unavailable": False},
+        }
+        assert tasks["beta"].key not in response.text
+        assert client.get("/api/review/projects/beta/workspace", headers=reader).status_code == 403
+
+
 def test_project_grants_at_http_and_mcp_boundaries(application_module, live_projects):
     settings, workspace, tasks = live_projects
     alpha, beta = tasks["alpha"], tasks["beta"]
