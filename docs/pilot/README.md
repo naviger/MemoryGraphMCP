@@ -132,3 +132,9 @@ commit. They identify what changed at that revision. Decision-specific
 implementation evidence continues to require a verified relationship to the ADR.
 Local commits use repository-relative line references until GitHub confirms the commit.
 Deleted lines and files without usable hunks have no post-change line citation.
+
+For a question about one commit, the MCP and HTTP Change Review briefs include
+up to eight changed-line citations. New captures keep searchable ranges from
+complete hunks, including later edits in a file. Selection matches question
+terms to changed code and paths before limiting the response. Existing
+captures without the search index can still return their saved ranges.

@@ -27,6 +27,14 @@ function EvidenceBrief({ brief, projectKey, navigate }) {
   return <section aria-label="Decision and test evidence">
     <h4>Decision and test evidence</h4>
     <p>{brief.question} · Decision status as of {brief.as_of} (UTC)</p>
+    {brief.changed_lines?.length > 0 && <>
+      <h5>Changed lines matching this question</h5>
+      <ul>{brief.changed_lines.map((reference) => <li key={reference}>
+        {reference.startsWith('https://github.com/')
+          ? <a href={reference} target="_blank" rel="noreferrer">{reference.replace(/^https:\/\/github\.com\/[^/]+\/[^/]+\/blob\/[^/]+\//, '')}</a>
+          : <code>{reference}</code>}
+      </li>)}</ul>
+    </>}
     {brief.decisions.length ? <ul>{brief.decisions.map((decision) => {
       const href = `/records/${encodeURIComponent(decision.record_key)}?project=${encodeURIComponent(projectKey)}`;
       return <li key={decision.record_key}>
