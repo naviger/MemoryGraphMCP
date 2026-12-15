@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import date
 
 import pytest
 
@@ -174,3 +175,42 @@ async def test_compact_project_passages_and_scope():
             await mcp.tools["read_source_excerpts"]("other", "r", "a"*40, [])
     finally:
         current_project_access.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_combined_source_and_review_uses_complete_pinned_review_span():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.mcp.tools.evidence import CommitEvidenceRequest, register_evidence_tools
+
+    sha = "a" * 40
+    path = "app/retention.py"
+    review = SimpleNamespace(model_dump=lambda **kwargs: {"reviewed_by": "reviewer"})
+    citation = SimpleNamespace(url=f"https://github.com/org/repo/blob/{sha}/{path}#L10-L36", review=review)
+    decision = SimpleNamespace(record_key="adr", status="accepted", title="Retention", decision=None,
+                               implementation=[citation])
+    changes = SimpleNamespace(
+        exact_commit_adrs=AsyncMock(return_value=SimpleNamespace(
+            as_of=date(2026, 1, 1), decisions=[decision], conflicting_records=[],
+        )),
+        read_source_excerpts=AsyncMock(return_value=[
+            {"path": path, "start": 10, "end": 33, "status": "verified"},
+            {"path": path, "start": 34, "end": 36, "status": "verified"},
+        ]),
+        search_commit_source=AsyncMock(return_value=[]),
+    )
+    mcp = MinimalMCP()
+    register_evidence_tools(mcp, changes, AsyncMock())
+    tool = mcp.tools["search_commit_source"]
+    request = CommitEvidenceRequest(kind="adr", adr_question="retention policy")
+    result = await tool("p", "r", sha, "retention code", evidence=request)
+    targets = changes.read_source_excerpts.await_args.args[-1]
+    assert [(t.path, t.start, t.end) for t in targets] == [(path, 10, 33), (path, 34, 36)]
+    assert result["adr"]["decisions"][0]["record"] == "adr"
+    assert result["status"] == "verified"
+    changes.search_commit_source.assert_not_awaited()
+    changes.read_source_excerpts.return_value[1]["status"] = "source_unavailable"
+    result = await tool("p", "r", sha, "retention code", evidence=request)
+    assert result["status"] == "no_match" and "adr" in result
+    changes.search_commit_source.assert_awaited_once()

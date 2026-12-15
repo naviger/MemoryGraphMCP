@@ -76,7 +76,8 @@ class NoRedirect(HTTPRedirectHandler):
 PINNED_SOURCE_GUIDANCE = (
     "For read-only questions about a published commit, start with search_commit_source using the "
     "project key, repository key, and requested commit. Its numbered excerpts are direct source "
-    "evidence. Look up CI, deployment, and ADR records separately as needed. For an unsupported "
+    "evidence. When the answer also needs one project record, set evidence.kind to ci, deployment, "
+    "or adr in the same call. Supply the deployment component if requested. For an unsupported "
     "claim, use a known path or line range, then fall back to Git if the tool cannot supply it. "
     "Use the checkout directly for unpublished or working-tree changes."
 )
