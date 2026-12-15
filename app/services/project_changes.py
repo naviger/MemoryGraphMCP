@@ -158,13 +158,17 @@ class ProjectChangesService:
         slug = repo.github or (root.source_revision.github_repository
                                if isinstance(root, Repository) and root.source_revision else None)
         locations = []
-        if slug and _SLUG.fullmatch(slug):
-            terms = set(re.findall(r"[a-z0-9]+", question.lower()))
-            def relevance(file):
-                return -len(terms.intersection(re.findall(r"[a-z0-9]+", file.path.lower())))
-            for file in sorted(files, key=relevance):
-                for start, end in file.line_ranges:
-                    locations.append(f"https://github.com/{slug}/blob/{commit}/{quote(file.path)}#L{start}-L{end}")
+        terms = set(re.findall(r"[a-z0-9]+", question.lower()))
+
+        def relevance(file):
+            return -len(terms.intersection(re.findall(r"[a-z0-9]+", file.path.lower())))
+
+        for file in sorted(files, key=relevance):
+            for start, end in file.line_ranges:
+                reference = f"{quote(file.path)}#L{start}-L{end}"
+                if slug and _SLUG.fullmatch(slug) and file.published_commit_url == f"https://github.com/{slug}/commit/{commit}":
+                    reference = f"https://github.com/{slug}/blob/{commit}/{reference}"
+                locations.append(reference)
         return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations[:32]}
 
     async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):

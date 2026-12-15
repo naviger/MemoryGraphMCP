@@ -1284,5 +1284,9 @@ def test_exact_changed_lines_are_scoped_and_replayable(live_projects):
     assert capture.commit("alpha", key, commit).key == first.key
     files, _ = graph.captured_change_files("alpha", key, sha)
     assert [(file.path, file.line_ranges) for file in files] == [("app/core.py", [(9, 9)])]
+    assert files[0].published_commit_url is None
+    url = f"https://github.com/example/source/commit/{sha}"
+    graph.confirm_github_commit("alpha", first.key, url)
+    assert graph.captured_change_files("alpha", key, sha)[0][0].published_commit_url == url
     assert graph.captured_change_files("beta", key, sha)[0] == []
     assert graph.captured_change_files("alpha", key, "d" * 40)[0] == []
