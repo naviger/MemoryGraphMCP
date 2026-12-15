@@ -493,6 +493,18 @@ Existing tasks must link directly and exclusively to that project through a
 its original receipt. Reusing its ID with a different payload is rejected.
 Events at or before the last applied time are recorded without changing the task.
 
+For GitHub Issues, set `MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY=owner/repo` and
+`MGMCP_GITHUB_ISSUE_TASK_MAP` to a JSON object such as `{"123":"existing-task-key"}`.
+Use only confirmed issue-to-task matches. An empty mapping makes no changes.
+The poller reads assignee logins and a single `priority:` label, such as
+`priority:P1`. Multiple priority labels are flagged and leave priority alone.
+Removing all assignees or the priority label clears the corresponding field.
+It updates only these two fields on existing tasks in the configured tracker project.
+It polls every five minutes by default; set `MGMCP_GITHUB_ISSUE_TRACKER_INTERVAL`
+to change the interval. For private repositories, the configured GitHub read token
+(`MGMCP_CI_GITHUB_READ_TOKEN`) also needs Issues read access. Project Overview
+shows the mapping count, last poll, and any issues that could not be synced.
+
 Project Overview shows tracker configuration status and the last ten receipts
 in processing order. It links to tasks still associated with the project and
 labels stale events. Readers can inspect activity through the Review UI.

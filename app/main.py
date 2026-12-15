@@ -37,6 +37,7 @@ from app.services.capture_worker import CaptureWorker
 from app.services.context_package import ContextPackageService
 from app.services.effectiveness import EffectivenessService
 from app.services.embeddings import EmbeddingService
+from app.services.github_issues import GitHubIssueSync
 from app.services.github_test_runs import GitHubBranchHead, poll_test_runs
 from app.services.ingestion_service import MemoryIngestionService
 from app.services.knowledge_base import StaticKnowledgeBase
@@ -64,6 +65,11 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     embedding_service = EmbeddingService.from_settings(settings)
     embedding_probe_lock = anyio.Lock()
     graph_repository = getattr(repository, "architecture", None)
+    issue_sync = (
+        GitHubIssueSync(settings, graph_repository, settings.github_issue_tracker_repository,
+                        settings.graph_event_project_key)
+        if graph_repository and settings.github_issue_tracker_repository and settings.graph_event_project_key else None
+    )
     scoped = ScopedRepositories(repository) if settings.project_authorization_required else None
     request_memory = scoped.memory if scoped else repository
     request_graph = scoped.graph if scoped else graph_repository
@@ -138,6 +144,8 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         )
         logger.info("memorygraphmcp_starting", environment=settings.environment, embedding_status=embedding_status)
         async with anyio.create_task_group() as background:
+            if issue_sync:
+                background.start_soon(issue_sync.run)
             if graph_repository and all((
                 settings.ci_github_repository, settings.ci_project_key,
                 settings.ci_repository_key,
@@ -203,6 +211,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ci_project_key=settings.ci_project_key,
         ci_head=ci_head.current,
         tracker_project_key=settings.graph_event_project_key,
+        github_issue_sync=(lambda: issue_sync.status) if issue_sync else None,
         ci_repository_key=settings.ci_repository_key,
         test_fixes=TestFixService(settings, request_graph, request_memory)
         if graph_repository else None,

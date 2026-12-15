@@ -799,8 +799,10 @@ class ArangoArchitectureRepository:
         return owners
 
     def ingest_event(
-        self, source: str, project_key: str, event: GraphEvent,
+        self, source: str, project_key: str, event: GraphEvent, *, attribution_only: bool = False,
     ) -> GraphEventReceipt:
+        if attribution_only and not isinstance(event, TaskUpserted):
+            raise ArchitectureGraphError("Tracker attribution requires a task upsert")
         if event.project_key != project_key:
             raise ArchitectureGraphError(
                 "Event project does not match the configured tracker project"
@@ -820,6 +822,8 @@ class ArangoArchitectureRepository:
             edges = transaction.collection(self._edges)
             self._require_entity_type(nodes, project_key, "Project")
             task = nodes.get(event.task_key)
+            if attribution_only and task is None:
+                raise ArchitectureGraphError("Tracker attribution requires an existing task")
             if task is not None and (
                 task["entity_type"] != "Task"
                 or self._direct_projects(nodes, edges, event.task_key) != {project_key}
@@ -847,10 +851,11 @@ class ArangoArchitectureRepository:
             if not stale:
                 affected.append(event.task_key)
                 if isinstance(event, TaskUpserted):
-                    updates = event.model_dump(
-                        include={"name", "description", "status"}, exclude_none=True,
-                    )
-                    updates.update(event.model_dump(include=TRACKER_TASK_FIELDS, exclude_unset=True))
+                    updates = event.model_dump(include=TRACKER_TASK_FIELDS, exclude_unset=True)
+                    if not attribution_only:
+                        updates.update(event.model_dump(
+                            include={"name", "description", "status"}, exclude_none=True,
+                        ))
                     if "status" in updates:
                         previous = Task.model_validate(task) if task else Task(
                             key=event.task_key, name=event.name

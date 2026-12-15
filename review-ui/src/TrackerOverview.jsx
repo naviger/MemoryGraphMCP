@@ -29,6 +29,7 @@ export default function TrackerOverview({ projectKey, token, active, navigate, o
 
   const events = data?.recent_events ?? [];
   const last = events[0];
+  const sync = data?.github_issue_sync;
   return <>
     <section className="detail">
       <h3>Tracker Status</h3>
@@ -36,6 +37,13 @@ export default function TrackerOverview({ projectKey, token, active, navigate, o
         : !data ? <p role="status">Loading tracker status…</p>
         : <>
           <p>{data.configured ? 'Ingestion configured' : 'Ingestion unconfigured for this project'}</p>
+          {sync && <>
+            <p><a href={`https://github.com/${sync.repository}/issues`}>GitHub Issues</a>
+              {' · '}{sync.mapped_issues === 0 ? 'Waiting for confirmed task mappings'
+                : `${sync.mapped_issues} mapped · ${sync.issues_checked} checked · ${sync.issues_with_errors} with errors`}
+            </p>
+            <p>Last sync check {sync.last_poll_at ? <EventTime value={sync.last_poll_at} /> : '— pending'}</p>
+          </>}
           <p>Last event {last ? <><code>{last.event_id}</code> · <EventTime value={last.recorded_at} /></> : '— none recorded'}</p>
         </>}
     </section>
