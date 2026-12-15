@@ -60,13 +60,26 @@ async def assemble_commit_evidence(commit, request, path, search, record, read):
     if request.kind == "deployment" and not request.component:
         raise ToolError("Supply a component name or key for deployment evidence.")
     evidence = await record(request)
-    if request.kind == "adr" and not path:
-        targets = _review_targets(evidence.get("decisions", []), commit)
+    if request.kind == "adr":
+        decisions = evidence.get("decisions", [])
+        reviewed = next((decision for decision in decisions if _review_targets([decision], commit)), None)
+        document = reviewed.get("document_source") if reviewed else None
+        targets = _review_targets(decisions, commit) if not path else []
+        if targets and document:
+            targets.append(SourceExcerptTarget(path=document["path"], start=1, end=document["end"]))
         if targets:
             rows = (await read(targets))["excerpts"]
-            verified = [row for row in rows if row.get("status") == "verified"]
-            if len(verified) == len(targets):
-                return {"commit": commit, "status": "verified", "excerpts": verified, "adr": evidence}
+            implementation = rows[:-1] if document else rows
+            if len(rows) == len(targets) and all(row.get("status") == "verified" for row in implementation):
+                if document and rows[-1].get("status") == "verified":
+                    excerpt = rows[-1]
+                    if excerpt["text"].split("\n", 1)[0] == document["heading"]:
+                        reviewed["document_excerpt"] = excerpt
+                for decision in decisions:
+                    decision.pop("document_source", None)
+                return {"commit": commit, "status": "verified", "excerpts": implementation, "adr": evidence}
+        for decision in decisions:
+            decision.pop("document_source", None)
     return {**await search(), request.kind: evidence}
 
 
@@ -113,6 +126,8 @@ def _adr_reference(decision):
         row["status"] = decision.status
     if decision.decision:
         row["decision"] = decision.decision
+    if source := getattr(decision, "document_source", None):
+        row["document_source"] = source.model_dump()
     reviews = [{"url": item.url, **item.review.model_dump(mode="json")}
                for item in decision.implementation if item.review]
     if reviews:
@@ -196,7 +211,8 @@ def register_evidence_tools(mcp, changes, usage):
         Start here for read-only questions at a known commit. Supply evidence.kind (ci,
         deployment, or adr) when the question also asks for that record. Deployment needs
         evidence.component. ADR requests use exact reviewed lines when available and can set
-        evidence.adr_question. Keep question focused on the source behavior. The returned
+        evidence.adr_question. Cite the ADR's document_excerpt for its rationale and consequences,
+        and the implementation excerpts for code behavior. Keep question focused on the source behavior. The returned
         lines are direct citations. For a gap, search a known path or read a specific span.
         """
         _authorize(project_key)

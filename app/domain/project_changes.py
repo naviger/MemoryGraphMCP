@@ -84,11 +84,18 @@ class ExactChangeCI(ChangeCI):
     skipped: int
 
 
+class SourceDocumentRange(BaseModel):
+    path: str
+    heading: str
+    end: int
+
+
 class DecisionEvidence(BaseModel):
     decision: str | None = None
     status: str | None = None
     record_key: str
     title: str
+    document_source: SourceDocumentRange | None = None
     implementation: list[GuidanceRevisionEvidence] = Field(default_factory=list)
 
 

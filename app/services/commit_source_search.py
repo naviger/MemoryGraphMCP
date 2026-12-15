@@ -160,6 +160,7 @@ def rank_source_windows(files, question, slug, commit, limit):
     candidates = []
     wants_docs = bool(query & {"guidance", "instruction", "policy", "documentation"})
     wants_ci = bool(query & {"ci", "workflow"})
+    wants_mismatch = bool(query & {"different", "mismatch"} or {"belong", "another"} <= query)
     operation_queries = query & {"filter", "sort"}
     paired_operations = operation_queries if len(operation_queries) > 1 else set()
     for path, hits in row_matches.items():
@@ -201,6 +202,13 @@ def rank_source_windows(files, question, slug, commit, limit):
                 score *= 0.77
             if wants_ci and path.startswith(".github/workflows/"):
                 score *= 1.5
+            compound_guard = wants_mismatch and backend and python and any(
+                line.lstrip().startswith("or ") and "!=" in line for line in lines[start:end]
+            ) and "raise " in text
+            if wants_mismatch and backend and len(matched) >= 3 and "!=" in text and "raise " in text:
+                score *= 1.65
+                if compound_guard:
+                    score *= 1.2
             if python and all(not line.strip() or line.lstrip().startswith(("#", "import ", "from ", '"""'))
                               for line in lines[start:end]):
                 score *= 0.4
@@ -218,7 +226,7 @@ def rank_source_windows(files, question, slug, commit, limit):
                                                if lines[i].lstrip().startswith(("if ", "and ", "or "))))
                     score += 1.25 * sum(weight[t] for t in sorted(predicates))
             operation_scope = (path, scope_line) if scope_line is not None else None
-            candidates.append((score, path, start, end, matched, text, operation_matches, operation_scope))
+            candidates.append((score, path, start, end, matched, text, operation_matches, operation_scope, compound_guard))
     candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
     selected = []
     budget = _BUDGET
@@ -234,7 +242,7 @@ def rank_source_windows(files, question, slug, commit, limit):
             bool(candidates[i][6] & remaining_operations and paired_scope is not None and candidates[i][7] == paired_scope),
             candidates[i][0] + 1.45 * sum(weight[t] for t in sorted(candidates[i][4] - covered)),
         ))
-        _, path, start, end, matched, text, operations, scope = candidates.pop(best)
+        _, path, start, end, matched, text, operations, scope, compound_guard = candidates.pop(best)
         if len(text) > budget:
             continue
         if "sort" in operations and pending_helper is None and path.endswith(".py"):
@@ -251,6 +259,18 @@ def rank_source_windows(files, question, slug, commit, limit):
             url=f"https://github.com/{slug}/blob/{commit}/{quote(path)}#L{start + 1}-L{end}",
         ))
         candidates = [row for row in candidates if row[1] != path or end <= row[2] or row[3] <= start]
+        if compound_guard and len(selected) == 1 and limit > 1:
+            span = short_guard_callers(files[path], start, end)
+            if span:
+                lo, hi = span
+                caller_text = "\n".join(files[path][lo:hi])
+                if len(caller_text) <= min(budget, 1600):
+                    selected.append(VerifiedSourceExcerpt(
+                        path=path, start=lo + 1, end=hi, text=caller_text,
+                        url=f"https://github.com/{slug}/blob/{commit}/{quote(path)}#L{lo + 1}-L{hi}",
+                    ))
+                    budget -= len(caller_text)
+                    candidates = [row for row in candidates if row[1] != path or hi <= row[2] or row[3] <= lo]
         if pending_helper and not remaining_operations and len(selected) < limit:
             helper_path, lo, hi = pending_helper
             pending_helper = None
@@ -265,6 +285,32 @@ def rank_source_windows(files, question, slug, commit, limit):
                 budget -= len(helper_text)
                 candidates = [row for row in candidates if row[1] != helper_path or hi <= row[2] or row[3] <= lo]
     return selected
+
+
+def short_guard_callers(lines, start, end):
+    """Keep nearby route handlers that return through the selected guard."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    guard = next((node for node in functions if node.lineno <= start + 1 <= node.end_lineno), None)
+    if guard is None:
+        return None
+    callers = [
+        node for node in functions
+        if node.lineno > end and node.lineno - guard.end_lineno <= _MAX_SPAN
+        and node.decorator_list
+        and any(isinstance(statement, ast.Return) and isinstance(statement.value, ast.Call)
+                and isinstance(statement.value.func, ast.Name) and statement.value.func.id == guard.name
+                for statement in node.body)
+    ]
+    if callers:
+        lo = callers[0].decorator_list[0].lineno - 1
+        hi = callers[-1].end_lineno
+        if lo >= end and hi - lo <= _MAX_SPAN:
+            return lo, hi
+    return None
 
 
 def _search(archive, question, slug, commit, limit):
