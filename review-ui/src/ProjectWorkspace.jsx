@@ -248,6 +248,61 @@ function TaskExecutionHistory({ task, send, close, navigate }) {
   </section>;
 }
 
+function TaskIssueActions({ task, tracker, save }) {
+  const [action, setAction] = useState(tracker.can_create ? 'create' : 'link');
+  const [title, setTitle] = useState(task.name.slice(0, 256));
+  const [body, setBody] = useState('');
+  const [reference, setReference] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const issuePrefix = 'https://github.com/' + tracker.repository + '/issues/';
+  async function submit(event) {
+    event.preventDefault();
+    setError('');
+    let payload = { action, title, body };
+    if (action === 'link') {
+      const input = reference.trim();
+      const value = input.toLowerCase().startsWith(issuePrefix.toLowerCase())
+        ? input.slice(issuePrefix.length) : input.replace(/^#/, '');
+      const number = Number(value);
+      if (!/^\d+$/.test(value) || number < 1 || number > 2147483647) {
+        setError('Enter an issue number or a GitHub issue URL from ' + tracker.repository + '.');
+        return;
+      }
+      payload = { action, number };
+    }
+    setBusy(true);
+    try {
+      await save(payload);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <details className="task-issue-actions">
+    <summary>GitHub issue</summary>
+    <form className="workspace-form" onSubmit={submit}>
+      {tracker.can_create && <label>Issue action<select value={action} disabled={busy}
+        onChange={(event) => { setAction(event.target.value); setError(''); }}>
+        <option value="create">Create new issue</option>
+        <option value="link">Link existing issue</option>
+      </select></label>}
+      {action === 'create' ? <>
+        <label>Issue title<input value={title} maxLength={256} required disabled={busy}
+          onChange={(event) => setTitle(event.target.value)} /></label>
+        <label>Issue description<textarea value={body} maxLength={8000} rows={3} disabled={busy}
+          onChange={(event) => setBody(event.target.value)} /></label>
+      </> : <label>Issue number or URL<input value={reference} required disabled={busy}
+        onChange={(event) => setReference(event.target.value)} /></label>}
+      <button type="submit" className="button outlined" disabled={busy}>
+        {action === 'create' ? 'Create on GitHub' : 'Link GitHub issue'}
+      </button>
+      {error && <p role="alert" className="status error">{error}</p>}
+    </form>
+  </details>;
+}
+
 export default function ProjectWorkspace({ projectKey, token, navigate, onUnauthorized }) {
   const [kind, setKind] = useState('Task');
   const [states, setStates] = useState(['open', 'in_progress']);
@@ -428,6 +483,14 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             <div><a href={data.task_issue_links[item.key].url} target="_blank" rel="noreferrer">
               GitHub issue #{data.task_issue_links[item.key].number}
             </a></div>}
+          {kind === 'Task' && data.task_issue_actions && !data.task_issue_links?.[item.key] &&
+            <TaskIssueActions task={item} tracker={data.task_issue_actions} save={async (payload) => {
+              const link = await send('/workspace/tasks/' + encodeURIComponent(item.key) + '/github-issue', payload);
+              setData((current) => ({
+                ...current, task_issue_links: { ...current.task_issue_links, [item.key]: link },
+              }));
+              refresh();
+            }} />}
           {kind === 'Task' && item.status === 'done' && <div className="muted">Completion evidence in task details</div>}
         </td>
         <td>{kind === 'Task' && data.can_write && item.status !== 'done' ?

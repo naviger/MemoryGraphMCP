@@ -15,6 +15,20 @@ ExecutionMode = Literal["PLAN_ONLY", "IMPLEMENT", "REVIEW", "FULL_LIFECYCLE"]
 WorkText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=8000)]
 
 
+class GitHubIssueCreate(BaseModel):
+    action: Literal["create"]
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+    body: str = Field(default="", max_length=8000)
+
+
+class GitHubIssueLink(BaseModel):
+    action: Literal["link"]
+    number: int = Field(gt=0, le=2_147_483_647)
+
+
+GitHubIssueAction = Annotated[GitHubIssueCreate | GitHubIssueLink, Field(discriminator="action")]
+
+
 class WorkDraft(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: WorkType

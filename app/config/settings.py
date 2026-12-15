@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     graph_event_producer_subject: str | None = None
     graph_event_project_key: MemoryKey | None = None
     github_issue_tracker_repository: GitHubRepository | None = None
+    github_issue_tracker_write_token: SecretStr | None = None
     github_issue_task_map: dict[Annotated[int, Field(gt=0)], MemoryKey] = Field(default_factory=dict, max_length=500)
     github_issue_tracker_interval: int = Field(default=300, ge=60, le=3600)
     capture_project_key: MemoryKey | None = None

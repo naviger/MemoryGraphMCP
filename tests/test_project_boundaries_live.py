@@ -11,7 +11,9 @@ from zipfile import ZipFile
 from arango import ArangoClient
 from arango.exceptions import DocumentInsertError
 from fastapi.testclient import TestClient
+import httpx
 import jwt
+from pydantic import SecretStr
 import pytest
 
 from app.config.settings import Settings
@@ -167,6 +169,76 @@ def test_workspace_lists_issue_links_only_for_mapped_tasks_in_the_tracker_projec
         beta = client.get("/api/review/projects/beta/workspace", headers=headers)
         assert beta.status_code == 200, beta.text
         assert beta.json()["task_issue_links"] == {}
+
+
+def test_workspace_can_create_and_link_github_issues(application_module, live_projects, monkeypatch):
+    from app.services.github_issues import GitHubIssueSync
+
+    settings, workspace, tasks = live_projects
+    project = "alpha"
+    linked = tasks[project]
+    created = workspace.create(
+        project, WorkDraft(kind="Task", name="Local task", description="Keep this local"), "fixture",
+    )
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "tracker", "graph_event_project_key": project,
+        "github_issue_tracker_repository": "naviger/example",
+        "github_issue_tracker_write_token": SecretStr("fixture-token"),
+    })
+    posts = []
+
+    def github(request):
+        if request.method == "POST":
+            posts.append(json.loads(request.content))
+        number = 41 if request.method == "POST" else int(request.url.path.rsplit("/", 1)[1])
+        return httpx.Response(201 if request.method == "POST" else 200, json={
+            "id": number + 1000, "number": number, "title": "Remote issue",
+            "html_url": f"https://github.com/naviger/example/issues/{number}",
+            "updated_at": "2026-12-15T11:00:00Z",
+            "assignees": [{"login": "fixture-owner"}], "labels": [{"name": "priority:P1"}],
+            "body": posts[-1]["body"] if number == 41 else "",
+            **({"pull_request": {}} if number == 43 else {}),
+        })
+
+    def client(_sync, *, write=False):
+        return httpx.AsyncClient(base_url="https://api.github.com/", transport=httpx.MockTransport(github))
+
+    async def skip_polling(_sync):
+        pass
+
+    monkeypatch.setattr(GitHubIssueSync, "_client", client)
+    monkeypatch.setattr(GitHubIssueSync, "run", skip_polling)
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    base = "/api/review/projects/alpha/workspace"
+    created_path = f"{base}/tasks/{created.key}/github-issue"
+    linked_path = f"{base}/tasks/{linked.key}/github-issue"
+    request = {"action": "create", "title": "External title", "body": "Publish only this"}
+    with TestClient(application_module.create_application(settings)) as app:
+        assert app.post(created_path, headers=reader, json=request).status_code == 403
+        assert app.post(created_path.replace("/alpha/", "/beta/"), headers=writer, json=request).status_code == 403
+        assert app.post(linked_path, headers=writer, json={"action": "link", "number": 43}).status_code == 409
+        response = app.post(created_path, headers=writer, json=request)
+        assert response.status_code == 200, response.text
+        assert response.json()["number"] == 41
+        assert app.post(created_path, headers=writer, json=request).status_code == 409
+        assert posts == [{
+            "title": "External title", "body": f"Publish only this\n\n<!-- memorygraphmcp-task: {created.key} -->",
+        }]
+        assert app.post(linked_path, headers=writer, json={"action": "link", "number": 41}).status_code == 409
+        response = app.post(linked_path, headers=writer, json={"action": "link", "number": 42})
+        assert response.status_code == 200, response.text
+        rows = {item["key"]: item for item in app.get(base, headers=reader).json()["items"]}
+        assert rows[created.key]["name"] == "Local task"
+        for key in (created.key, linked.key):
+            assert (rows[key]["owner"], rows[key]["priority"]) == ("fixture-owner", "P1")
+    with TestClient(application_module.create_application(settings)) as restarted:
+        response = restarted.get(base, headers=reader)
+        assert response.status_code == 200
+        assert response.json()["task_issue_links"] == {
+            created.key: {"number": 41, "url": "https://github.com/naviger/example/issues/41"},
+            linked.key: {"number": 42, "url": "https://github.com/naviger/example/issues/42"},
+        }
 
 
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
