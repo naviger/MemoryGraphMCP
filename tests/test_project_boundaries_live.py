@@ -87,6 +87,39 @@ def call_mcp(client, headers, name, arguments):
     return message["result"]
 
 
+def test_document_vector_integrity_and_transaction_rollback(live_projects, monkeypatch):
+    from app.domain.models import MemoryDocument
+
+    settings, _, _ = live_projects
+    repository = build_repository(settings)
+    doc = MemoryDocument(key="capacity-fixture", title="Capacity", content="Synthetic", embedding=[0.1, 0.2])
+    repository.write_document(doc)
+    assert repository.vector_consistency() == {
+        "embedded_documents": 1, "missing_vectors": 0, "mismatched_vectors": 0, "unexpected_vectors": 0,
+    }
+
+    sync = repository._sync_vector
+
+    def fail_after_vector_write(transaction, record):
+        sync(transaction, record)
+        raise RuntimeError("vector mirror failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(repository, "_sync_vector", fail_after_vector_write)
+        with pytest.raises(RuntimeError, match="vector mirror failure"):
+            repository.update_document_embedding(doc.model_copy(update={"embedding": [0.3, 0.4]}))
+    assert repository.read_document(doc.key).embedding == [0.1, 0.2]
+    assert repository.vector_consistency()["mismatched_vectors"] == 0
+
+    vectors = repository.database.collection(settings.arango_vectors_collection)
+    vectors.update({"_key": doc.key, "embedding": [0.5]})
+    assert repository.vector_consistency()["mismatched_vectors"] == 1
+    vectors.delete(doc.key)
+    assert repository.vector_consistency()["missing_vectors"] == 1
+    vectors.insert({"_key": "orphan", "embedding": [0.5]})
+    assert repository.vector_consistency()["unexpected_vectors"] == 1
+
+
 def test_workspace_shows_tracker_owned_task_fields(application_module, live_projects):
     from app.domain.architecture import Task, architecture_key
     from app.domain.exceptions import ArchitectureGraphError
@@ -378,6 +411,20 @@ def test_project_audit_export_is_scoped_and_redacted(application_module, live_pr
         journal.insert({
             "_key": key, "project_key": "alpha", "event_type": kind, "recorded_at": when,
         })
+    for key, project, number in (("link-a", "alpha", 107), ("link-b", "beta", 108),
+                                 ("unconfirmed-a", "alpha", None)):
+        journal.insert({
+            "_key": key, "project_key": project, "event_type": "github_issue_link",
+            "task_key": tasks[project].key, "recorded_by": "writer", "repository": "owner/repo",
+            "recorded_at": "2026-01-01T10:00:00Z", "issue_number": number, "body": "private-text",
+        })
+    for key, project, held in (("hold-a", "alpha", True), ("release-a", "alpha", False),
+                               ("hold-b", "beta", True)):
+        journal.insert({
+            "_key": key, "project_key": project, "event_type": "project.retention.hold_changed",
+            "actor_id": "operator", "batch_id": str(uuid4()), "recorded_at": "2026-01-01T11:00:00Z",
+            "held": held, "target": {"kind": "observation", "key": "obs", "fingerprint": "private-text"},
+        })
     route = "/api/review/projects/alpha/audit-export"
     window = {"start": "2026-01-01", "end": "2026-01-02"}
     admin = headers_for(settings, "admin", "write")
@@ -399,21 +446,26 @@ def test_project_audit_export_is_scoped_and_redacted(application_module, live_pr
             raw = archive.read("events.jsonl")
         assert b"private-text" not in raw
         events = [json.loads(row) for row in raw.splitlines()]
-        assert [row["id"] for row in events] == ["guidance-a", "task-a", "ci-a"]
+        assert [row["id"] for row in events] == ["guidance-a", "task-a", "ci-a", "link-a", "hold-a", "release-a"]
         assert events[0]["actor_id"] == "admin"
         assert events[2]["at"] == "2026-01-01T07:00:00.000Z"
         assert events[2]["outcome"] == "passed"
+        assert {key: events[3][key] for key in ("actor_id", "task_key", "repository", "issue_number")} == {
+            "actor_id": "writer", "task_key": tasks["alpha"].key, "repository": "owner/repo", "issue_number": 107,
+        }
+        assert [row["action"] for row in events[4:]] == ["set", "release"]
+        assert all(row["target"] == {"kind": "observation", "key": "obs"} for row in events[4:])
         assert manifest["project_key"] == "alpha"
         assert manifest["window"]["end_exclusive"] is True
         assert manifest["events"] == {
-            "file": "events.jsonl", "records": 3, "sha256": sha256(raw).hexdigest(),
+            "file": "events.jsonl", "records": 6, "sha256": sha256(raw).hexdigest(),
         }
         other_route = route.replace("/alpha/", "/beta/")
         other = client.get(other_route, params=window, headers=admin)
         assert other.status_code == 200
         with ZipFile(BytesIO(other.content)) as archive:
             other_ids = [json.loads(row)["id"] for row in archive.read("events.jsonl").splitlines()]
-        assert other_ids == ["task-b"]
+        assert other_ids == ["task-b", "link-b", "hold-b"]
         monkeypatch.setattr("app.repositories.arango_architecture.AUDIT_EXPORT_LIMIT", 2)
         overflow = client.get(route, params=window, headers=admin)
         assert overflow.status_code == 409
@@ -421,7 +473,7 @@ def test_project_audit_export_is_scoped_and_redacted(application_module, live_pr
     assert journal.count() == before + 3
     receipts = list(journal.find({"event_type": "project.audit.exported"}))
     assert sorted((r["project_key"], r["outcome"], r["records"]) for r in receipts) == [
-        ("alpha", "failed", None), ("alpha", "generated", 3), ("beta", "generated", 1),
+        ("alpha", "failed", None), ("alpha", "generated", 6), ("beta", "generated", 3),
     ]
     assert all(r["actor_id"] == "admin" for r in receipts)
     assert all((r["start"], r["end"]) == ("2026-01-01", "2026-01-02") for r in receipts)

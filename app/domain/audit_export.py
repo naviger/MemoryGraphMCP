@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from pydantic import BaseModel, model_validator
 
 from app.domain.keycloak_audit import KEYCLOAK_AUDIT_EVENT
-from app.domain.retention import RETENTION_DELETED_EVENT
+from app.domain.retention import RETENTION_DELETED_EVENT, RETENTION_HOLD_EVENT
 
 
 AUDIT_EVENT_TYPES = (
@@ -20,6 +20,8 @@ AUDIT_EVENT_TYPES = (
     "project.audit.exported",
     KEYCLOAK_AUDIT_EVENT,
     RETENTION_DELETED_EVENT,
+    RETENTION_HOLD_EVENT,
+    "github_issue_link",
 )
 AUDIT_EXPORT_LIMIT = 10_000
 
@@ -52,7 +54,8 @@ def build_audit_bundle(project, window, events):
         },
         "event_types": AUDIT_EVENT_TYPES,
         "coverage_limits": [
-            "Tracker task events, CI outcomes, guidance publications, retention deletions, and prior export receipts",
+            "Tracker task events, completed GitHub issue links, CI outcomes, guidance publications, "
+            "retention deletions and hold changes, and prior export receipts",
             "Keycloak coverage is limited to imported direct membership grants and revocations for configured project groups",
             "No local workspace-only task changes, other identity-provider events, or unattributed records",
             "No raw payloads, prompts, guidance text, credential data, or usage receipts",

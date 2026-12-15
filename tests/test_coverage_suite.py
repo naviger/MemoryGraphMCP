@@ -277,6 +277,8 @@ def test_repository_factory_and_arango_repository_paths() -> None:
             return {"new": payload} if return_new else payload
         def get(self, key):
             return self.docs.get(key)
+        def has(self, key):
+            return key in self.docs
 
     class FakeAQL:
         def __init__(self, rows):
@@ -295,6 +297,10 @@ def test_repository_factory_and_arango_repository_paths() -> None:
             ])
         def properties(self):
             return None
+        def begin_transaction(self, **_):
+            return self
+        def commit_transaction(self):
+            pass
         def has_collection(self, name):
             return name in self.collections
         def has_view(self, name):

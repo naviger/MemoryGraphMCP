@@ -141,6 +141,8 @@ def test_arango_repository_write_document_returns_validated_doc() -> None:
     mock_collection = MagicMock()
     mock_db = MagicMock()
     mock_db.collection.return_value = mock_collection
+    mock_db.begin_transaction.return_value = mock_db
+    mock_collection.has.return_value = False
 
     # Mock insert to return the document with _key
     doc_data = {

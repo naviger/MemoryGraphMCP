@@ -645,8 +645,11 @@ The ZIP contains a manifest with the schema version, coverage, count and SHA-256
 checksum, plus the ordered `events.jsonl` file. Tracker and CI events use their
 recorded time; guidance uses its publication time.
 
-The export covers tracker task events, CI outcomes and project guidance
-publications, plus imported Keycloak project-group grants and revocations. It
+The export covers tracker task events, completed GitHub issue links, CI outcomes,
+project guidance publications, retention hold changes and deletion receipts,
+plus imported Keycloak project-group grants and revocations. Issue links include
+the task key, repository, issue number, and actor. Hold changes include the
+target key and whether the hold was set or released. It
 excludes local workspace-only task changes, other identity-provider activity,
 unattributed events, raw payloads and guidance text. The endpoint
 persists an audit receipt for each generated bundle or rejected export window
@@ -743,6 +746,32 @@ backup and a hold change, reconcile that record before retrying recovery.
 Verify recovered holds, deletion receipts, and preview counts before serving
 traffic. The `export` and `replay` commands remain available for individual
 legacy deletion receipts.
+
+### Retrieval capacity and vector consistency
+
+Run `python -m scripts.retrieval_capacity integrity` with the target database
+connection settings in the environment. The read-only check reports missing,
+mismatched, or unexpected vector copies and exits nonzero if it finds any.
+Normal document writes and default re-embedding write the document and vector
+copy in one transaction. The re-embedding flags still support explicitly
+updating only one collection for maintenance.
+
+For repeatable measurements, start a disposable ArangoDB instance on a loopback
+port. Supply its password in `MGMCP_CAPACITY_ARANGO_PASSWORD`, then run:
+
+```sh
+python -m scripts.retrieval_capacity benchmark --host http://127.0.0.1:18529 \
+  --sizes 100 1000 5000 --workers 4 --samples 20
+```
+
+The harness creates and removes its own database, checks that Semantic and Hybrid
+return the expected result, and reports p50 and p95 database retrieval times.
+Use `--compare-index` with a disposable server started with
+`--experimental-vector-index true` to compare exact and approximate top-10
+results. The index comparison is unfiltered. These synthetic measurements
+exclude browser, authentication, and embedding generation time. Measure the
+authenticated API under the target workload before using these results for
+shared-host sizing.
 
 ### Automated knowledge capture
 
