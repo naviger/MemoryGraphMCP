@@ -114,6 +114,25 @@ def python_scope_terms(lines, query):
     return context
 
 
+def short_sort_helper(lines, start, end):
+    """Find one short local helper used by the selected return expression."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    helpers = {node.name: node for node in tree.body
+               if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and node.end_lineno - node.lineno < 8}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Return) or not start < node.lineno <= end:
+            continue
+        for call in ast.walk(node):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in helpers:
+                helper = helpers[call.func.id]
+                return helper.lineno - 1, helper.end_lineno
+    return None
+
+
 def rank_source_windows(files, question, slug, commit, limit):
     query = source_terms(question) - _QUERY_STOP
     if not query:
@@ -168,6 +187,7 @@ def rank_source_windows(files, question, slug, commit, limit):
     budget = _BUDGET
     covered = set()
     remaining_operations = paired_operations.copy()
+    pending_helper = None
     while candidates and len(selected) < limit:
         # Preserve room for separate operations in a short response, even when
         # repeated domain nouns would otherwise favor neighboring excerpts.
@@ -178,6 +198,10 @@ def rank_source_windows(files, question, slug, commit, limit):
         _, path, start, end, matched, text, operations = candidates.pop(best)
         if len(text) > budget:
             continue
+        if "sort" in operations and pending_helper is None and path.endswith(".py"):
+            span = short_sort_helper(files[path], start, end)
+            if span:
+                pending_helper = (path, *span)
         remaining_operations.difference_update(operations)
         covered.update(matched)
         budget -= len(text)
@@ -186,6 +210,19 @@ def rank_source_windows(files, question, slug, commit, limit):
             url=f"https://github.com/{slug}/blob/{commit}/{quote(path)}#L{start + 1}-L{end}",
         ))
         candidates = [row for row in candidates if row[1] != path or end <= row[2] or row[3] <= start]
+        if pending_helper and not remaining_operations and len(selected) < limit:
+            helper_path, lo, hi = pending_helper
+            pending_helper = None
+            helper_text = "\n".join(files[helper_path][lo:hi])
+            if len(helper_text) <= min(budget, 1600) and all(
+                excerpt.path != helper_path or excerpt.end <= lo or hi < excerpt.start for excerpt in selected
+            ):
+                selected.append(VerifiedSourceExcerpt(
+                    path=helper_path, start=lo + 1, end=hi, text=helper_text,
+                    url=f"https://github.com/{slug}/blob/{commit}/{quote(helper_path)}#L{lo + 1}-L{hi}",
+                ))
+                budget -= len(helper_text)
+                candidates = [row for row in candidates if row[1] != helper_path or hi <= row[2] or row[3] <= lo]
     return selected
 
 

@@ -37,6 +37,9 @@ def test_api_search_keeps_filter_predicates_and_final_order_in_initial_results()
     path = "api/routes/administration.py"
     files = {
         path: [
+            "def format_date(value):",
+            "    return value.isoformat() if value else None",
+            *[""] * 20,
             "def get_capability_roadmap(status, category, items):",
             "    filtered_capabilities = [",
             "        item for item in items",
@@ -47,7 +50,7 @@ def test_api_search_keeps_filter_predicates_and_final_order_in_initial_results()
             "    for item in filtered_capabilities:",
             "        assessment = sorted(item.assessments, key=lambda row: row.date)",
             *[""] * 20,
-            "    return sorted(roadmap, key=lambda entry: entry.start_date or '')",
+            "    return sorted(roadmap, key=lambda entry: format_date(entry.start_date) or '')",
         ],
         "app/src/pages/Capabilities.tsx": [
             "const roadmap = filterCapabilities(category, status)",
@@ -64,3 +67,4 @@ def test_api_search_keeps_filter_predicates_and_final_order_in_initial_results()
     assert any("item.status == status" in item.text and "item.category == category" in item.text
                for item in backend)
     assert any("return sorted(roadmap" in item.text for item in backend)
+    assert any("def format_date(value)" in item.text for item in backend)

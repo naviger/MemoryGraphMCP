@@ -308,3 +308,43 @@ async def test_ci_only_reuses_exact_scope_and_skips_source_and_context_queries()
         setattr(run, field, value)
         assert await service.exact_commit_ci("project", "repo", _HEAD) is None
         setattr(run, field, original)
+
+
+async def test_commit_adr_only_returns_review_and_decision_without_ci_or_source(monkeypatch):
+    from datetime import date
+    from types import SimpleNamespace
+
+    from app.domain.context_usage import ContextItem, ContextPackage
+    from app.domain.models import MemoryDocument
+
+    class Graph:
+        def read_entity(self, key):
+            if key == "project":
+                return Project(key=key, name="Example")
+            return Repository(key=key, name="Repo", role="source")
+
+        def project_source_repositories(self, project):
+            return [self.read_entity("repo")]
+
+    class Context:
+        async def build(self, query):
+            return ContextPackage(summary="", as_of=date(2026, 12, 15), relevant_adrs=[
+                ContextItem(key="policy", title="Retention windows", destination="records"),
+            ]), None, 0
+
+    url = f"https://github.com/example/repo/blob/{_HEAD}/app/main.py#L1-L3"
+    adr = MemoryDocument(key="policy", kind="adr", title="Retention windows",
+                         content="Status: Accepted\n\n## Decision\n\nKeep records for 90 days.",
+                         validation_history=[{"reviewer": "reviewer", "checked_at": _DATE,
+                                              "evidence": [f"Implementation evidence: {url}"]}])
+    monkeypatch.setattr(project_changes, "ArchitectureService", lambda *args: SimpleNamespace(
+        revision_implementation_for_record=lambda *args: [],
+    ))
+    settings = Settings(_env_file=None, auth_required=False, github_change_repositories="repo=example/repo")
+    svc = project_changes.ProjectChangesService(settings, Graph(), Context(),
+                                                 SimpleNamespace(read_document=lambda key: adr))
+    brief = await svc.exact_commit_adrs("project", "repo", _HEAD, "retention windows", None)
+    [decision] = brief.decisions
+    assert decision.decision == "Keep records for 90 days." and decision.status == "accepted"
+    assert decision.implementation[0].url == url and decision.implementation[0].review.reviewer == "reviewer"
+    assert brief.source_excerpts == []
