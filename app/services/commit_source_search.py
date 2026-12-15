@@ -14,13 +14,14 @@ import httpx
 
 from app.domain.project_changes import VerifiedSourceExcerpt
 from app.services.changed_lines import search_terms
-from app.services.source_excerpts import targeted_path
+from app.services.source_excerpts import read_published_sources, targeted_path
 
 _ARCHIVE_LIMIT = 8 * 1024 * 1024
 _UNPACKED_LIMIT = 40 * 1024 * 1024
 _FILE_LIMIT = 512_000
 _MEMBER_LIMIT = 2500
 _WINDOW = 14
+_MAX_SPAN = 28
 _BUDGET = 5600
 _LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "cargo.lock"}
 _QUERY_STOP = set("also exact git commit revision source file code line cite recorded project evidence lookup find "
@@ -97,11 +98,11 @@ def source_terms(text):
     return terms
 
 
-def python_scope_terms(lines, query):
+def python_context(lines, query):
     try:
         tree = ast.parse("\n".join(lines))
     except (SyntaxError, ValueError, RecursionError):
-        return {}
+        return {}, {}
     scopes = sorted((node for node in ast.walk(tree)
                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))),
                     key=lambda node: node.end_lineno - node.lineno, reverse=True)
@@ -111,7 +112,14 @@ def python_scope_terms(lines, query):
         if matched:
             for index in range(node.lineno - 1, node.end_lineno):
                 context[index] = (node.lineno, matched)
-    return context
+    blocks = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.If, ast.With, ast.AsyncWith, ast.FunctionDef, ast.AsyncFunctionDef)):
+            start, end = node.lineno - 1, node.end_lineno
+            if 5 <= end - start <= _MAX_SPAN:
+                for index in range(start, end):
+                    blocks.setdefault(index, []).append((start, end))
+    return context, blocks
 
 
 def short_sort_helper(lines, start, end):
@@ -147,6 +155,8 @@ def rank_source_windows(files, question, slug, commit, limit):
             frequency.update(set().union(*hits.values()))
     weight = {term: math.log1p(len(row_matches) / count) for term, count in frequency.items()}
     candidates = []
+    wants_docs = bool(query & {"guidance", "instruction", "policy", "documentation"})
+    wants_ci = bool(query & {"ci", "workflow"})
     operation_queries = query & {"filter", "sort"}
     paired_operations = operation_queries if len(operation_queries) > 1 else set()
     for path, hits in row_matches.items():
@@ -154,12 +164,24 @@ def rank_source_windows(files, question, slug, commit, limit):
         path_terms = source_terms(path)
         path_match = path_terms & query
         test = "test" in path_terms
-        scopes = python_scope_terms(lines, query) if path.endswith(".py") else {}
+        python = path.endswith(".py")
+        scopes, blocks = python_context(lines, query) if python else ({}, {})
+        documentation = path.endswith((".md", ".rst"))
         backend = bool(path_terms & {"api", "backend", "server", "route"})
         expects_backend = bool(query & {"api", "backend", "endpoint", "route"})
         for anchor in hits:
             start = max(0, anchor - 4)
             end = min(len(lines), start + _WINDOW)
+            if not paired_operations:
+                spans = [(lo, hi) for lo, hi in blocks.get(anchor, ())
+                         if len("\n".join(lines[lo:hi])) <= 1600]
+                if spans:
+                    lo, hi = max(spans, key=lambda span: (
+                        len(set().union(*(hits.get(index, set()) for index in range(*span)))),
+                        span[1] - span[0],
+                    ))
+                    if hi - lo >= _WINDOW or (start <= lo and hi <= end):
+                        start, end = lo, hi
             matched = set().union(*(hits.get(i, set()) for i in range(start, end)))
             text = "\n".join(lines[start:end])
             if len(text) > 1600:
@@ -169,6 +191,13 @@ def rank_source_windows(files, question, slug, commit, limit):
             scope_line, scope_terms = scopes.get(anchor, (None, set()))
             scope = scope_terms - matched
             score += 0.65 * sum(weight.get(t, 0) for t in sorted(scope))
+            if documentation and not wants_docs:
+                score *= 0.77
+            if wants_ci and path.startswith(".github/workflows/"):
+                score *= 1.5
+            if python and all(not line.strip() or line.lstrip().startswith(("#", "import ", "from ", '"""'))
+                              for line in lines[start:end]):
+                score *= 0.4
             if expects_backend:
                 score *= 1.35 if backend else 0.85
             if test and "test" not in query:
@@ -240,7 +269,15 @@ def _search(archive, question, slug, commit, limit):
     return rank_source_windows(files, question, slug, commit, limit) if files is not None else None
 
 
-async def search_published_commit(slug, commit, question, limit, token):
+async def search_published_commit(slug, commit, question, limit, token, path=None):
+    if path is not None:
+        if not targeted_path(path):
+            return None
+        source = (await read_published_sources(slug, commit, [path], token))[path]
+        if source is None:
+            return None
+        files = {path: source.removesuffix("\n").split("\n")}
+        return await anyio.to_thread.run_sync(rank_source_windows, files, question, slug, commit, limit)
     archive = await fetch_archive(slug, commit, token)
     if archive is None:
         return None

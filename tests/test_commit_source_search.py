@@ -1,6 +1,9 @@
 import io
 import tarfile
 
+import pytest
+
+from app.services import commit_source_search
 from app.services.commit_source_search import archive_sources, rank_source_windows
 
 
@@ -68,3 +71,36 @@ def test_api_search_keeps_filter_predicates_and_final_order_in_initial_results()
                for item in backend)
     assert any("return sorted(roadmap" in item.text for item in backend)
     assert any("def format_date(value)" in item.text for item in backend)
+
+
+@pytest.mark.asyncio
+async def test_path_search_reads_only_requested_pinned_file_and_keeps_transaction_together(monkeypatch):
+    path = "app/retention.py"
+    sha = "b" * 40
+    source = "\n".join([
+        "def delete_expired_records(store):",
+        "    with store.transaction():",
+        "        targets = store.expired_candidates()",
+        "        for target in targets:",
+        "            store.delete(target)",
+        *[f"        # Step {index}" for index in range(12)],
+        "        store.journal_receipt(targets)",
+    ])
+
+    async def read(slug, commit, paths, token):
+        assert (slug, commit, paths, token) == ("org/repo", sha, [path], None)
+        return {path: source}
+
+    async def unexpected_archive(*args):
+        pytest.fail("A file-scoped search must not download the repository archive")
+
+    monkeypatch.setattr(commit_source_search, "read_published_sources", read)
+    monkeypatch.setattr(commit_source_search, "fetch_archive", unexpected_archive)
+    [excerpt] = await commit_source_search.search_published_commit(
+        "org/repo", sha, "delete expired candidates journal receipt in transaction", 1, None, path,
+    )
+    assert excerpt.text == source
+    assert excerpt.url == f"https://github.com/org/repo/blob/{sha}/{path}#L1-L18"
+    assert await commit_source_search.search_published_commit(
+        "org/repo", sha, "journal receipt", 1, None, "../retention.py",
+    ) is None
