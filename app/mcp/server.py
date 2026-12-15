@@ -71,6 +71,7 @@ def build_mcp_server(
             + (
                 "For exact-commit code, workflow, or repository guidance questions, start with search_commit_source even when the answer also needs project evidence. "
                 "Verified excerpts are published source at that commit and can be cited directly. "
+                "If the answer also needs CI, a deployment receipt, or an ADR, request it through search_commit_source evidence.kind in the same call. "
                 "For a missing claim, retry with a known path or use read_source_excerpts for known lines. Use Git if those paths cannot supply the needed evidence or to inspect local changes. "
                 "For project records use search_project_passages, get_exact_commit_ci, get_deployment_receipts, or get_commit_adr_evidence as appropriate. "
                 "Use get_change_evidence for a combined change brief. "

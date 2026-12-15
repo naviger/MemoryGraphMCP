@@ -2,11 +2,12 @@
 
 import re
 from datetime import UTC, date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
+from urllib.parse import unquote
 
 import anyio
 from fastmcp.exceptions import ToolError
-from pydantic import Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.auth.project_access import current_project_access
 from app.domain.architecture import Project
@@ -17,6 +18,51 @@ from app.services.token_usage import document_baseline, retrieval_comparison
 
 
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+
+
+class CommitEvidenceRequest(BaseModel):
+    kind: Literal["ci", "deployment", "adr"]
+    component: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None
+    adr_question: Question | None = None
+    as_of: date | None = None
+
+
+_REVIEW_SPAN = re.compile(r"https://github\.com/[^/]+/[^/]+/blob/([a-f0-9]{40})/([^?#]+)#L([1-9]\d*)(?:-L([1-9]\d*))?")
+
+
+def _review_targets(decisions, commit):
+    targets = []
+    seen = set()
+    for decision in decisions:
+        for review in decision.get("implementation_reviews", []):
+            match = _REVIEW_SPAN.fullmatch(review.get("url") or "")
+            if not match or match[1] != commit:
+                continue
+            path, start, end = unquote(match[2]), int(match[3]), int(match[4] or match[3])
+            if (path, start, end) in seen or not 0 <= end - start < 48:
+                continue
+            seen.add((path, start, end))
+            for line in range(start, end + 1, 24):
+                targets.append(SourceExcerptTarget(path=path, start=line, end=min(line + 23, end)))
+            if len(targets) >= 2:
+                return targets[:2]
+    return targets
+
+
+async def assemble_commit_evidence(commit, request, path, search, record, read):
+    if request is None:
+        return await search()
+    if request.kind == "deployment" and not request.component:
+        raise ToolError("Supply a component name or key for deployment evidence.")
+    evidence = await record(request)
+    if request.kind == "adr" and not path:
+        targets = _review_targets(evidence.get("decisions", []), commit)
+        if targets:
+            rows = (await read(targets))["excerpts"]
+            verified = [row for row in rows if row.get("status") == "verified"]
+            if len(verified) == len(targets):
+                return {"commit": commit, "status": "verified", "excerpts": verified, "adr": evidence}
+    return {**await search(), request.kind: evidence}
 
 
 def _authorize(project):
@@ -136,24 +182,41 @@ def register_evidence_tools(mcp, changes, usage):
     @mcp.tool(annotations={"readOnlyHint": True})
     async def search_commit_source(
         project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
-        question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 4,
+        question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 3,
         path: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None,
+        evidence: CommitEvidenceRequest | None = None,
     ):
         """Read verbatim, numbered source at an exact commit, including unchanged files and CI workflows.
 
-        Start here for read-only questions when you have the commit, even when CI, deployment,
-        or ADR evidence is also needed. The commit link and returned lines are direct source
-        citations. Search with a path if you know the file but need the relevant lines. Use Git
-        when the source is unavailable, local-only, or a required claim still lacks evidence.
+        Start here for read-only questions at a known commit. Supply evidence.kind (ci,
+        deployment, or adr) when the question also asks for that record. Deployment needs
+        evidence.component. ADR requests use exact reviewed lines when available and can set
+        evidence.adr_question. Keep question focused on the source behavior. The returned
+        lines are direct citations. For a gap, search a known path or read a specific span.
         """
         _authorize(project_key)
-        try:
+        async def search():
             excerpts = await changes.search_commit_source(project_key, repository_key, commit, question, limit, path)
+            return {"commit": commit, "status": ("source_unavailable" if excerpts is None
+                                                 else "verified" if excerpts else "no_match"),
+                    "excerpts": [item.model_dump() for item in excerpts or []]}
+
+        async def record(request):
+            if request.kind == "adr":
+                return await get_commit_adr_evidence(
+                    project_key, repository_key, commit, request.adr_question or question, request.as_of,
+                )
+            if request.kind == "deployment":
+                return await get_deployment_receipts(project_key, repository_key, commit, request.component)
+            return await get_exact_commit_ci(project_key, repository_key, commit)
+
+        async def read(targets):
+            return await read_source_excerpts(project_key, repository_key, commit, targets)
+
+        try:
+            return await assemble_commit_evidence(commit, evidence, path, search, record, read)
         except LookupError as exc:
             raise ToolError(str(exc)) from exc
-        return {"commit": commit, "status": ("source_unavailable" if excerpts is None
-                                             else "verified" if excerpts else "no_match"),
-                "excerpts": [item.model_dump() for item in excerpts or []]}
 
     @mcp.tool(annotations={"readOnlyHint": True})
     async def read_source_excerpts(

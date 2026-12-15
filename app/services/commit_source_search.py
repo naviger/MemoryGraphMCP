@@ -142,9 +142,12 @@ def short_sort_helper(lines, start, end):
 
 
 def rank_source_windows(files, question, slug, commit, limit):
-    query = source_terms(question) - _QUERY_STOP
+    full_query = source_terms(question)
+    query = full_query - _QUERY_STOP
     if not query:
         return []
+    if {"same", "name"} <= query:
+        query.update(("ambiguous", "duplicate"))
     row_matches = {}
     frequency = Counter()
     for path, lines in files.items():
@@ -163,6 +166,7 @@ def rank_source_windows(files, question, slug, commit, limit):
         lines = files[path]
         path_terms = source_terms(path)
         path_match = path_terms & query
+        name_match = source_terms(PurePosixPath(path).stem) & full_query
         test = "test" in path_terms
         python = path.endswith(".py")
         scopes, blocks = python_context(lines, query) if python else ({}, {})
@@ -171,7 +175,7 @@ def rank_source_windows(files, question, slug, commit, limit):
         expects_backend = bool(query & {"api", "backend", "endpoint", "route"})
         for anchor in hits:
             start = max(0, anchor - 4)
-            end = min(len(lines), start + _WINDOW)
+            end = min(len(lines), start + (_WINDOW + 4 if len(name_match) > 1 and not paired_operations else _WINDOW))
             if not paired_operations:
                 spans = [(lo, hi) for lo, hi in blocks.get(anchor, ())
                          if len("\n".join(lines[lo:hi])) <= 1600]
@@ -188,6 +192,8 @@ def rank_source_windows(files, question, slug, commit, limit):
                 continue
             score = sum(weight[t] for t in sorted(matched))
             score += 0.25 * len(path_match) + 0.15 * len(hits[anchor])
+            if len(name_match) > 1:
+                score += sum(weight.get(term, 1.0) for term in sorted(name_match))
             scope_line, scope_terms = scopes.get(anchor, (None, set()))
             scope = scope_terms - matched
             score += 0.65 * sum(weight.get(t, 0) for t in sorted(scope))
