@@ -109,3 +109,18 @@ skipped, or fails. From an operator environment with explicit database
 configuration, use `python -m scripts.record_required_ci_test` with the
 project key, repository key, commit, run ID, qualified test name and path,
 and verified job URL.
+
+### Compact MCP evidence
+
+For a question about project documents, call `search_project_passages` with the project
+key and question. The default response contains up to three cited passages, each at
+most 320 characters. Use `read_project_passage` with the returned record key and
+character offset to expand it. The existing general search tools retain their full
+document responses for clients that require them.
+
+For a question about one revision, call `get_change_evidence` with the project key,
+repository key, full commit SHA and question. Supply the qualified test name when
+available. The response includes the matching decision records, implementation
+references, exact CI status and available named-test evidence. An empty implementation
+list means the service found no verified link for that decision at the revision.
+Use Change Review for the changed files, dependencies and wider impact.

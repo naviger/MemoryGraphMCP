@@ -38,7 +38,7 @@ from app.services.context_package import (
 )
 from app.services.token_usage import TokenUsageService, document_baseline, identity, retrieval_comparison
 
-_GRAPH = {"find_related_entities", "search_architecture_entities", "trace_architecture", "get_project_guidance"}
+_GRAPH = {"get_change_evidence", "find_related_entities", "search_architecture_entities", "trace_architecture", "get_project_guidance"}
 _LEXICAL = {"search_memory", "search_architecture", "search_adrs", "search_design_language", "search_domain_concepts"}
 _METHODS = {**dict.fromkeys(_GRAPH, "Graph"), **dict.fromkeys(_LEXICAL, "Lexical"),
             "semantic_search": "Semantic", "hybrid_search": "Hybrid"}
@@ -88,7 +88,7 @@ class RetrievalUsageMiddleware(Middleware):
             return result
         args = context.message.arguments or {}
         nested = args.get("request") or {}
-        query = args.get("query") or nested.get("query") or args.get("entity_id") or nested.get("key") or args.get("project_key") or ""
+        query = args.get("question") or args.get("query") or nested.get("query") or args.get("entity_id") or nested.get("key") or args.get("project_key") or ""
         payload = result.structured_content
         context_body = payload if payload is not None else [
             item.text for item in result.content if item.type == "text"

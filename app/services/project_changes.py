@@ -107,12 +107,9 @@ class ProjectChangesService:
         self, project: str, repository: str, commit: str, *,
         question: str | None = None, as_of: date | None = None, test_name: str | None = None,
     ) -> ChangeReview | None:
-        repos = await anyio.to_thread.run_sync(self._repositories, project)
-        if repos is None:
-            return None
-        repo = next((item for item in repos if item.key == repository), None)
+        repo = await self._review_repository(project, repository)
         if repo is None:
-            raise LookupError("Repository is not linked to this project.")
+            return None
         files, partial = await anyio.to_thread.run_sync(
             self.graph.captured_change_files, project, repo.key, commit,
         )
@@ -137,6 +134,28 @@ class ProjectChangesService:
             anyio.to_thread.run_sync(self.graph.change_impact, project, repo.key, paths),
             anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit]),
         )
+        ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
+        return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
+                            files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
+
+    async def _review_repository(self, project, repository):
+        repos = await anyio.to_thread.run_sync(self._repositories, project)
+        if repos is None:
+            return None
+        repo = next((item for item in repos if item.key == repository), None)
+        if repo is None:
+            raise LookupError("Repository is not linked to this project.")
+        return repo
+
+    async def evidence(self, project, repository, commit, question, as_of=None, test_name=None):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            return None
+        runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
+        ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
+        return {"commit": commit, "exact_ci": ci, "evidence_brief": brief}
+
+    async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
         run = runs.get(commit)
         ci = None
         if run and (run.project_key != project or run.repository_key != repo.key
@@ -158,8 +177,7 @@ class ProjectChangesService:
             brief = await anyio.to_thread.run_sync(
                 self._brief, project, repo, commit, question, package, run, test_name,
             )
-        return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
-                            files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
+        return ci, brief
 
     def _brief(self, project, repository, commit, question, package, run, test_name):
         source = self.graph.read_entity(repository.key)
