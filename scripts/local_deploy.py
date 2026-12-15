@@ -94,7 +94,7 @@ def verified(revision):
         return False
 
 
-def deploy(config_path, public_ci=None):
+def deploy(config_path, public_ci=None, github_issues=None):
     with config_path.with_suffix(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         local, remote = git_revisions()
@@ -104,6 +104,8 @@ def deploy(config_path, public_ci=None):
             raise SystemExit("Deploy from a clean checkout.")
         previous = config_path.read_bytes()
         config = json.loads(previous)
+        if github_issues:
+            config["services"]["memorygraphmcp"]["environment"]["MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY"] = github_issues
         for service, image in build_images(local).items():
             config["services"][service]["image"] = image
         if public_ci:
@@ -149,10 +151,12 @@ def main():
                         help="Record a verified rollout in the supplied graph project")
     parser.add_argument("--public-ci", nargs=3, metavar=("OWNER/REPO", "PROJECT_KEY", "REPOSITORY_KEY"),
                         help="Configure public Actions polling for the specified project and repository")
+    parser.add_argument("--github-issues", metavar="OWNER/REPO",
+                        help="Enable GitHub Issues sync for the configured tracker project")
     args = parser.parse_args()
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
-    deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci)
+    deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci, args.github_issues)
     if args.receipt_scope:
         project, repository = args.receipt_scope
         revision, remote = git_revisions()

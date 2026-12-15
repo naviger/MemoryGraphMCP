@@ -72,6 +72,15 @@ class TrackerActivity(BaseModel):
     outcome: Literal["applied", "ignored_stale"]
 
 
+class GitHubIssueSyncStatus(BaseModel):
+    repository: str
+    mapped_issues: int
+    last_poll_at: AwareDatetime | None = None
+    issues_checked: int = 0
+    issues_with_errors: int = 0
+
+
 class TrackerOverview(BaseModel):
     configured: bool
     recent_events: list[TrackerActivity]
+    github_issue_sync: GitHubIssueSyncStatus | None = Field(default=None, exclude_if=lambda value: value is None)

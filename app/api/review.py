@@ -25,7 +25,7 @@ from app.domain.architecture import (
     RelationshipType,
     Project,
 )
-from app.domain.architecture_events import TrackerOverview
+from app.domain.architecture_events import GitHubIssueSyncStatus, TrackerOverview
 from app.domain.ask_graph import AskGraphAnswer, AskGraphQuery
 from app.domain.context_usage import (
     ContextQuery,
@@ -148,6 +148,7 @@ def build_review_router(
     ci_github_repository: str = "",
     ci_project_key: str = "",
     tracker_project_key: str | None = None,
+    github_issue_sync: Callable[[], GitHubIssueSyncStatus] | None = None,
     ci_head: Callable[[], str | None] | None = None,
     ci_repository_key: str = "",
     test_fixes: TestFixService | None = None,
@@ -538,6 +539,8 @@ def build_review_router(
         result = await details.get_tracker_overview(key, tracker_project_key)
         if result is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        if result.configured and github_issue_sync:
+            result.github_issue_sync = github_issue_sync()
         response.headers["Cache-Control"] = "no-store"
         return result
 

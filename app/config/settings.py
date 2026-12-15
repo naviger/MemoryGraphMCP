@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, AwareDatetime, BaseModel, Field, SecretStr, field_validator, model_validator
@@ -95,6 +95,9 @@ class Settings(BaseSettings):
     arango_architecture_events_collection: str = "architecture_events"
     graph_event_producer_subject: str | None = None
     graph_event_project_key: MemoryKey | None = None
+    github_issue_tracker_repository: GitHubRepository | None = None
+    github_issue_task_map: dict[Annotated[int, Field(gt=0)], MemoryKey] = Field(default_factory=dict, max_length=500)
+    github_issue_tracker_interval: int = Field(default=300, ge=60, le=3600)
     capture_project_key: MemoryKey | None = None
     capture_repository_key: MemoryKey | None = None
     capture_spool: str = ""
@@ -162,7 +165,7 @@ class Settings(BaseSettings):
     otel_service_name: str = Field(default="MemoryGraphMCP")
     otel_exporter_otlp_endpoint: str | None = None
 
-    @field_validator("graph_event_producer_subject", "graph_event_project_key", mode="before")
+    @field_validator("graph_event_producer_subject", "graph_event_project_key", "github_issue_tracker_repository", mode="before")
     @classmethod
     def normalize_tracker_setting(cls, value: str | None) -> str | None:
         return value.strip() or None if isinstance(value, str) else value
@@ -242,6 +245,13 @@ class Settings(BaseSettings):
                 and self.graph_event_project_key
             ):
                 raise ValueError("Tracker events require authentication, a producer and a project")
+        if self.github_issue_tracker_repository and (
+            not self.auth_required or not self.graph_event_project_key
+            or len(set(self.github_issue_task_map.values())) != len(self.github_issue_task_map)
+        ):
+            raise ValueError("GitHub Issues sync requires an authenticated tracker project and unique task mappings")
+        if self.github_issue_task_map and not self.github_issue_tracker_repository:
+            raise ValueError("GitHub issue mappings require a tracker repository")
         return self
 
 

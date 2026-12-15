@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import httpx
 import jwt
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from app.domain.architecture_events import TaskUpserted
 from app.mcp.server import build_mcp_server
 from app.repositories.arango_repository import ArangoMemoryRepository, ArangoRepositoryConfig
 from app.services.architecture_service import ArchitectureService
+from app.services.github_issues import GitHubIssueSync
 from app.services.knowledge_base import StaticKnowledgeBase
 from app.services.search_service import MemorySearchService
 
@@ -393,6 +395,62 @@ async def test_tracker_events_are_scoped_replay_safe_and_ordered(
         assert tracker_graph.read_entity("local").status == "done"
         assert tracker_graph.read_entity("foreign").name == "Other project task"
         assert tracker_graph.read_entity("unlinked").name == "Unlinked task"
+
+
+async def test_github_issues_sync_updates_only_confirmed_task_attribution(repository, tracker_graph):
+    for key, project in (("local", "owned"), ("foreign", "other")):
+        tracker_graph.put_entity(Task(key=key, name="Local title", description="Local description", status="done"))
+        tracker_graph.put_link(ArchitectureLink(
+            source_key=project, target_key=key, relationship_type="defines", source="fixture",
+        ))
+    settings = Settings(
+        _env_file=None, jwt_secret_key="test-key",
+        graph_event_producer_subject="tracker", graph_event_project_key="owned",
+        github_issue_tracker_repository="naviger/example",
+        github_issue_task_map={1: "local", 2: "missing", 3: "foreign"},
+    )
+    sync = GitHubIssueSync(settings, tracker_graph, "naviger/example", "owned")
+    snapshot = {
+        "title": "Different GitHub title", "updated_at": "2026-12-15T10:00:00Z",
+        "assignees": [{"login": "octocat"}], "labels": [{"name": "priority:P1"}],
+    }
+    read_numbers = []
+
+    def github(request):
+        number = int(request.url.path.rsplit("/", 1)[1])
+        read_numbers.append(number)
+        return httpx.Response(200, json={
+            **snapshot, "id": number + 1000, "number": number,
+            "html_url": f"https://github.com/naviger/example/issues/{number}",
+        })
+
+    def event_count():
+        return len(repository.database.collection("architecture_events").documents_by_key)
+    async with httpx.AsyncClient(base_url="https://api.github.com/", transport=httpx.MockTransport(github)) as client:
+        await sync.poll(client)
+        assert read_numbers == [1, 2, 3]
+        assert sync.status.issues_checked == 1 and sync.status.issues_with_errors == 2
+        task = tracker_graph.read_entity("local")
+        assert (task.owner, task.priority) == ("octocat", "P1")
+        assert (task.name, task.description, task.status) == ("Local title", "Local description", "done")
+        assert tracker_graph.read_entity("missing") is None
+        assert tracker_graph.read_entity("foreign").owner is None
+        assert event_count() == 1
+        await sync.poll(client)
+        assert event_count() == 1
+
+        snapshot.update(updated_at="2026-12-15T11:00:00Z", assignees=[{"login": "new-owner"}],
+                        labels=[{"name": "priority:P1"}, {"name": "priority:P2"}])
+        await sync.poll(client)
+        task = tracker_graph.read_entity("local")
+        assert (task.owner, task.priority) == ("new-owner", "P1")
+        assert event_count() == 2
+
+        snapshot.update(updated_at="2026-12-15T12:00:00Z", assignees=[], labels=[])
+        await sync.poll(client)
+        task = tracker_graph.read_entity("local")
+        assert (task.owner, task.priority) == (None, None)
+        assert event_count() == 3
 
 
 def test_tracker_event_rolls_back_task_and_link_when_receipt_write_fails(
