@@ -120,6 +120,26 @@ def register_evidence_tools(mcp, changes, usage):
                 if ci else {"status": "no_exact_run"}}
 
     @mcp.tool(annotations={"readOnlyHint": True})
+    async def search_commit_source(
+        project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+        question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 6,
+    ):
+        """Search actual source and documentation at the exact commit without knowing paths or lines.
+
+        Start here when answering a code question at a known commit. Use concise search terms
+        for the behaviors to verify. Results are verbatim numbered excerpts with commit links,
+        including code outside the diff. Read more only when an excerpt leaves a claim unsupported.
+        """
+        _authorize(project_key)
+        try:
+            excerpts = await changes.search_commit_source(project_key, repository_key, commit, question, limit)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"commit": commit, "status": ("source_unavailable" if excerpts is None
+                                             else "verified" if excerpts else "no_match"),
+                "excerpts": [item.model_dump() for item in excerpts or []]}
+
+    @mcp.tool(annotations={"readOnlyHint": True})
     async def read_source_excerpts(
         project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
         targets: Annotated[list[SourceExcerptTarget], Field(min_length=1, max_length=4)],
