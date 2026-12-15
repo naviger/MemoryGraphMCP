@@ -3,12 +3,13 @@
 import ast
 import asyncio
 import re
+from pathlib import PurePosixPath
 from urllib.parse import quote
 
 import httpx
 
 from app.domain.project_changes import VerifiedSourceExcerpt
-from app.services.changed_lines import search_terms
+from app.services.changed_lines import is_implementation_path, search_terms
 
 _MAX_FILE_BYTES = 512_000
 _MAX_TEXT = 4800
@@ -79,6 +80,62 @@ def related_window(defs, lo, hi, query):
         return start, end
 
 
+async def read_published_sources(slug, commit, paths, token):
+    async with httpx.AsyncClient(timeout=5) as client:
+        async def load(path):
+            encoded = quote(path)
+            source = await read_source(client, f"https://raw.githubusercontent.com/{slug}/{commit}/{encoded}")
+            if source is None and token:
+                source = await read_source(client, f"https://api.github.com/repos/{slug}/contents/{encoded}?ref={commit}",
+                                           {"Accept": "application/vnd.github.raw+json",
+                                            "Authorization": f"Bearer {token.get_secret_value()}"})
+            return source
+        return dict(zip(paths, await asyncio.gather(*(load(path) for path in paths))))
+
+
+def targeted_path(path):
+    # Require a source or documentation file in the scoped repository.
+    parts = path.split("/")
+    return (
+        all(part not in {"", ".", ".."} and "\\" not in part and part.isprintable() for part in parts)
+        and all(not part.startswith(".") or part == ".github" for part in parts)
+        and (is_implementation_path(path) or PurePosixPath(path).suffix.lower() in {".md", ".rst"})
+    )
+
+
+async def targeted_excerpts(slug, commit, targets, token):
+    paths = dict.fromkeys(item.path for item in targets if targeted_path(item.path))
+    contents = await read_published_sources(slug, commit, paths, token) if paths else {}
+    results = []
+    remaining = _MAX_TEXT
+    for item in targets:
+        row = {"path": item.path}
+        source = contents.get(item.path)
+        if source is None:
+            results.append({**row, "status": "source_unavailable"})
+            continue
+        lines = source.removesuffix("\n").split("\n")
+        lo, hi = item.start, item.end
+        if item.match is not None:
+            matches = [number for number, line in enumerate(lines, 1) if item.match in line]
+            if len(matches) != 1:
+                results.append({**row, "status": "ambiguous_match" if matches else "no_match",
+                                "matching_lines": matches[:12]})
+                continue
+            lo, hi = max(1, matches[0] - 4), min(len(lines), matches[0] + 7)
+        if hi > len(lines):
+            results.append({**row, "status": "out_of_range"})
+            continue
+        text = "\n".join(lines[lo - 1:hi])
+        if len(text) > min(remaining, 1800):
+            results.append({**row, "status": "excerpt_too_large", "start": lo, "end": hi})
+            continue
+        remaining -= len(text)
+        results.append({**row, "status": "verified", "start": lo, "end": hi, "text": text,
+                        "url": f"https://github.com/{slug}/blob/{commit}/{quote(item.path)}#L{lo}-L{hi}"})
+    return results
+
+
 async def verified_excerpts(slug, commit, ranked, question, token=None):
     if not re.fullmatch(r"[a-f0-9]{40}", commit) or not slug:
         return []
@@ -90,16 +147,7 @@ async def verified_excerpts(slug, commit, ranked, question, token=None):
             paths[path] = None
     if not paths:
         return []
-    async with httpx.AsyncClient(timeout=5) as client:
-        async def load(path):
-            encoded = quote(path)
-            source = await read_source(client, f"https://raw.githubusercontent.com/{slug}/{commit}/{encoded}")
-            if source is None and token:
-                source = await read_source(client, f"https://api.github.com/repos/{slug}/contents/{encoded}?ref={commit}",
-                                           {"Accept": "application/vnd.github.raw+json",
-                                            "Authorization": f"Bearer {token.get_secret_value()}"})
-            return source
-        contents = dict(zip(paths, await asyncio.gather(*(load(path) for path in paths))))
+    contents = await read_published_sources(slug, commit, paths, token)
     query = search_terms(question)
     query.update(word[:-1] for word in list(query) if word.endswith("ed"))
     excerpts = []

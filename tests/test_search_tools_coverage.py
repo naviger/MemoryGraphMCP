@@ -168,5 +168,9 @@ async def test_compact_project_passages_and_scope():
             await mcp.tools["get_change_evidence"]("other", "r", "a"*40, "why")
         with pytest.raises(ProjectAccessDenied):
             await mcp.tools["get_deployment_receipts"]("other", "r", "a"*40, "API")
+        with pytest.raises(ProjectAccessDenied):
+            await mcp.tools["get_exact_commit_ci"]("other", "r", "a"*40)
+        with pytest.raises(ProjectAccessDenied):
+            await mcp.tools["read_source_excerpts"]("other", "r", "a"*40, [])
     finally:
         current_project_access.reset(token)

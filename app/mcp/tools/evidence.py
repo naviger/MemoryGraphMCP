@@ -11,7 +11,7 @@ from pydantic import Field, StringConstraints
 from app.auth.project_access import current_project_access
 from app.domain.architecture import Project
 from app.domain.keys import MemoryKey
-from app.domain.project_changes import CommitSHA
+from app.domain.project_changes import CommitSHA, SourceExcerptTarget
 from app.mcp.tools.context_usage import request_or_none
 from app.services.token_usage import document_baseline, retrieval_comparison
 
@@ -107,6 +107,35 @@ def register_evidence_tools(mcp, changes, usage):
             return await changes.deployment_receipts(project_key, repository_key, commit, component)
         except LookupError as exc:
             raise ToolError(str(exc)) from exc
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def get_exact_commit_ci(project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA):
+        """Read only the project's recorded CI status and run link for an exact commit."""
+        _authorize(project_key)
+        try:
+            ci = await changes.exact_commit_ci(project_key, repository_key, commit)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"commit": commit, "ci": ci.model_dump(mode="json", exclude_none=True)
+                if ci else {"status": "no_exact_run"}}
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def read_source_excerpts(
+        project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+        targets: Annotated[list[SourceExcerptTarget], Field(min_length=1, max_length=4)],
+    ):
+        """Read up to four exact-commit code or documentation excerpts instead of broad Git reads.
+
+        Each target takes a repository-relative path and either inclusive start/end lines
+        or a unique case-sensitive literal match. The result includes original line numbers
+        and a commit URL, including for lines outside the diff.
+        """
+        _authorize(project_key)
+        try:
+            excerpts = await changes.read_source_excerpts(project_key, repository_key, commit, targets)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"commit": commit, "excerpts": excerpts}
 
     @mcp.tool
     async def get_change_evidence(project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
