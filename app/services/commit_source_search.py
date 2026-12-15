@@ -1,5 +1,6 @@
 """Bounded source discovery in an immutable GitHub commit archive."""
 
+import ast
 import gzip
 import io
 import math
@@ -22,7 +23,7 @@ _MEMBER_LIMIT = 2500
 _WINDOW = 14
 _BUDGET = 5600
 _LOCKFILES = {"package-lock.json", "yarn.lock", "pnpm-lock.yaml", "uv.lock", "poetry.lock", "cargo.lock"}
-_QUERY_STOP = set("also exact git commit revision source file code line cite recorded project evidence status lookup find "
+_QUERY_STOP = set("also exact git commit revision source file code line cite recorded project evidence lookup find "
                   "show verify return read implementation requirement behavior what which explain answer".split())
 
 
@@ -83,24 +84,60 @@ def archive_sources(archive):
     return files
 
 
+def source_terms(text):
+    terms = search_terms(text)
+    # Match common action words in questions to their inflected code identifiers.
+    for word in list(terms):
+        if word.endswith("ing") and len(word) > 6:
+            terms.add(word[:-3])
+        elif word.endswith("ed") and len(word) > 5:
+            terms.add(word[:-2])
+    if terms & {"order", "ordered", "ordering"}:
+        terms.add("sort")
+    return terms
+
+
+def python_scope_terms(lines, query):
+    try:
+        tree = ast.parse("\n".join(lines))
+    except (SyntaxError, ValueError, RecursionError):
+        return {}
+    scopes = sorted((node for node in ast.walk(tree)
+                     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))),
+                    key=lambda node: node.end_lineno - node.lineno, reverse=True)
+    context = {}
+    for node in scopes:
+        matched = source_terms(node.name) & query
+        if matched:
+            for index in range(node.lineno - 1, node.end_lineno):
+                context[index] = matched
+    return context
+
+
 def rank_source_windows(files, question, slug, commit, limit):
-    query = search_terms(question) - _QUERY_STOP
+    query = source_terms(question) - _QUERY_STOP
     if not query:
         return []
     row_matches = {}
     frequency = Counter()
     for path, lines in files.items():
         hits = {i: matched for i, line in enumerate(lines)
-                if (matched := search_terms(line) & query)}
+                if (matched := source_terms(line) & query)}
         if hits:
             row_matches[path] = hits
             frequency.update(set().union(*hits.values()))
     weight = {term: math.log1p(len(row_matches) / count) for term, count in frequency.items()}
     candidates = []
+    operation_queries = query & {"filter", "sort"}
+    paired_operations = operation_queries if len(operation_queries) > 1 else set()
     for path, hits in row_matches.items():
         lines = files[path]
-        path_match = search_terms(path) & query
-        test = "test" in search_terms(path)
+        path_terms = source_terms(path)
+        path_match = path_terms & query
+        test = "test" in path_terms
+        scopes = python_scope_terms(lines, query) if path.endswith(".py") else {}
+        backend = bool(path_terms & {"api", "backend", "server", "route"})
+        expects_backend = bool(query & {"api", "backend", "endpoint", "route"})
         for anchor in hits:
             start = max(0, anchor - 4)
             end = min(len(lines), start + _WINDOW)
@@ -110,19 +147,38 @@ def rank_source_windows(files, question, slug, commit, limit):
                 continue
             score = sum(weight[t] for t in sorted(matched))
             score += 0.25 * len(path_match) + 0.15 * len(hits[anchor])
+            scope = scopes.get(anchor, set()) - matched
+            score += 0.65 * sum(weight.get(t, 0) for t in sorted(scope))
+            if expects_backend:
+                score *= 1.35 if backend else 0.85
             if test and "test" not in query:
                 score *= 0.6
-            candidates.append((score, path, start, end, matched, text))
+            operation_matches = set()
+            if backend and path.endswith((".py", ".js", ".ts", ".go", ".rs", ".sql")):
+                operation_matches = hits[anchor] & paired_operations
+                if operation_matches:
+                    score += sum(weight[t] for t in sorted(hits[anchor]))
+                if "filter" in operation_matches:
+                    predicates = set().union(*(hits.get(i, set()) for i in range(start, end)
+                                               if lines[i].lstrip().startswith(("if ", "and ", "or "))))
+                    score += 1.25 * sum(weight[t] for t in sorted(predicates))
+            candidates.append((score, path, start, end, matched, text, operation_matches))
     candidates.sort(key=lambda row: (-row[0], row[1], row[2]))
     selected = []
     budget = _BUDGET
     covered = set()
+    remaining_operations = paired_operations.copy()
     while candidates and len(selected) < limit:
-        best = max(range(len(candidates)),
-                   key=lambda i: candidates[i][0] + 0.6 * sum(weight[t] for t in sorted(candidates[i][4] - covered)))
-        _, path, start, end, matched, text = candidates.pop(best)
+        # Preserve room for separate operations in a short response, even when
+        # repeated domain nouns would otherwise favor neighboring excerpts.
+        best = max(range(len(candidates)), key=lambda i: (
+            bool(candidates[i][6] & remaining_operations),
+            candidates[i][0] + 1.45 * sum(weight[t] for t in sorted(candidates[i][4] - covered)),
+        ))
+        _, path, start, end, matched, text, operations = candidates.pop(best)
         if len(text) > budget:
             continue
+        remaining_operations.difference_update(operations)
         covered.update(matched)
         budget -= len(text)
         selected.append(VerifiedSourceExcerpt(

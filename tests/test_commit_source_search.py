@@ -31,3 +31,36 @@ def test_commit_archive_search_reads_unchanged_source_and_ignores_unusable_membe
     assert excerpt.start <= 21 < 22 <= excerpt.end
     assert excerpt.text == "\n".join(files[excerpt.path][excerpt.start-1:excerpt.end])
     assert excerpt.url == f"https://github.com/org/repo/blob/{sha}/api/service.py#L{excerpt.start}-L{excerpt.end}"
+
+
+def test_api_search_keeps_filter_predicates_and_final_order_in_initial_results():
+    path = "api/routes/administration.py"
+    files = {
+        path: [
+            "def get_capability_roadmap(status, category, items):",
+            "    filtered_capabilities = [",
+            "        item for item in items",
+            "        if (not status or item.status == status)",
+            "        and (not category or item.category == category)",
+            "    ]",
+            *[""] * 20,
+            "    for item in filtered_capabilities:",
+            "        assessment = sorted(item.assessments, key=lambda row: row.date)",
+            *[""] * 20,
+            "    return sorted(roadmap, key=lambda entry: entry.start_date or '')",
+        ],
+        "app/src/pages/Capabilities.tsx": [
+            "const roadmap = filterCapabilities(category, status)",
+            "const ordered = roadmap.sort((a, b) => a.startDate.localeCompare(b.startDate))",
+        ],
+        "docs/api.md": [
+            "The roadmap API filters capabilities by category and status.",
+            "The roadmap sorts entries by start date.",
+        ],
+    }
+    excerpts = rank_source_windows(files, "roadmap API filter capabilities status category sort start_date",
+                                   "org/repo", "a" * 40, 3)
+    backend = [excerpt for excerpt in excerpts if excerpt.path == path]
+    assert any("item.status == status" in item.text and "item.category == category" in item.text
+               for item in backend)
+    assert any("return sorted(roadmap" in item.text for item in backend)
