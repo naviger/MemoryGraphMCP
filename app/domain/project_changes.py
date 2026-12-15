@@ -98,7 +98,16 @@ class NamedTestEvidence(BaseModel):
     failure_paths: list[str] = Field(default_factory=list)
 
 
+class VerifiedSourceExcerpt(BaseModel):
+    path: str
+    start: int
+    end: int
+    text: str
+    url: str
+
+
 class ChangeEvidenceBrief(BaseModel):
+    source_excerpts: list[VerifiedSourceExcerpt] = Field(default_factory=list)
     changed_lines: list[str] = Field(default_factory=list)
     question: str
     as_of: date

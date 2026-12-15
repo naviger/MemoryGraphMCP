@@ -70,7 +70,7 @@ def build_mcp_server(
             )
             + (
                 "For project search start with search_project_passages. For exact commit evidence use get_change_evidence directly. "
-                "Open relevant changed_lines at the selected revision first. Search further when those lines do not answer the question. "
+                "Use verified source_excerpts as pinned source. Open changed_lines or search when a requested behavior still lacks evidence. "
                 "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "
                 "as claims to finalize_context_excerpts with the context ID and same query. Verify implementation in the pinned "

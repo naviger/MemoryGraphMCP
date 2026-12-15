@@ -123,6 +123,8 @@ def register_evidence_tools(mcp, changes, usage):
             ],
             "ci": {"status": ci.status, "url": ci.url} if ci else {"status": "no_exact_run"},
         }
+        if brief.source_excerpts:
+            result["source_excerpts"] = [item.model_dump() for item in brief.source_excerpts]
         if brief.conflicting_records:
             result["conflicting_records"] = brief.conflicting_records
         if brief.named_test:

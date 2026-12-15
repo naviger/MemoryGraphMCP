@@ -27,6 +27,14 @@ function EvidenceBrief({ brief, projectKey, navigate }) {
   return <section aria-label="Decision and test evidence">
     <h4>Decision and test evidence</h4>
     <p>{brief.question} · Decision status as of {brief.as_of} (UTC)</p>
+    {brief.source_excerpts?.length > 0 && <section aria-label="Verified source excerpts">
+      <h5>Verified source excerpts</h5>
+      {brief.source_excerpts.map((item) => <details key={item.url}>
+        <summary>{item.path} · lines {item.start}–{item.end}</summary>
+        <pre style={{ overflowX: 'auto' }}><code>{item.text}</code></pre>
+        <a href={item.url} target="_blank" rel="noreferrer">View at reviewed commit</a>
+      </details>)}
+    </section>}
     {brief.changed_lines?.length > 0 && <>
       <h5>Changed lines matching this question</h5>
       <ul>{brief.changed_lines.map((reference) => <li key={reference}>
