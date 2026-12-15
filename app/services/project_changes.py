@@ -204,14 +204,14 @@ class ProjectChangesService:
         _, ci = self._recorded_ci(project, repo, commit, runs)
         return ci
 
-    async def search_commit_source(self, project, repository, commit, question, limit):
+    async def search_commit_source(self, project, repository, commit, question, limit, path=None):
         repo = await self._review_repository(project, repository)
         if repo is None:
             raise LookupError("Project not found")
         slug = await self._github_slug(repo)
         if not slug:
             raise LookupError("No GitHub source is configured for this repository")
-        return await search_published_commit(slug, commit, question, limit, self.settings.ci_github_read_token)
+        return await search_published_commit(slug, commit, question, limit, self.settings.ci_github_read_token, path)
 
     async def read_source_excerpts(self, project, repository, commit, targets):
         repo = await self._review_repository(project, repository)

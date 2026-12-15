@@ -73,6 +73,15 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+PINNED_SOURCE_GUIDANCE = (
+    "For read-only questions about a published commit, start with search_commit_source using the "
+    "project key, repository key, and requested commit. Its numbered excerpts are direct source "
+    "evidence. Look up CI, deployment, and ADR records separately as needed. For an unsupported "
+    "claim, use a known path or line range, then fall back to Git if the tool cannot supply it. "
+    "Use the checkout directly for unpublished or working-tree changes."
+)
+
+
 def checkout_guidance(project: str, repository: str, head: str, helper: Path) -> str:
     """Fetch only revision-aware guidance and deliver its result to Codex."""
     if not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", head):
@@ -106,7 +115,8 @@ def checkout_guidance(project: str, repository: str, head: str, helper: Path) ->
                         return "MemoryGraphMCP did not confirm the requested checkout. Lead with the pinned checkout."
                     context = {name: guidance.get(name) for name in
                                ("answer_basis", "revision_note", "decisions", "unknown_decision_count")}
-                    return "Fetched get_project_guidance for this exact checkout. " + json.dumps(context)
+                    return ("Fetched get_project_guidance for this exact checkout. " + json.dumps(context)
+                            + " " + PINNED_SOURCE_GUIDANCE)
             except HTTPError as exc:
                 if exc.code not in {403, 404}:
                     return f"Pinned guidance unavailable (HTTP {exc.code}). Lead with the pinned checkout."

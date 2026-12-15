@@ -69,8 +69,11 @@ def build_mcp_server(
                 if workspace is not None else ""
             )
             + (
-                "For project search start with search_project_passages. For an exact CI result use get_exact_commit_ci. For code questions at a known commit, start with search_commit_source. Use read_source_excerpts for a specific missing span, or Git when the tool cannot supply it. For the ADR decision and exact-commit review use get_commit_adr_evidence. For combined change evidence use get_change_evidence. "
-                "Use verified source_excerpts as pinned source. Open changed_lines or search when a requested behavior still lacks evidence. "
+                "For exact-commit code, workflow, or repository guidance questions, start with search_commit_source even when the answer also needs project evidence. "
+                "Verified excerpts are published source at that commit and can be cited directly. "
+                "For a missing claim, retry with a known path or use read_source_excerpts for known lines. Use Git if those paths cannot supply the needed evidence or to inspect local changes. "
+                "For project records use search_project_passages, get_exact_commit_ci, get_deployment_receipts, or get_commit_adr_evidence as appropriate. "
+                "Use get_change_evidence for a combined change brief. "
                 "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "
                 "as claims to finalize_context_excerpts with the context ID and same query. Verify implementation in the pinned "

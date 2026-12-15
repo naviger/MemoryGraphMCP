@@ -137,16 +137,18 @@ def register_evidence_tools(mcp, changes, usage):
     async def search_commit_source(
         project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
         question: Question, limit: Annotated[int, Field(ge=1, le=8)] = 4,
+        path: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None,
     ):
-        """Search actual source and documentation at the exact commit without knowing paths or lines.
+        """Read verbatim, numbered source at an exact commit, including unchanged files and CI workflows.
 
-        Start here when answering a code question at a known commit. Use concise search terms
-        for the behaviors to verify. Results are verbatim numbered excerpts with commit links,
-        including code outside the diff. Read more only when an excerpt leaves a claim unsupported.
+        Start here for read-only questions when you have the commit, even when CI, deployment,
+        or ADR evidence is also needed. The commit link and returned lines are direct source
+        citations. Search with a path if you know the file but need the relevant lines. Use Git
+        when the source is unavailable, local-only, or a required claim still lacks evidence.
         """
         _authorize(project_key)
         try:
-            excerpts = await changes.search_commit_source(project_key, repository_key, commit, question, limit)
+            excerpts = await changes.search_commit_source(project_key, repository_key, commit, question, limit, path)
         except LookupError as exc:
             raise ToolError(str(exc)) from exc
         return {"commit": commit, "status": ("source_unavailable" if excerpts is None

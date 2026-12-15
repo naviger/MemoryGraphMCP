@@ -194,7 +194,11 @@ def test_checkout_guidance_calls_mcp_with_repository_and_exact_sha(monkeypatch, 
         "name": "get_project_guidance", "arguments": {"project_key": "project", "repository_key": "repo", "commit": sha},
     }}]
     assert "pinned_checkout" in output and "Bearer" not in output
+    assert "start with search_commit_source" in output
+    assert "unpublished or working-tree changes" in output
     response_revision["commit"] = "b" * 40
-    assert "did not confirm the requested checkout" in checkout_guidance("project", "repo", sha, tmp_path / "helper")
+    mismatched = checkout_guidance("project", "repo", sha, tmp_path / "helper")
+    assert "did not confirm the requested checkout" in mismatched
+    assert "search_commit_source" not in mismatched
     assert "no Git commit" in checkout_guidance("project", "repo", "", tmp_path / "helper")
     assert len(requests) == 2
