@@ -134,3 +134,35 @@ def test_memory_search_request_limit_constraints() -> None:
 
     with pytest.raises(ValueError):
         MemorySearchRequest(query="test", limit=101)
+
+
+@pytest.mark.asyncio
+async def test_compact_project_passages_and_scope():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from app.auth.project_access import ProjectAccess, ProjectAccessDenied, current_project_access
+    from app.domain.architecture import Project
+    from app.mcp.tools.evidence import register_evidence_tools
+
+    graph, memory, usage = Mock(), Mock(), AsyncMock()
+    graph.read_entity.return_value = Project(key="p", name="Example")
+    graph.project_scope.return_value = SimpleNamespace(entities=[], repository_names=[])
+    doc = MemoryDocument(key="rec", title="Rule", content="x " * 1000 + "retention hold", embedding=[0.25]*768)
+    memory.project_documents.return_value = [doc]
+    memory.search_question_documents.return_value = [doc]
+    memory.read_document.return_value = doc
+    mcp = MinimalMCP()
+    register_evidence_tools(mcp, SimpleNamespace(graph=graph, memory=memory), usage)
+    token = current_project_access.set(ProjectAccess(grants={"p": "read"}))
+    try:
+        hits = await mcp.tools["search_project_passages"]("p", "retention hold")
+        assert len(hits) == 1 and "retention hold" in hits[0]["passage"]
+        assert len(hits[0]["passage"]) <= 320 and "embedding" not in hits[0]
+        assert memory.search_question_documents.call_args.kwargs["document_keys"] == ["rec"]
+        page = await mcp.tools["read_project_passage"]("p", "rec", 1600)
+        assert page["passage"].endswith("retention hold") and page["next_offset"] is None
+        with pytest.raises(ProjectAccessDenied):
+            await mcp.tools["get_change_evidence"]("other", "r", "a"*40, "why")
+    finally:
+        current_project_access.reset(token)

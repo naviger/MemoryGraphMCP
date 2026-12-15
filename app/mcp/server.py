@@ -12,6 +12,8 @@ from app.mcp.tools.adrs import register_adr_tools
 from app.mcp.tools.architecture import register_architecture_tools
 from app.mcp.tools.architecture_events import register_event_tools
 from app.mcp.tools.context_usage import register_context_usage
+from app.mcp.tools.evidence import register_evidence_tools
+from app.services.project_changes import ProjectChangesService
 from app.mcp.tools.effectiveness import register_effectiveness_tools
 from app.mcp.tools.revalidation import register_revalidation_tool
 from app.mcp.tools.review_queue import register_review_queue_tool
@@ -67,6 +69,7 @@ def build_mcp_server(
                 if workspace is not None else ""
             )
             + (
+                "For project search start with search_project_passages. For exact commit evidence use get_change_evidence directly. "
                 "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "
                 "as claims to finalize_context_excerpts with the context ID and same query. Verify implementation in the pinned "
@@ -96,10 +99,12 @@ def build_mcp_server(
             server, architecture_service, auth_required=settings.auth_required,
         )
         if hasattr(architecture_service.repository, "record_usage"):
-            register_context_usage(
-                server, ContextPackageService(architecture_service.repository, architecture_service.memory),
-                TokenUsageService(architecture_service.repository),
-            )
+            contexts = ContextPackageService(architecture_service.repository, architecture_service.memory)
+            usage = TokenUsageService(architecture_service.repository)
+            register_evidence_tools(server, ProjectChangesService(
+                settings, architecture_service.repository, contexts, architecture_service.memory,
+            ), usage)
+            register_context_usage(server, contexts, usage)
         if hasattr(architecture_service.repository, "effectiveness_graph"):
             register_effectiveness_tools(server, EffectivenessService(
                 architecture_service.repository, architecture_service.memory,

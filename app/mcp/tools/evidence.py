@@ -1,0 +1,129 @@
+"""Small, project-scoped evidence responses for engineering agents."""
+
+import re
+from datetime import UTC, date, datetime
+from typing import Annotated
+
+import anyio
+from fastmcp.exceptions import ToolError
+from pydantic import Field, StringConstraints
+
+from app.auth.project_access import current_project_access
+from app.domain.architecture import Project
+from app.domain.keys import MemoryKey
+from app.domain.project_changes import CommitSHA
+from app.mcp.tools.context_usage import request_or_none
+from app.services.token_usage import document_baseline, retrieval_comparison
+
+
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+
+
+def _authorize(project):
+    access = current_project_access.get()
+    if access is not None:
+        access.require(project)
+
+
+def _body(document):
+    if document.content:
+        return document.content
+    fields = ("decision", "rationale", "consequences")
+    return "\n".join(value for field in fields if (value := getattr(document, field, None))) or document.title
+
+
+def _passage(document, question):
+    query = question.casefold()
+    terms = set(re.findall(r"\w+", query))
+    text = _body(document)
+
+    def score(start):
+        window = text[start:start + 320].casefold()
+        return query in window, len(terms.intersection(re.findall(r"\w+", window)))
+
+    offset = max(range(0, len(text), 240), key=score, default=0)
+    return dict(key=document.key, title=document.title, passage=text[offset:offset + 320], offset=offset,
+                source=document.source, source_id=document.source_id, effective_date=document.effective_date)
+
+
+def _documents(changes, project_key):
+    if not isinstance(changes.graph.read_entity(project_key), Project):
+        raise ToolError("Project not found")
+    scope = changes.graph.project_scope(project_key, include_details=False)
+    linked = [item.memory_key or item.key for item in scope.entities
+              if item.entity_type == "ADR" or item.memory_key]
+    return changes.memory.project_documents(project_key, scope.repository_names, linked, "", None)
+
+
+def register_evidence_tools(mcp, changes, usage):
+    @mcp.tool
+    async def search_project_passages(project_key: MemoryKey, question: Question,
+                                      as_of: date | None = None,
+                                      limit: Annotated[int, Field(ge=1, le=10)] = 3):
+        """Search project documents for cited passages. Expand a hit by record key."""
+        _authorize(project_key)
+
+        def search():
+            docs = _documents(changes, project_key)
+            hits = changes.memory.search_question_documents(
+                question, as_of or datetime.now(UTC).date(), limit, document_keys=[doc.key for doc in docs],
+            )
+            rows = [_passage(doc, question) for doc in hits]
+            return rows, document_baseline(hits)
+
+        rows, baseline = await anyio.to_thread.run_sync(search)
+        await usage.record(request_or_none(), "Lexical", question, rows, project=project_key,
+                           entities=len(rows), baseline=baseline, path="search_project_passages",
+                           comparison=retrieval_comparison("document", baseline, rows))
+        return rows
+
+    @mcp.tool
+    async def read_project_passage(project_key: MemoryKey, record_key: MemoryKey,
+                                   offset: Annotated[int, Field(ge=0)] = 0):
+        """Read up to 1600 characters of a scoped record, starting at a character offset."""
+        _authorize(project_key)
+
+        def read():
+            if record_key not in {doc.key for doc in _documents(changes, project_key)}:
+                raise ToolError("Record not found")
+            doc = changes.memory.read_document(record_key)
+            if doc is None:
+                raise ToolError("Record not found")
+            body = _body(doc)
+            end = offset + 1600
+            return dict(key=record_key, title=doc.title, passage=body[offset:end],
+                        source=doc.source, source_id=doc.source_id, next_offset=end if end < len(body) else None)
+
+        return await anyio.to_thread.run_sync(read)
+
+    @mcp.tool
+    async def get_change_evidence(project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+                                  question: Question, as_of: date | None = None,
+                                  test_name: Annotated[str, StringConstraints(strip_whitespace=True,
+                                                                            min_length=1, max_length=300)] | None = None):
+        """Get decisions, implementation citations, exact CI and a named-test outcome for one commit."""
+        _authorize(project_key)
+        try:
+            review = await changes.evidence(project_key, repository_key, commit, question=question,
+                                          as_of=as_of, test_name=test_name)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        if review is None:
+            raise ToolError("Project not found")
+        brief = review["evidence_brief"]
+        ci = review["exact_ci"]
+        result = {
+            "commit": commit,
+            "as_of": brief.as_of.isoformat(),
+            "decisions": [
+                {"record": decision.record_key, "title": decision.title,
+                 "implementation": [item.url or item.path or item.entity_key for item in decision.implementation]}
+                for decision in brief.decisions
+            ],
+            "ci": {"status": ci.status, "url": ci.url} if ci else {"status": "no_exact_run"},
+        }
+        if brief.conflicting_records:
+            result["conflicting_records"] = brief.conflicting_records
+        if brief.named_test:
+            result["named_test"] = brief.named_test.model_dump(exclude_none=True, exclude_defaults=True)
+        return result
