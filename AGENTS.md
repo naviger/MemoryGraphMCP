@@ -15,6 +15,7 @@ MemoryGraphMCP to read project context and record the outcome. The task panel ke
 past agent executions available as read-only history.
 
 - Work on a focused feature branch based on current `origin/main`. Inspect existing local edits before branching or integrating upstream. Use a separate worktree when needed to preserve the user's checkout.
+- Batch related work toward a single usable outcome. Group related requests or the highest-priority related open tasks, then implement, verify, and deliver the group in one pass. Carry routine follow-through into the same pass. Pause when a blocker or a decision requires the user.
 - Before changing architecture or starting a recorded follow-up, call MemoryGraphMCP's `get_project_guidance` with project key `230a0395ec1b86f503063b1e1dfdf9503e9309c5eb6054046fcc5e1cc566f97a`. Read the published global and project guidance, relevant ADRs, and constraint tests. Use the Project Overview if the tool is unavailable.
 - Run the checks that cover the change and report their results. For backend changes use `python -m pytest`. For UI changes run `npm run build` from `review-ui` and verify the affected flow. Run `git diff --check` before committing.
 - Review and stage only files and hunks belonging to the task. Commit the verified changes on the feature branch. Keep credentials, runtime data, and unrelated local edits out of the commit.

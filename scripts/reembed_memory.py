@@ -56,8 +56,8 @@ def main() -> None:
                 }
             )
             if args.documents:
-                updated = repository.update_document_embedding(updated)
-            if args.vectors:
+                repository.update_document_embedding(updated, mirror_vector=args.vectors)
+            elif args.vectors:
                 repository.upsert_vector_document(updated)
         print(f"Re-embedded {len(documents)} documents")
         print(observability.snapshot())

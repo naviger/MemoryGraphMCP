@@ -752,6 +752,28 @@ def test_write_document_mirrors_embeddings_to_vector_collection(repository: Aran
     repository.write_document(document)
 
     assert repository.database.collections["memory_vectors"].inserted[0]["embedding_provider"] == "deterministic"
+    repository.write_document(document.model_copy(update={"embedding": None}))
+    assert repository.database.collections["memory_vectors"].get("memory-2") is None
+
+
+def test_document_and_embedding_changes_roll_back_if_vector_write_fails(repository, monkeypatch):
+    original = MemoryDocument(key="tracked", title="Current", content="Current text", embedding=[0.1])
+    repository.write_document(original)
+    insert = FakeCollection.insert
+
+    def fail_vector(collection, payload, **kwargs):
+        if kwargs.get("return_new"):
+            return insert(collection, payload, **kwargs)
+        raise RuntimeError("Vector insert failed")
+
+    monkeypatch.setattr(FakeCollection, "insert", fail_vector)
+    with pytest.raises(RuntimeError, match="Vector insert failed"):
+        repository.write_document(original.model_copy(update={"title": "Replacement", "embedding": [0.2]}))
+    with pytest.raises(RuntimeError, match="Vector insert failed"):
+        repository.update_document_embedding(original.model_copy(update={"embedding": [0.3]}))
+    assert repository.read_document("tracked").title == "Current"
+    assert repository.read_document("tracked").embedding == [0.1]
+    assert repository.database.collections["memory_vectors"].get("tracked")["embedding"] == [0.1]
 
 
 def test_ensure_storage_ready_uses_edge_collection_for_relationships(repository: ArangoMemoryRepository) -> None:
@@ -792,7 +814,6 @@ def test_aql_binds_match_query(repository, operation):
 
 def test_reembedding_uses_existing_arango_key_and_preserves_other_fields(repository):
     documents = repository.database.collections["memory_documents"]
-    vectors = repository.database.collections["memory_vectors"]
     documents.documents_by_key["legacy-id"] = {
         "_key": "legacy-id", "key": "old-app-key", "title": "Legacy",
         "content": "Existing content", "rank": 42,
@@ -802,8 +823,9 @@ def test_reembedding_uses_existing_arango_key_and_preserves_other_fields(reposit
     assert document.key == "legacy-id"
     for _ in range(2):
         document = repository.update_document_embedding(document.model_copy(update={"embedding": [0.5]}))
-        repository.upsert_vector_document(document)
 
+    documents = repository.database.collections["memory_documents"]
+    vectors = repository.database.collections["memory_vectors"]
     assert list(documents.documents_by_key) == ["legacy-id"]
     assert list(vectors.documents_by_key) == ["legacy-id"]
     assert documents.documents_by_key["legacy-id"]["rank"] == 42

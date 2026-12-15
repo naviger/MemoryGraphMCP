@@ -1137,14 +1137,21 @@ class ArangoMemoryRepository:
         return [GuidanceDecision.model_validate(row) for row in rows]
 
     def write_document(self, document: MemoryDocument) -> MemoryDocument:
-        collection = self.database.collection(self._config.documents_collection)
-        payload = self._document_payload(document)
-        result = collection.insert(payload, return_new=True, overwrite=True, overwrite_mode="replace")
-        created = result["new"] if isinstance(result, dict) and "new" in result else payload
-        stored = self._parse_document(created)
-        if stored.embedding:
-            self.upsert_vector_document(stored)
-        return stored
+        with self._memory_transaction() as transaction:
+            documents = transaction.collection(self._config.documents_collection)
+            result = documents.insert(
+                self._document_payload(document), return_new=True, overwrite_mode="replace",
+            )
+            stored = self._parse_document(result["new"])
+            self._sync_vector(transaction, stored)
+            return stored
+
+    def _sync_vector(self, transaction, document: MemoryDocument) -> None:
+        vectors = transaction.collection(self._config.vectors_collection)
+        if document.embedding:
+            vectors.insert(self._document_payload(document), overwrite_mode="replace")
+        elif vectors.has(document.key):
+            vectors.delete(document.key)
 
     def upsert_vector_document(self, document: MemoryDocument) -> MemoryDocument:
         collection = self.database.collection(self._config.vectors_collection)
@@ -1160,7 +1167,7 @@ class ArangoMemoryRepository:
             payload["_key"] = document.key
         return payload
 
-    def update_document_embedding(self, document: MemoryDocument) -> MemoryDocument:
+    def update_document_embedding(self, document: MemoryDocument, *, mirror_vector: bool = True) -> MemoryDocument:
         if document.key is None:
             raise ValueError("Updating an embedding requires an existing document key")
         payload = document.model_dump(
@@ -1175,9 +1182,52 @@ class ArangoMemoryRepository:
             },
         )
         payload["_key"] = document.key
-        collection = self.database.collection(self._config.documents_collection)
-        result = collection.update(payload, return_new=True, merge=True)
-        return self._parse_document(result["new"])
+        with self._memory_transaction() as transaction:
+            collection = transaction.collection(self._config.documents_collection)
+            result = collection.update(payload, return_new=True, merge=True)
+            stored = self._parse_document(result["new"])
+            if mirror_vector:
+                self._sync_vector(transaction, stored)
+            return stored
+
+    def vector_consistency(self) -> dict[str, int]:
+        rows = self.database.aql.execute(
+            """
+            LET compared = (
+                FOR doc IN @@documents
+                    FILTER IS_ARRAY(doc.embedding) AND LENGTH(doc.embedding) > 0
+                    LET vector = DOCUMENT(@vector_collection, doc._key)
+                    COLLECT missing = vector == null,
+                        different = vector != null AND (
+                            doc.embedding != vector.embedding
+                            OR doc.embedding_provider != vector.embedding_provider
+                            OR doc.embedding_model != vector.embedding_model
+                            OR doc.embedding_version != vector.embedding_version
+                            OR doc.embedding_dimension != vector.embedding_dimension
+                        ) WITH COUNT INTO total
+                    RETURN {missing, different, total}
+            )
+            LET unexpected = LENGTH(
+                FOR vector IN @@vectors
+                    LET doc = DOCUMENT(@document_collection, vector._key)
+                    FILTER doc == null OR !IS_ARRAY(doc.embedding) OR LENGTH(doc.embedding) == 0
+                    RETURN true
+            )
+            RETURN {
+                embedded_documents: SUM(compared[*].total),
+                missing_vectors: SUM(FOR row IN compared FILTER row.missing RETURN row.total),
+                mismatched_vectors: SUM(FOR row IN compared FILTER row.different RETURN row.total),
+                unexpected_vectors: unexpected
+            }
+            """,
+            bind_vars={
+                "@documents": self._config.documents_collection,
+                "document_collection": self._config.documents_collection,
+                "@vectors": self._config.vectors_collection,
+                "vector_collection": self._config.vectors_collection,
+            },
+        )
+        return next(iter(rows))
 
     def project_documents(
         self, project_key: str, repository_names: list[str], linked_keys: list[str],

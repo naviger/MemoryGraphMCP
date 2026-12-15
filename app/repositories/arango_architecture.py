@@ -983,6 +983,8 @@ class ArangoArchitectureRepository:
             """
             FOR event IN @@events
                 FILTER event.project_key == @project AND event.event_type IN @types
+                LET github_link = event.event_type == "github_issue_link"
+                FILTER !github_link OR event.issue_number != null
                 LET guidance = event.event_type == "project.guidance.published"
                 LET ci = event.event_type == "test.run.finished"
                 LET keycloak = event.event_type == @keycloak
@@ -994,6 +996,12 @@ class ArangoArchitectureRepository:
                 LET detail = event.event_type == @retention
                     ? {actor_id: event.actor_id, batch_id: event.batch_id, outcome: "applied",
                        targets: (FOR target IN event.targets RETURN KEEP(target, ["kind", "key"]))}
+                    : event.event_type == @hold
+                    ? {actor_id: event.actor_id, batch_id: event.batch_id, outcome: "applied",
+                       action: event.held ? "set" : "release", target: KEEP(event.target, ["kind", "key"])}
+                    : github_link
+                    ? {actor_id: event.recorded_by, task_key: event.task_key, repository: event.repository,
+                       issue_number: event.issue_number, outcome: "applied"}
                     : export
                     ? {
                         actor_id: event.actor_id,
@@ -1037,6 +1045,7 @@ class ArangoArchitectureRepository:
                 "types": list(AUDIT_EVENT_TYPES),
                 "keycloak": KEYCLOAK_AUDIT_EVENT,
                 "retention": RETENTION_DELETED_EVENT,
+                "hold": RETENTION_HOLD_EVENT,
                 "start": start.isoformat() + "T00:00:00Z",
                 "end": end.isoformat() + "T00:00:00Z",
                 "limit": AUDIT_EXPORT_LIMIT + 1,
