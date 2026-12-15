@@ -6,6 +6,7 @@ import json
 import re
 from datetime import UTC, datetime
 
+from app.services.changed_lines import capture_ranges
 from app.domain.architecture import Constraint, Goal, Observation, Project, architecture_key
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import (
@@ -103,6 +104,7 @@ class KnowledgeCaptureService:
             why=commit.subject, evidence=[f"git commit {commit.sha}"],
             partial=commit.truncated, revision=commit.sha, branch=commit.branch,
             file_changes={**diff_file_changes(commit.diff), **commit.file_changes},
+            line_ranges=capture_ranges(commit.diff, commit.changed_files),
         )
 
     def reflect(self, request: ChangeReflectionInput, actor: str | None) -> Observation:
@@ -120,6 +122,7 @@ class KnowledgeCaptureService:
         actor: str | None = None, partial: bool = False, revision: str | None = None,
         branch: str | None = None, merged_commit: str | None = None,
         file_changes: dict[str, FileChange] | None = None,
+        line_ranges: dict | None = None,
     ) -> Observation:
         if not isinstance(self.graph.read_entity(project), Project):
             raise ArchitectureGraphError("Capture requires an existing project")
@@ -261,6 +264,7 @@ class KnowledgeCaptureService:
                 "repository_key": repository_key, "revision": revision, "branch": branch,
                 "changed_files": sorted(changed), "truncated": partial,
                 "merged_commit": merged_commit,
+                **({"line_ranges": line_ranges} if line_ranges else {}),
                 **({"file_changes": {path: status for path, status in file_changes.items() if path in changed}}
                    if file_changes else {}),
             } if repository_key else None,

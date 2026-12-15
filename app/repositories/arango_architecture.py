@@ -1882,7 +1882,8 @@ class ArangoArchitectureRepository:
         change = next(iter(rows), None) or {}
         paths = change.get("changed_files") or []
         statuses = change.get("file_changes") or {}
-        return [ChangeFile(path=path, status=statuses.get(path)) for path in paths[:300]], bool(
+        return [ChangeFile(path=path, status=statuses.get(path),
+                           line_ranges=(change.get("line_ranges") or {}).get(path, [])) for path in paths[:300]], bool(
             change.get("truncated") or len(paths) > 300
         )
 

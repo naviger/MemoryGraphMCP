@@ -1260,3 +1260,29 @@ def test_ai_grouping_suggests_without_creating_tasks(application_module, live_pr
         assert {item["task_key"] for item in client.get(path, headers=writer).json()["items"]} == {task_key}
         assert client.post(f"{path}/group-task", headers=writer, json=payload).json()["key"] == task_key
         assert client.post(f"{path}/{keys[0]}/task", headers=writer).json()["key"] == task_key
+
+
+def test_exact_changed_lines_are_scoped_and_replayable(live_projects):
+    from app.domain.architecture import ArchitectureLink, Repository
+    from app.domain.knowledge_capture import CommitCapture
+    from app.services.knowledge_capture import KnowledgeCaptureService
+
+    settings, workspace, _ = live_projects
+    graph = workspace.graph
+    key = "line-source"
+    graph.put_entity(Repository(key=key, name="Line source", role="source"))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key=key,
+                                    relationship_type="defines", source="fixture"))
+    sha = "c" * 40
+    commit = CommitCapture(sha=sha, timestamp=datetime.now(timezone.utc), subject="Adjust default",
+                           changed_files=["app/core.py"], diff=(
+                               "diff --git a/app/core.py b/app/core.py\n--- a/app/core.py\n"
+                               "+++ b/app/core.py\n@@ -9 +9 @@\n-limit = 2\n+limit = 3\n"
+                           ))
+    capture = KnowledgeCaptureService(graph, build_repository(settings))
+    first = capture.commit("alpha", key, commit)
+    assert capture.commit("alpha", key, commit).key == first.key
+    files, _ = graph.captured_change_files("alpha", key, sha)
+    assert [(file.path, file.line_ranges) for file in files] == [("app/core.py", [(9, 9)])]
+    assert graph.captured_change_files("beta", key, sha)[0] == []
+    assert graph.captured_change_files("alpha", key, "d" * 40)[0] == []

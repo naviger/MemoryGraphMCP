@@ -4,7 +4,7 @@ import asyncio
 import re
 from datetime import date
 from pathlib import PurePosixPath
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 import anyio
 import httpx
@@ -153,7 +153,19 @@ class ProjectChangesService:
             return None
         runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
-        return {"commit": commit, "exact_ci": ci, "evidence_brief": brief}
+        files, _ = await anyio.to_thread.run_sync(self.graph.captured_change_files, project, repo.key, commit)
+        root = await anyio.to_thread.run_sync(self.graph.read_entity, repo.key)
+        slug = repo.github or (root.source_revision.github_repository
+                               if isinstance(root, Repository) and root.source_revision else None)
+        locations = []
+        if slug and _SLUG.fullmatch(slug):
+            terms = set(re.findall(r"[a-z0-9]+", question.lower()))
+            def relevance(file):
+                return -len(terms.intersection(re.findall(r"[a-z0-9]+", file.path.lower())))
+            for file in sorted(files, key=relevance):
+                for start, end in file.line_ranges:
+                    locations.append(f"https://github.com/{slug}/blob/{commit}/{quote(file.path)}#L{start}-L{end}")
+        return {"commit": commit, "exact_ci": ci, "evidence_brief": brief, "changed_lines": locations[:32]}
 
     async def _evidence(self, project, repo, commit, question, as_of, test_name, runs):
         run = runs.get(commit)

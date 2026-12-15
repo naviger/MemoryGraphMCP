@@ -115,6 +115,7 @@ def register_evidence_tools(mcp, changes, usage):
         result = {
             "commit": commit,
             "as_of": brief.as_of.isoformat(),
+            "changed_lines": review["changed_lines"],
             "decisions": [
                 {"record": decision.record_key, "title": decision.title,
                  "implementation": [item.url or item.path or item.entity_key for item in decision.implementation]}

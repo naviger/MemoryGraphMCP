@@ -12,6 +12,7 @@ import anyio
 import httpx
 import structlog
 
+from app.services.changed_lines import changed_line_ranges, is_implementation_path
 from app.config.settings import Settings
 from app.domain.architecture import (
     CodeRevision,
@@ -490,6 +491,12 @@ class CaptureWorker:
             explicit=[self.repository], paths=paths, repository_key=self.repository, why=why,
             evidence=[row["html_url"]], partial=len(diff) > 250_000 or len(files) >= 100,
             revision=revision, branch=branch, merged_commit=merged_commit, file_changes=file_changes,
+            line_ranges={
+                file["filename"]: spans for file in files[:100]
+                if not pull and payload.get("sha") == revision and file.get("status") != "removed"
+                and is_implementation_path(file["filename"])
+                and (spans := changed_line_ranges(file.get("patch") or ""))
+            },
         ))
         if not pull:
             await self.confirm_commit_origin(captured, row["html_url"])

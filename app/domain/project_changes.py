@@ -47,6 +47,7 @@ class ProjectChanges(BaseModel):
 
 
 class ChangeFile(BaseModel):
+    line_ranges: list[tuple[int, int]] = Field(default_factory=list)
     path: str
     previous_path: str | None = None
     status: str | None = None

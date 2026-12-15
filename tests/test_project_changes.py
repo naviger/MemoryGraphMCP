@@ -176,7 +176,7 @@ async def test_evidence_brief_refuses_wrong_revision_and_flags_missing_named_tes
     assert review.exact_ci.status == "passed"
     assert review.evidence_brief.named_test.status == "not_reported"
     brief = await service.evidence("project", "repo", _HEAD, **options)
-    assert brief == {"commit": _HEAD, "exact_ci": review.exact_ci, "evidence_brief": review.evidence_brief}
+    assert brief == {"commit": _HEAD, "exact_ci": review.exact_ci, "evidence_brief": review.evidence_brief, "changed_lines": []}
     run.status = "failed"
     run.failed = 1
     run.failures = [TestFailure(name="test_rule", source_path="tests/test_rule.py", kind="failure")]
