@@ -1,6 +1,8 @@
 """Verify a running, labeled Compose deployment and record its graph receipt."""
 
 import argparse
+from base64 import b64decode
+from binascii import Error as Base64Error
 from datetime import UTC, datetime
 import json
 from hashlib import sha256
@@ -33,7 +35,29 @@ def verified_container(name, revision):
     return {"container_id": container["Id"], "image_id": image["Id"]}
 
 
-def read_sbom(path, image_id):
+def matches_sbom_image(metadata, image_id, image):
+    if metadata.get("imageID") == image_id:
+        return True
+    # Docker may identify an OCI index while Syft catalogs one platform in it.
+    if not image or image.get("Id") != image_id:
+        return False
+    registry_ids = metadata.get("repoDigests")
+    if not isinstance(registry_ids, list):
+        return False
+    index_refs = {ref for ref in image.get("RepoDigests") or [] if ref.endswith("@" + image_id)}
+    if not any(isinstance(ref, str) and ref in index_refs for ref in registry_ids):
+        return False
+    if (metadata.get("os"), metadata.get("architecture")) != (image.get("Os"), image.get("Architecture")):
+        return False
+    try:
+        config = json.loads(b64decode(metadata["config"], validate=True))
+        layers = config["rootfs"]["diff_ids"]
+    except (Base64Error, KeyError, TypeError, UnicodeError, ValueError):
+        return False
+    return isinstance(layers, list) and layers == image.get("RootFS", {}).get("Layers")
+
+
+def read_sbom(path, image_id, image=None):
     """Read Syft's native image SBOM, retaining only package identifiers and source identity."""
     with Path(path).open("rb") as source:
         raw = source.read(64_000_001)
@@ -45,8 +69,8 @@ def read_sbom(path, image_id):
     source = document.get("source")
     artifacts = document.get("artifacts")
     if (not isinstance(source, dict) or source.get("type") != "image"
-            or not isinstance(source.get("metadata"), dict) or source["metadata"].get("imageID") != image_id
-            or not isinstance(artifacts, list)):
+            or not isinstance(source.get("metadata"), dict)
+            or not matches_sbom_image(source["metadata"], image_id, image) or not isinstance(artifacts, list)):
         raise ValueError("The SBOM must describe the same image ID as the running container")
     packages = set()
     unidentified = 0
@@ -80,7 +104,8 @@ def capture(project, repository, revision, environment, components, sboms=None, 
             if response.status != 200 or response.geturl() != url:
                 raise ValueError(f"Health check did not return a direct HTTP 200 for {container}")
         if container in sboms:
-            inventory = read_sbom(sboms[container], snapshot["image_id"])
+            image = inspect("image", snapshot["image_id"])
+            inventory = read_sbom(sboms[container], snapshot["image_id"], image)
             if container in sbom_urls:
                 inventory["source_url"] = sbom_urls[container]
             snapshot["inventory"] = inventory

@@ -1,4 +1,5 @@
 import json
+from base64 import b64encode
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -104,3 +105,21 @@ async def test_agent_guidance_fetches_policy_from_linked_repository_at_exact_com
     assert evidence.source_url == f"https://github.com/owner/repo/blob/{commit}/{POLICY_PATH}"
     assert evidence.policy_changed and not evidence.files_complete
     assert [row.id for row in evidence.rules] == ["project-boundaries"]
+
+
+def test_docker_oci_index_sbom_requires_matching_platform_and_layers(tmp_path):
+    sbom = tmp_path / "index.json"
+    layer = "sha256:" + "3" * 64
+    registry = "sample@" + IMAGE
+    metadata = {
+        "imageID": "sha256:" + "4" * 64,
+        "repoDigests": [registry], "os": "linux", "architecture": "arm64",
+        "config": b64encode(json.dumps({"rootfs": {"diff_ids": [layer]}}).encode()).decode(),
+    }
+    sbom.write_text(json.dumps({"source": {"type": "image", "metadata": metadata}, "artifacts": []}))
+    image = {"Id": IMAGE, "RepoDigests": [registry], "Os": "linux", "Architecture": "arm64",
+             "RootFS": {"Layers": [layer]}}
+    assert read_sbom(sbom, IMAGE, image)["image_id"] == IMAGE
+    for change in ({"Architecture": "amd64"}, {"RepoDigests": []}, {"RootFS": {"Layers": []}}):
+        with pytest.raises(ValueError, match="same image ID"):
+            read_sbom(sbom, IMAGE, {**image, **change})
