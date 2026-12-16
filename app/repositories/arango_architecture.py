@@ -2337,7 +2337,8 @@ class ArangoArchitectureRepository:
         )
 
     def project_delivery_evidence(self, project: str, revision: str | None = None,
-                                  repository: str | None = None) -> ProjectDeliveryEvidence | None:
+                                  repository: str | None = None, *,
+                                  include_inventory: bool = False) -> ProjectDeliveryEvidence | None:
         rows = self._database().aql.execute(
             """
             WITH @@entities
@@ -2384,7 +2385,9 @@ class ArangoArchitectureRepository:
                     RETURN {
                         targets,
                         evidence: {
-                            deployment: node,
+                            deployment: @include_inventory ? node : MERGE(node, {component_receipts: (
+                                FOR receipt IN (node.component_receipts || []) RETURN UNSET(receipt, "inventory")
+                            )}),
                             ci_status: unexpected ? "conflicting" : passing ? "verified" : failure ? "failed" : "missing",
                             ci_run: unexpected ? null : (passing ? passing : failure)
                         }
@@ -2417,7 +2420,7 @@ class ArangoArchitectureRepository:
             """,
             bind_vars={"@entities": self._entities, "@edges": self._edges,
                        "project_id": f"{self._entities}/{project}", "project": project, "revision": revision,
-                       "repository": repository},
+                       "repository": repository, "include_inventory": include_inventory},
         )
         row = next(iter(rows), None)
         return ProjectDeliveryEvidence.model_validate(row) if row is not None else None

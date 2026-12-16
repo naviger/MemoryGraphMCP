@@ -65,6 +65,7 @@ from app.domain.review_details import (
 )
 from app.domain.rule_evidence import RuleEvidence, RuleEvidenceAttachment, RuleEvidenceNode
 from app.domain.runtime_impact import RuntimeImpact
+from app.domain.security_evidence import ExposureRow, PackageURL
 from app.domain.test_drafts import (
     DraftApproval,
     DraftID,
@@ -356,6 +357,15 @@ def build_review_router(
         key: MemoryKey, response: Response, revision: GitCommit | None = None,
     ) -> ProjectDeliveryEvidence:
         result = await details.get_project_delivery_evidence(key, revision)
+        if result is None:
+            raise HTTPException(404, "Project not found")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/package-exposure")
+    async def get_package_exposure(key: MemoryKey, package: Annotated[PackageURL, Query()],
+                                   response: Response) -> list[ExposureRow]:
+        result = await details.get_package_exposure(key, package)
         if result is None:
             raise HTTPException(404, "Project not found")
         response.headers["Cache-Control"] = "no-store"

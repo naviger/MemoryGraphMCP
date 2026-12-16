@@ -495,7 +495,7 @@ function App() {
           )}
           {session && (
             <div hidden={route?.destination !== 'projects'}>
-              <ProjectsPage key={projectKey} projectKey={projectKey} projectName={projectName} token={token} requestedTab={route?.tab} requestedQuery={route?.evidenceQuery}
+              <ProjectsPage key={projectKey} projectKey={projectKey} projectName={projectName} projects={projects} token={token} requestedTab={route?.tab} requestedQuery={route?.evidenceQuery}
                 requestedRevision={route?.revision} canReviewRetention={session.role === 'admin'} navigate={navigate} onUnauthorized={expireSession} />
             </div>
           )}

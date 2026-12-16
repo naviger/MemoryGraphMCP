@@ -328,6 +328,19 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
         assert evidence.json() == {"components": [], "unassigned": [], "unassigned_count": 0}
         assert client.get("/api/review/projects/beta/delivery-evidence", headers=reader).status_code == 403
 
+        exposure = "/api/review/projects/{}/package-exposure?package=pkg:pypi/fastapi"
+        assert client.get(exposure.format("alpha"), headers=reader).json() == []
+        assert client.get(exposure.format("beta"), headers=reader).status_code == 403
+        assert not call_mcp(client, reader, "find_deployed_package", {
+            "project_keys": ["alpha"], "package": "pkg:pypi/fastapi",
+        }).get("isError", False)
+        assert call_mcp(client, reader, "find_deployed_package", {
+            "project_keys": ["alpha", "beta"], "package": "pkg:pypi/fastapi",
+        })["isError"]
+        assert call_mcp(client, reader, "get_change_security_guidance", {
+            "project_key": "beta", "repository_key": "repo", "commit": "a" * 40, "paths": ["app/auth/scope.py"],
+        })["isError"]
+
         edit = {"name": "Edited within alpha", "description": "Updated fixture"}
         alpha_route = f"/api/review/projects/alpha/workspace/tasks/{alpha.key}/edit"
         assert client.post(alpha_route, headers=reader, json=edit).status_code == 403
@@ -928,6 +941,20 @@ def test_deployment_receipt_links_only_exact_project_ci(live_projects):
     deployed = workspace.record_deployment_receipt(receipt)
     assert workspace.record_deployment_receipt(receipt) == deployed
     assert graph.project_delivery_evidence("alpha").components[0].receipts[0].ci_status == "missing"
+    payload = receipt.model_dump(mode="json")
+    payload["components"][0]["inventory"] = {
+        "image_id": receipt.components[0].image_id, "sbom_sha256": "sha256:" + "e" * 64,
+        "unidentified_components": 0, "packages": ["pkg:pypi/fastapi@1.0"],
+    }
+    enriched = workspace.record_deployment_receipt(DeploymentReceiptInput.model_validate(payload))
+    assert enriched.key == deployed.key and enriched.verified_at == deployed.verified_at
+    assert workspace.record_deployment_receipt(receipt) == enriched
+    assert graph.project_delivery_evidence("alpha").components[0].evidence.deployment.component_receipts[0].inventory is None
+    inventory = graph.project_delivery_evidence("alpha", include_inventory=True)
+    assert inventory.components[0].evidence.deployment.component_receipts[0].inventory.packages == ["pkg:pypi/fastapi@1.0"]
+    payload["components"][0]["inventory"]["sbom_sha256"] = "sha256:" + "f" * 64
+    with pytest.raises(ArchitectureGraphError, match="different SBOM"):
+        workspace.record_deployment_receipt(DeploymentReceiptInput.model_validate(payload))
     with pytest.raises(ArchitectureGraphError, match="exclusively"):
         workspace.record_deployment_receipt(receipt.model_copy(update={
             "components": [receipt.components[0].model_copy(update={"component_key": "foreign-api"})],

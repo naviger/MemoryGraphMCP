@@ -3,7 +3,8 @@
 import argparse
 from datetime import UTC, datetime
 import json
-from pathlib import PurePosixPath
+from hashlib import sha256
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 from urllib.parse import urlsplit
@@ -32,9 +33,42 @@ def verified_container(name, revision):
     return {"container_id": container["Id"], "image_id": image["Id"]}
 
 
-def capture(project, repository, revision, environment, components):
+def read_sbom(path, image_id):
+    """Read Syft's native image SBOM, retaining only package identifiers and source identity."""
+    with Path(path).open("rb") as source:
+        raw = source.read(64_000_001)
+    if len(raw) > 64_000_000:
+        raise ValueError("The SBOM exceeds the 64 MB import limit")
+    document = json.loads(raw)
+    if not isinstance(document, dict):
+        raise ValueError("Provide a Syft JSON image SBOM")
+    source = document.get("source")
+    artifacts = document.get("artifacts")
+    if (not isinstance(source, dict) or source.get("type") != "image"
+            or not isinstance(source.get("metadata"), dict) or source["metadata"].get("imageID") != image_id
+            or not isinstance(artifacts, list)):
+        raise ValueError("The SBOM must describe the same image ID as the running container")
+    packages = set()
+    unidentified = 0
+    for item in artifacts:
+        purl = item.get("purl") if isinstance(item, dict) else None
+        if isinstance(purl, str) and len(purl) <= 500 and re.fullmatch(r"pkg:[a-z0-9.+-]+/[^\s]+", purl):
+            packages.add(purl)
+        else:
+            unidentified += 1
+    if len(packages) > 12_000:
+        raise ValueError("The SBOM exceeds the 12,000 unique Package URL import limit")
+    return {"image_id": image_id, "sbom_sha256": "sha256:" + sha256(raw).hexdigest(),
+            "packages": sorted(packages), "unidentified_components": unidentified}
+
+
+def capture(project, repository, revision, environment, components, sboms=None, sbom_urls=None):
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise ValueError("Provide a complete Git commit SHA")
+    sboms = sboms or {}
+    sbom_urls = sbom_urls or {}
+    if set(sboms) - {container for _, container, _ in components} or set(sbom_urls) - set(sboms):
+        raise ValueError("Each SBOM must identify a selected container and each URL must identify an imported SBOM")
     snapshots = []
     for component, container, url in components:
         parsed = urlsplit(url)
@@ -45,6 +79,11 @@ def capture(project, repository, revision, environment, components):
         with urlopen(url, timeout=5) as response:
             if response.status != 200 or response.geturl() != url:
                 raise ValueError(f"Health check did not return a direct HTTP 200 for {container}")
+        if container in sboms:
+            inventory = read_sbom(sboms[container], snapshot["image_id"])
+            if container in sbom_urls:
+                inventory["source_url"] = sbom_urls[container]
+            snapshot["inventory"] = inventory
         snapshots.append((container, {"component": component, "health_url": url, **snapshot}))
     for container, snapshot in snapshots:
         current = verified_container(container, revision)
@@ -65,9 +104,14 @@ def main():
     parser.add_argument("--environment", required=True)
     parser.add_argument("--component", nargs=3, action="append", required=True,
                         metavar=("GRAPH_NAME_OR_KEY", "CONTAINER", "HEALTH_URL"))
+    parser.add_argument("--sbom", nargs=2, action="append", default=[], metavar=("CONTAINER", "SYFT_JSON"))
+    parser.add_argument("--sbom-url", nargs=2, action="append", default=[], metavar=("CONTAINER", "ARTIFACT_URL"))
     parser.add_argument("--graph-container", default="memorygraphmcp")
     args = parser.parse_args()
-    receipt = capture(args.project, args.repository, args.revision, args.environment, args.component)
+    sboms, urls = dict(args.sbom), dict(args.sbom_url)
+    if len(sboms) != len(args.sbom) or len(urls) != len(args.sbom_url):
+        parser.error("Provide at most one SBOM file and URL per container")
+    receipt = capture(args.project, args.repository, args.revision, args.environment, args.component, sboms, urls)
     subprocess.run(["docker", "exec", "-i", args.graph_container,
                     "python", "-m", "app.services.record_deployment_receipt"],
                    input=json.dumps(receipt), text=True, check=True)

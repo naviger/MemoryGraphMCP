@@ -12,6 +12,7 @@ from app.domain.execution_usage import ExecutionAttempt
 from app.domain.knowledge_capture import CaptureSuggestion, Evidence
 from app.domain.models import MemoryKey
 from app.domain.repair_contract import RepairContract
+from app.domain.security_evidence import ImageInventory
 
 EntityName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 EntityType = Literal[
@@ -232,6 +233,13 @@ class DeploymentComponentReceipt(BaseModel):
     container_id: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
     image_id: Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
     health_url: str
+    inventory: ImageInventory | None = None
+
+    @model_validator(mode="after")
+    def inventory_matches_image(self):
+        if self.inventory and self.inventory.image_id != self.image_id:
+            raise ValueError("The SBOM inventory must identify the receipt image.")
+        return self
 
 
 class Deployment(ArchitectureNode):

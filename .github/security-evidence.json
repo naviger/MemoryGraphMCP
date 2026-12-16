@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "project-boundaries",
+      "paths": [
+        "app/auth/*",
+        "app/api/*",
+        "app/mcp/*",
+        "app/repositories/scoped.py",
+        "app/repositories/project_workspace.py"
+      ],
+      "rule": "Authorize each project read and write against the requested project's grants before retrieving or exposing its records.",
+      "rationale": "Authenticated users can have different privileges in each project. A lookup or write without the project scope can disclose or modify another project's records.",
+      "tests": [
+        "test_project_grants_at_http_and_mcp_boundaries",
+        "test_project_search_uses_authorized_record_keys_without_loading_inventory"
+      ]
+    },
+    {
+      "id": "atomic-task-completion",
+      "paths": [
+        "app/repositories/project_workspace.py",
+        "app/domain/task_completion_review.py"
+      ],
+      "rule": "Write task completion and its evidence together in one transaction.",
+      "rationale": "A failed write must not leave a task completed with a partial evidence record.",
+      "tests": [
+        "test_task_completion_rolls_back_after_arango_write_failure"
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "id": "locked-python-dependencies",
+      "paths": [
+        "Dockerfile",
+        "pyproject.toml",
+        "uv.lock",
+        ".github/workflows/tests.yml"
+      ],
+      "decision": "Use uv.lock as the input for Python dependency installation in CI and Docker.",
+      "rationale": "Builds and tests need the same resolved Python dependencies for a given source revision.",
+      "owner": "MemoryGraphMCP maintainers",
+      "effective_on": "2026-12-06",
+      "approval_url": "https://github.com/naviger/MemoryGraphMCP/pull/45"
+    }
+  ]
+}

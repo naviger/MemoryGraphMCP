@@ -27,6 +27,15 @@ past agent executions available as read-only history.
 - Fast-forward local `main` to GitHub `main` and deploy from the clean checkout via `python scripts/local_deploy.py deploy`. Run `python scripts/local_deploy.py status` to verify the local and GitHub `main` commits and both running image revisions match. Add `--receipt-scope PROJECT_KEY REPOSITORY_KEY` to the deployment command to record the verified API and UI images in the project. Report any blocked step explicitly.
 - Use Git, GitHub, and the running stack to verify live state. Record the exact implementation, merge, and deployment SHAs and actual checks in MemoryGraphMCP.
 
+## Security evidence
+
+Before changing authorization, project-scoped data access, or other security-sensitive code,
+read [the security policy](.github/security-evidence.json) for the paths you expect to edit.
+Use the change security guidance MCP tool when available. Check the listed regression tests
+and record which tests actually ran for the selected commit. Treat an expired decision or
+missing result as a gap. Add reviewed decisions and time-limited exceptions to the policy
+with their owner, rationale, scope, and approval link.
+
 ## References in responses
 
 - Always name the type of object you reference and include a direct link when one is available. For example, identify a Git commit, pull request, task, or file before giving its SHA, number, or name.
