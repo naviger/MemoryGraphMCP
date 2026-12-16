@@ -1,4 +1,4 @@
-import { TaskCompletionReview } from './TaskCompletionReview.jsx';
+import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
 import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { DetailLink } from './Details.jsx';
@@ -7,7 +7,7 @@ import { PreviewLink } from './RecordInspector.jsx';
 import { elapsedRuntime, executionSteps, patchProgress, reviewBlocked } from './executionSteps.js';
 
 const TYPES = { Task: 'Tasks', Goal: 'Goals', Risk: 'Risks', Constraint: 'Constraints' };
-const STATES = { open: 'Open', in_progress: 'In progress', done: 'Completed', cancelled: 'Cancelled' };
+const STATES = TASK_FILTER_STATES;
 const MODES = { PLAN_ONLY: 'Plan', IMPLEMENT: 'Implement', REVIEW: 'Review checkout', FULL_LIFECYCLE: 'Full lifecycle' };
 const ACTIVE = ['READY', 'RUNNING', 'BLOCKED', 'CANCEL_REQUESTED'];
 const EMPTY = { name: '', description: '', scope: '', authority: '' };
@@ -197,7 +197,7 @@ function StepDetails({ step, now, navigate }) {
   </section>;
 }
 
-function TaskExecutionHistory({ task, send, close, navigate }) {
+export function TaskExecutionHistory({ task, send, close, navigate }) {
   const [jobs, setJobs] = useState(null);
   const [selection, setSelection] = useState(null);
   const [now, setNow] = useState(Date.now);
@@ -219,9 +219,8 @@ function TaskExecutionHistory({ task, send, close, navigate }) {
   const progress = patchProgress(jobs || []);
   const selected = steps.find((step) => step.key === selection) || steps[0];
   return <section className="detail workspace-form">
-    <div className="workspace-actions"><h3>History for {task.name}</h3>
+    <div className="workspace-actions"><h3>Execution history</h3>
       <button className="button outlined" type="button" onClick={close}>Close</button></div>
-    <p className="muted">Use Codex to implement and review this task. Choose Completed in the State dropdown to record the verified outcome.</p>
     {jobs === null && !error && <p role="status">Loading execution history…</p>}
     {jobs?.length === 0 && <p>No executions yet.</p>}
     {steps.length > 0 && <div className="execution-layout">
@@ -305,7 +304,7 @@ function TaskIssueActions({ task, tracker, save }) {
 
 export default function ProjectWorkspace({ projectKey, token, navigate, onUnauthorized }) {
   const [kind, setKind] = useState('Task');
-  const [states, setStates] = useState(['open', 'in_progress']);
+  const [states, setStates] = useState(['open', 'in_progress', 'blocked']);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [editor, setEditor] = useState(null);
@@ -328,12 +327,17 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     (left.position ?? Infinity) - (right.position ?? Infinity) || left.key.localeCompare(right.key));
   const tasksByKey = new Map(tasks.map((task) => [task.key, task]));
   const taskPositions = new Map(tasks.map((item, index) => [item.key, index + 1]));
-  const items = (data?.items || []).filter((item) => item.entity_type === kind && (kind !== 'Task' || states.includes(item.status)));
+  function taskState(item) {
+    const blockers = data?.task_blockers?.[item.key];
+    return visibleTaskState(item.status, blockers?.unavailable || blockers?.keys.some((key) =>
+      tasksByKey.get(key)?.status !== 'done'));
+  }
+  const items = (data?.items || []).filter((item) => item.entity_type === kind && (kind !== 'Task' || states.includes(taskState(item))));
   if (kind === 'Task') items.sort((left, right) => {
     const value = (item) => {
       if (sort.field === 'position') return taskPositions.get(item.key);
       if (sort.field === 'status') {
-        const order = Object.keys(STATES).indexOf(item.status);
+        const order = Object.keys(STATES).indexOf(taskState(item));
         return order === -1 ? NaN : order;
       }
       return Date.parse(item[sort.field]);
@@ -352,24 +356,6 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       field,
       direction: current === field && direction === 'ascending' ? 'descending' : 'ascending',
     }));
-  }
-  async function saveState(task, status) {
-    setSaving(true);
-    setActionError('');
-    try {
-      const updated = await send(`/workspace/tasks/${task.key}`, { status });
-      setData((current) => ({
-        ...current, items: current.items.map((item) => item.key === task.key ? updated : item),
-      }));
-    } finally { setSaving(false); }
-  }
-  function changeState(task, status) {
-    setActionError('');
-    if (status === 'done') setEditor({ type: 'state', task });
-    else {
-      if (editor?.type === 'state') setEditor(null);
-      saveState(task, status).catch((err) => setActionError(err.message));
-    }
   }
   async function move(taskKey, anchorKey, placement) {
     setDragged(null);
@@ -403,34 +389,24 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     </div>
     <div className="workspace-actions">
       {kind === 'Task' && <button className="button outlined" type="button" onClick={refresh}>Refresh tasks</button>}
-      {kind === 'Task' && <details className="workspace-filter">
-        <summary className="button outlined">State ({states.length})</summary>
-        <fieldset aria-label="Filter tasks by state">{Object.entries(STATES).map(([key, label]) => <label key={key}>
-          <input type="checkbox" checked={states.includes(key)} onChange={() => setStates((current) =>
-            current.includes(key) ? current.filter((item) => item !== key) : [...current, key])} /> {label}
-        </label>)}</fieldset>
-      </details>}
       {data?.can_write && <button className="button primary" type="button" onClick={() => setEditor({ type: 'create' })}>Add {kind.toLowerCase()}</button>}
     </div>
     </div>
+    {kind === 'Task' && <fieldset className="task-state-filters">
+      <legend>Filter tasks by state</legend>
+      {Object.entries(STATES).map(([key, label]) => <label key={key}>
+        <input type="checkbox" checked={states.includes(key)} onChange={() => setStates((current) =>
+          current.includes(key) ? current.filter((item) => item !== key) : [...current, key])} /> {label}
+      </label>)}
+    </fieldset>}
     {editor?.type === 'create' && <WorkEditor kind={kind} send={send} refresh={refresh} draftAvailable={data.draft_available} close={() => setEditor(null)} />}
-    {editor?.type === 'state' && <TaskCompletionReview key={editor.task.key} task={editor.task} projectKey={projectKey}
-      token={token} navigate={navigate} onUnauthorized={onUnauthorized} startEditing close={() => setEditor(null)}
-      onCompleted={(updated) => {
-        setData((current) => ({
-          ...current, items: current.items.map((item) => item.key === updated.key ? updated : item),
-        }));
-        setEditor(null);
-      }} />}
-    {editor?.type === 'execution' && <TaskExecutionHistory key={editor.task.key} task={editor.task} send={send}
-      navigate={navigate} close={() => setEditor(null)} />}
     {error && <p className="status error" role="alert">{error}</p>}
     {actionError && <p className="status error" role="alert">{actionError}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Loading workspace…</p>}
     {data && <div className="table-scroll"><table className="change-table workspace-table">
       <thead><tr>
-        {kind === 'Task' && <th scope="col" aria-sort={sort.field === 'position' ? sort.direction : undefined}>
+        {kind === 'Task' && <th scope="col" className="task-order-column" aria-sort={sort.field === 'position' ? sort.direction : undefined}>
           <button type="button" className="task-sort-header" onClick={() => setColumn('position')}>Order</button>
         </th>}
         <th scope="col">{kind}</th>
@@ -440,12 +416,10 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         {kind === 'Task' && <>
           <th scope="col" title="Reported by the external tracker">Owner</th>
           <th scope="col" title="Reported by the external tracker">Priority</th>
-          <th scope="col">Blocking tasks</th>
           {[['started_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
             <th scope="col" key={field} aria-sort={sort.field === field ? sort.direction : undefined}>
               <button type="button" className="task-sort-header" onClick={() => setColumn(field)}>{label}</button>
             </th>)}
-          <th scope="col">Actions</th>
         </>}
       </tr></thead>
       <tbody>{items.map((item, index) => <tr key={item.key} data-task-drop={drop?.key === item.key ? drop.placement : undefined}
@@ -458,7 +432,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
           event.preventDefault();
           move(dragged, item.key, dropPlacement(event));
         } : undefined}>
-        {kind === 'Task' && <td><div className="task-order-controls">
+        {kind === 'Task' && <td className="task-order-column"><div className="task-order-controls">
           {canMove && <button className="task-drag-handle" type="button" draggable
             aria-label={`Reorder ${item.name}. Drag or use the arrow keys.`}
             onKeyDown={(event) => {
@@ -477,7 +451,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
           <span>{taskPositions.get(item.key)}</span>
         </div></td>}
         <td>{kind === 'Task' ?
-          <DetailLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</DetailLink> :
+          <DetailLink destination="entities" entityKey={item.key} navigate={navigate} scope={{ projectKey }}>{item.name}</DetailLink> :
           <PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>{item.name}</PreviewLink>}
           {kind === 'Task' && data.task_issue_links?.[item.key] &&
             <div><a href={data.task_issue_links[item.key].url} target="_blank" rel="noreferrer">
@@ -493,39 +467,19 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
             }} />}
           {kind === 'Task' && item.status === 'done' && <div className="muted">Completion evidence in task details</div>}
         </td>
-        <td>{kind === 'Task' && data.can_write && item.status !== 'done' ?
-          <select aria-label={`State for ${item.name}`} value={item.status} disabled={saving}
-            onChange={(event) => changeState(item, event.target.value)}>
-            {Object.entries(STATES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select> : STATES[item.status] || item.status || '—'}</td>
+        <td>{kind === 'Task' ? <span className="task-state" data-state={taskState(item)}>
+          {STATES[taskState(item)]}
+        </span> : STATES[item.status] || item.status || '—'}</td>
         {kind === 'Task' && <>
           <td>{item.owner ?? '—'}</td>
           <td>{item.priority ?? '—'}</td>
-          <td><TaskBlockers blockers={data.task_blockers?.[item.key]} tasksByKey={tasksByKey}
-            projectKey={projectKey} navigate={navigate} /></td>
           <td>{stamp(item.started_at)}</td><td>{stamp(item.ended_at)}</td>
-          <td><button type="button" className="button outlined"
-            onClick={() => setEditor({ type: 'execution', task: item })}>History</button></td>
         </>}
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}
   </section>
     <CaptureStatus projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)} />
   </>;
-}
-
-function TaskBlockers({ blockers, tasksByKey, projectKey, navigate }) {
-  if (!blockers) return '—';
-  const visible = blockers.keys.map((key) => tasksByKey.get(key)).filter(Boolean);
-  return <ul className="workspace-blockers">
-    {visible.map((task) => <li key={task.key}>
-      <DetailLink destination="entities" entityKey={task.key} navigate={navigate} scope={{ projectKey }}>
-        {task.name}
-      </DetailLink>
-      {' · '}{STATES[task.status]}
-    </li>)}
-    {(blockers.unavailable || visible.length !== blockers.keys.length) && <li>Some blocker details unavailable</li>}
-  </ul>;
 }
 
 function elapsed(value) {

@@ -275,7 +275,7 @@ def test_workspace_can_create_and_link_github_issues(application_module, live_pr
 
 
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
-    from app.domain.architecture import ArchitectureLink
+    from app.domain.architecture import ArchitectureADR, ArchitectureLink, Execution
 
     settings, workspace, tasks = live_projects
     task = tasks["alpha"]
@@ -291,6 +291,22 @@ def test_workspace_lists_scoped_task_blockers(application_module, live_projects)
     ):
         workspace.graph.put_link(ArchitectureLink(source_key=left.key, target_key=right.key,
                                                   relationship_type=kind, source=source))
+    workspace.graph.put_entity(ArchitectureADR(key="project-decision", name="Indirect project decision"))
+    workspace.graph.put_link(ArchitectureLink(source_key="alpha", target_key="project-decision",
+                                              relationship_type="has_project_member", source="fixture"))
+    empty = workspace.task_workspace_detail("alpha", task.key, False)
+    assert empty.attempts_with_usage == 0 and empty.priced_attempts == 0
+    started = datetime.now(timezone.utc)
+    execution = Execution(
+        key="cost-fixture", name="Execution with usage", project_key="alpha", task_key=task.key,
+        agent="codex", mode="IMPLEMENT", state="COMPLETED", requested_by="fixture",
+        created_at=started, updated_at=started,
+        attempts=[{"phase": 0, "started_at": started, "ended_at": started, "state": "succeeded",
+                   "usage": {"input_tokens": 400, "output_tokens": 50, "estimated_cost_usd": 0.012}},
+                  {"phase": 0, "started_at": started, "ended_at": started, "state": "failed"}],
+    )
+    with workspace.graph._transaction() as transaction:
+        workspace.put(transaction, execution)
     reader = headers_for(settings, "reader", "read")
     with TestClient(application_module.create_application(settings)) as client:
         response = client.get("/api/review/projects/alpha/workspace", headers=reader)
@@ -301,6 +317,26 @@ def test_workspace_lists_scoped_task_blockers(application_module, live_projects)
         }
         assert tasks["beta"].key not in response.text
         assert client.get("/api/review/projects/beta/workspace", headers=reader).status_code == 403
+        path = f"/api/review/projects/alpha/workspace/tasks/{task.key}/details"
+        detail = client.get(path, headers=reader)
+        assert detail.status_code == 200, detail.text
+        view = detail.json()
+        assert view["blockers"] == [{"key": blocker.key, "name": blocker.name, "status": "open"}]
+        assert view["unavailable_blockers"] is True and view["can_change_state"] is False
+        assert view["tokens"] == 450 and view["estimated_cost_usd"] == pytest.approx(0.012)
+        assert view["priced_attempts"] == 1 and view["attempts_with_usage"] == 1
+        assert view["attempts_without_usage"] == 1
+        assert tasks["beta"].key not in detail.text
+        assert client.get(path.replace("/alpha/", "/beta/"), headers=reader).status_code == 403
+        writer = headers_for(settings, "writer", "write")
+        update = path.removesuffix("/details")
+        assert client.post(update, headers=writer, json={"status": "in_progress"}).status_code == 200
+        changed = client.get(path, headers=writer).json()
+        assert changed["can_change_state"] is True
+        assert changed["history"][0]["label"] == "State changed to In progress"
+        entity = client.get(f"/api/review/entities/{task.key}", headers=reader).json()
+        assert entity["task_project_key"] == "alpha"
+        assert all(link["key"] != "project-decision" for link in entity["links"])
 
 
 def test_project_grants_at_http_and_mcp_boundaries(application_module, live_projects):

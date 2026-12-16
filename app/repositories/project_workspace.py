@@ -35,6 +35,8 @@ from app.domain.project_workspace import (
     TaskCommitEvidence,
     TaskCompletionEvidence,
     TaskEdit,
+    TaskHistoryEntry,
+    TaskWorkspaceDetail,
     TaskMove,
     TaskUpdate,
     WorkDraft,
@@ -53,11 +55,11 @@ class ProjectWorkspaceRepository:
     def entities(self, project, include_details=True):
         return self.graph.project_scope(project, strict_scope=True, include_details=include_details).entities
 
-    def task_blockers(self, project, task_keys):
+    def task_blockers(self, project, task_keys, *, dependents=None):
         rows = self.graph._database().aql.execute(
             """
             WITH @@nodes
-            FOR task_key IN @task_keys
+            FOR task_key IN @dependents
                 LET blockers = (
                     FOR blocker, edge IN 1..1 OUTBOUND CONCAT(@collection, "/", task_key) @@edges
                         FILTER edge.relationship_type == "blocked_by" AND blocker.entity_type == "Task"
@@ -75,7 +77,8 @@ class ProjectWorkspaceRepository:
                 RETURN {task_key, keys: visible, unavailable: LENGTH(visible) != LENGTH(blockers)}
             """,
             bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
-                       "collection": self.graph._entities, "project": project, "task_keys": task_keys},
+                       "collection": self.graph._entities, "project": project, "task_keys": task_keys,
+                       "dependents": task_keys if dependents is None else dependents},
         )
         return {row["task_key"]: {"keys": row["keys"], "unavailable": row["unavailable"]} for row in rows}
 
@@ -302,6 +305,52 @@ class ProjectWorkspaceRepository:
             raise ArchitectureGraphError("Task must belong exclusively to this project")
         return Task.model_validate(row)
 
+    def task_project(self, key):
+        database = self.graph._database()
+        owners = self.graph._direct_projects(
+            database.collection(self.graph._entities), database.collection(self.graph._edges), key,
+        )
+        return next(iter(owners)) if len(owners) == 1 else None
+
+    def task_workspace_detail(self, project, key, can_write):
+        items = {item.key: item for item in self.entities(project, False) if item.entity_type == "Task"}
+        if key not in items or self.task_project(key) != project:
+            raise ArchitectureGraphError("Task is outside this project")
+        task = self.graph.read_entity(key)
+        if not isinstance(task, Task):
+            raise ArchitectureGraphError("Task is unavailable")
+        blockers = self.task_blockers(project, list(items), dependents=[key]).get(key, {"keys": [], "unavailable": False})
+        history = [TaskHistoryEntry.model_validate(entry) for entry in task.metadata.get("task_history", [])]
+        recorded = {entry.timestamp for entry in history}
+        milestones = [(task.created_at, "Task created"), (task.started_at, "Work started"),
+                      (task.ended_at, "Task completed" if task.status == "done" else "Task cancelled")]
+        history.extend(TaskHistoryEntry(timestamp=when, label=label)
+                       for when, label in milestones if when and when not in recorded)
+        database = self.graph._database()
+        tracker = database.aql.execute(
+            """
+            FOR event IN @@events
+                FILTER event.project_key == @project AND event.task_key == @task AND event.outcome == "applied"
+                FILTER event.event_type IN ["task.upserted", "task.completed"]
+                SORT DATE_TIMESTAMP(event.occurred_at) DESC, event._key DESC
+                LIMIT 30
+                RETURN {timestamp: event.occurred_at,
+                        label: event.event_type == "task.completed" ? "Tracker completed task" : "Tracker updated task"}
+            """,
+            bind_vars={"@events": self.graph._events, "project": project, "task": key},
+        )
+        history.extend(TaskHistoryEntry.model_validate(entry) for entry in tracker)
+        usage = self._usage(database, project, key)
+        return TaskWorkspaceDetail(
+            blockers=[{"key": item, "name": items[item].name, "status": items[item].status or "open"}
+                      for item in blockers["keys"]],
+            unavailable_blockers=blockers["unavailable"],
+            can_change_state=bool(can_write and task.status != "done" and not task.metadata.get("active_execution")),
+            history=sorted(history, key=lambda item: item.timestamp, reverse=True)[:50],
+            tokens=usage["tokens"], attempts_with_usage=usage["measured"], attempts_without_usage=usage["unknown"],
+            priced_attempts=usage["priced"], estimated_cost_usd=usage["estimated_cost"],
+        )
+
     def task_edit_project(self, key):
         database = self.graph._database()
         nodes = database.collection(self.graph._entities)
@@ -312,7 +361,12 @@ class ProjectWorkspaceRepository:
         owners = self.graph._direct_projects(nodes, database.collection(self.graph._edges), key)
         return next(iter(owners)) if len(owners) == 1 else None
 
-    def edit_task(self, project, key, edit: TaskEdit):
+    @staticmethod
+    def _task_history(task, event):
+        entries = [*task.metadata.get("task_history", []), event.model_dump(mode="json")]
+        return {**task.metadata, "task_history": entries[-50:]}
+
+    def edit_task(self, project, key, edit: TaskEdit, actor=None):
         with self.graph._transaction() as tx:
             nodes = tx.collection(self.graph._entities)
             row = self.graph._require_entity_type(nodes, key, "Task")
@@ -321,7 +375,14 @@ class ProjectWorkspaceRepository:
             task = Task.model_validate(row)
             if task.status != "open" or task.metadata.get("active_execution"):
                 raise ArchitectureGraphError("Only open tasks without an active execution can be edited")
-            updated = task.model_copy(update={**edit.model_dump(), "updated_at": datetime.now(UTC)})
+            fields = edit.model_dump()
+            if all(getattr(task, name) == value for name, value in fields.items()):
+                return task
+            now = datetime.now(UTC)
+            updated = task.model_copy(update={
+                **fields, "updated_at": now,
+                "metadata": self._task_history(task, TaskHistoryEntry(timestamp=now, label="Task edited", actor=actor)),
+            })
             self.put(tx, updated)
         return updated
 
@@ -401,10 +462,11 @@ class ProjectWorkspaceRepository:
                     completion=completion,
                 )
             changes = task.status_changes(update.status, now)
+            labels = {"open": "Open", "in_progress": "In progress", "done": "Completed", "cancelled": "Cancelled"}
+            event = TaskHistoryEntry(timestamp=now, label=f"State changed to {labels[update.status]}", actor=actor)
+            changes["metadata"] = self._task_history(task, event)
             if completion:
-                changes["metadata"] = {
-                    **task.metadata, "completion_observation": outcome_key, "task_completion": completion,
-                }
+                changes["metadata"].update(completion_observation=outcome_key, task_completion=completion)
             task = task.model_copy(update=changes)
             self.put(tx, task)
         return task
@@ -680,8 +742,13 @@ class ProjectWorkspaceRepository:
             linked = observed and any(edges.find({
                 "source_key": outcome.key, "target_key": capture_key, "relationship_type": "references",
             }, limit=1))
+            decisions = {}
+            for adr_key in commit.get("implemented_adr_keys", []):
+                adr = nodes.get(adr_key)
+                if adr and adr.get("entity_type") == "ADR" and self.graph._direct_projects(nodes, edges, adr_key) == {project}:
+                    decisions[adr_key] = adr["name"]
             result.commits.append(TaskCommitEvidence(
-                **commit, repository_name=repositories[repository],
+                **commit, repository_name=repositories[repository], implementation_adr_names=decisions,
                 capture_status="linked" if linked else "unlinked" if observed else "awaiting_capture",
                 capture_key=capture_key if observed else None,
             ))
@@ -783,9 +850,15 @@ class ProjectWorkspaceRepository:
                     RETURN attempt.usage.input_tokens + attempt.usage.output_tokens
                 )
                 LET missing = LENGTH(FOR attempt IN attempts FILTER attempt.usage == null RETURN 1)
+                LET with_cost = (FOR attempt IN attempts FILTER IS_NUMBER(attempt.usage.estimated_cost_usd)
+                    RETURN attempt.usage.estimated_cost_usd)
                 LET legacy = LENGTH(attempts) == 0 AND LENGTH(job.results) > 0 ? 1 : 0
-                COLLECT AGGREGATE total = SUM(tokens), unknown = SUM(missing + legacy)
-                RETURN {tokens: total, unknown}
+                COLLECT AGGREGATE total = SUM(tokens), unknown = SUM(missing + legacy),
+                    measured = SUM(LENGTH(attempts) - missing), priced = SUM(LENGTH(with_cost)),
+                    estimated_cost = SUM(SUM(with_cost))
+                RETURN {tokens: NOT_NULL(total, 0), unknown: NOT_NULL(unknown, 0),
+                        measured: NOT_NULL(measured, 0), priced: NOT_NULL(priced, 0),
+                        estimated_cost: NOT_NULL(estimated_cost, 0)}
             """,
                     bind_vars={
                         "@nodes": self.graph._entities,
@@ -794,7 +867,7 @@ class ProjectWorkspaceRepository:
                     },
                 )
             ),
-            {"tokens": 0, "unknown": 0},
+            {"tokens": 0, "unknown": 0, "measured": 0, "priced": 0, "estimated_cost": 0},
         )
 
     def task_token_total(self, project, task_key):

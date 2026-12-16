@@ -1025,12 +1025,15 @@ def build_review_router(
         if result is None:
             raise HTTPException(status_code=404, detail="Architecture entity not found")
         entity = result.entity
-        if (workspace and entity and entity.entity_type == "Task" and entity.status == "open"
-                and writer_subject(getattr(request.state, "auth_claims", {}))):
-            project = await anyio.to_thread.run_sync(workspace.task_edit_project, key)
+        if workspace and entity and entity.entity_type == "Task":
+            project = await anyio.to_thread.run_sync(workspace.task_project, key)
             access = current_project_access.get()
-            if project and (access is None or access.unrestricted or access.grants.get(project) == "write"):
-                result.task_edit_project_key = project
+            if project and (access is None or access.unrestricted or project in access.grants):
+                result.task_project_key = project
+                if (entity.status == "open" and writer_subject(getattr(request.state, "auth_claims", {}))
+                        and (access is None or access.unrestricted or access.grants.get(project) == "write")):
+                    if await anyio.to_thread.run_sync(workspace.task_edit_project, key):
+                        result.task_edit_project_key = project
         response.headers["Cache-Control"] = "no-store"
         return result
 
