@@ -132,6 +132,62 @@ async def test_recovery_restarts_after_partial_store_without_duplicate():
         assert len(written) == 123
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", ["commits", "pulls"])
+async def test_history_check_counts_only_project_records_and_leaves_capture_untouched(stream):
+    from app.domain.architecture import architecture_key
+    from app.domain.capture_checkpoint import CaptureCheckpoint
+
+    since = STAMP + timedelta(minutes=2)
+    source = "commit" if stream == "commits" else "pull_request"
+    expected_keys = set()
+
+    class Store:
+        def count_capture_records(self, project, capture_source, keys):
+            assert project == "alpha"
+            assert capture_source == source
+            assert set(keys) == expected_keys
+            return 1
+
+    class Capture:
+        graph = Store()
+
+    settings = Settings(_env_file=None, auth_required=False, capture_project_key="alpha",
+                        capture_repository_key="repo", capture_github_repository="example/test")
+    worker = CaptureWorker(settings, Capture())
+    rows = [record(number) for number in (3, 2, 1)]
+    if stream == "pulls":
+        rows = [{
+            "number": number, "head": {"sha": row["sha"]}, "state": "closed",
+            "updated_at": row["commit"]["committer"]["date"],
+        } for number, row in zip((3, 2, 1), rows, strict=True)]
+    for number, row in zip((3, 2), rows, strict=False):
+        identity = f"repo:{row['sha']}" if stream == "commits" else (
+            f"repo:{number}:{row['head']['sha']}:closed:{row['updated_at']}"
+        )
+        expected_keys.add(architecture_key("capture", "alpha", source, identity))
+
+    def github(request):
+        assert request.method == "GET"
+        assert request.url.path == f"/{stream}"
+        if stream == "commits":
+            assert request.url.params["since"] == since.isoformat()
+            assert request.url.params.get("until")
+        return httpx.Response(200, json=rows[:1] if request.url.params["per_page"] == "1" else rows)
+
+    checkpoint = CaptureCheckpoint(
+        stream=stream, history="check", history_since=since,
+        cursor="previous", observed_head="previous",
+    )
+    async with httpx.AsyncClient(base_url="https://example.test/", transport=httpx.MockTransport(github)) as client:
+        result = await worker.scan_github(client, checkpoint)
+    assert set(result) == {"history_check"}
+    assert result["history_check"].since == since
+    assert result["history_check"].until > since
+    assert (result["history_check"].missing, result["history_check"].checked) == (1, 2)
+    assert checkpoint.cursor == checkpoint.observed_head == "previous"
+
+
 def test_arango_recovery_and_workspace():
     """Opt-in integration check. Use an empty, disposable database."""
     import os

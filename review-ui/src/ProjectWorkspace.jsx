@@ -545,22 +545,63 @@ function needsCommitTrackingRepair(source) {
   return source?.stream === 'commits' && source.failure?.startsWith('Previous branch head is no longer reachable.');
 }
 
-function HistoryScanResult({ source }) {
-  const date = source.history_since?.slice(0, 10);
-  if (source.history) {
-    return <small>
-      {source.retry_at ? `Recovery retries ${stamp(source.retry_at)}` : 'Recovery queued'}{date ? ` · from ${date}` : ''}
-    </small>;
+function GitHubHistory({ source, canWrite, schedule }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const result = source.history_check;
+  const repair = needsCommitTrackingRepair(source);
+  const pending = source.history === 'check' || Boolean(source.history && !source.failure);
+  const recovered = result && Date.parse(source.last_history_completed) > Date.parse(result.until);
+  const defaultSince = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+
+  async function request(action, since) {
+    setBusy(true);
+    setError('');
+    try {
+      await schedule(source.stream, action, since);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   }
-  return source.last_history_completed && <small>Recovery completed {stamp(source.last_history_completed)}</small>;
+
+  return <>
+    <div role="status">
+      {result ? <>
+        <strong>{result.missing} missing out of {result.checked} checked</strong>
+        <div><small>{result.since.slice(0, 10)} to {result.until.slice(0, 10)} UTC</small></div>
+      </> : <small>History not checked</small>}
+      {source.history === 'check' && <div><small>History check queued</small></div>}
+      {source.history && source.history !== 'check' && <div><small>
+        {source.retry_at ? `Recovery retries ${stamp(source.retry_at)}` : 'Recovery queued'}
+      </small></div>}
+      {!source.history && recovered && <div><small>Recovery completed. Check again for an updated count.</small></div>}
+      {source.history_check_error && <div><small>Check failed. {source.history_check_error}</small></div>}
+      {error && <div className="status error" role="alert">{error}</div>}
+    </div>
+    {canWrite && <>
+      <details>
+        <summary>{repair ? 'Check history or repair tracking' : 'Check history'}</summary>
+        <form className="workspace-actions" onSubmit={(event) => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          request(event.nativeEvent.submitter?.value || 'check', new Date(form.get('since')).toISOString());
+        }}>
+          <label>Check from<input type="date" name="since" defaultValue={result?.since.slice(0, 10) ?? defaultSince} required /></label>
+          <button className="button outlined" value="check" disabled={busy || pending}>Check records</button>
+          {repair && <button className="button outlined" value="backfill" disabled={busy || pending}>Repair commit tracking</button>}
+        </form>
+      </details>
+      {result?.missing > 0 && !recovered && !repair && <button type="button" className="button outlined"
+        disabled={busy || pending} onClick={() => request('replay', result.since)}>Recover missing records</button>}
+    </>}
+  </>;
 }
 
 function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }) {
-  const [recoveryStream, setRecoveryStream] = useState('');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [scanError, setScanError] = useState('');
   const base = `/projects/${encodeURIComponent(projectKey)}`;
   const reload = useCallback(() => reviewRequest(`${base}/capture`, { token }).then((result) => {
     setData(result);
@@ -571,28 +612,15 @@ function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }
     const timer = window.setInterval(reload, 12000);
     return () => window.clearInterval(timer);
   }, [reload]);
-  async function schedule(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    if (!recoverySource || (recoverySource.history && !recoverySource.failure)) return;
-    setBusy(true); setScanError('');
-    try {
-      const queued = await reviewRequest(`${base}/capture`, { token, body: {
-        stream: recoverySource.stream,
-        action: needsCommitTrackingRepair(recoverySource) ? 'backfill' : 'replay',
-        since: new Date(form.get('since')).toISOString(),
-      } });
-      setData((current) => current && {
-        ...current,
-        streams: current.streams.map((item) => item.stream === queued.stream && item.revision < queued.revision ? queued : item),
-      });
-    } catch (err) { setScanError(err.message); }
-    finally { setBusy(false); }
+
+  async function schedule(stream, action, since) {
+    const queued = await reviewRequest(`${base}/capture`, { token, body: { stream, action, since } });
+    setData((current) => current && {
+      ...current,
+      streams: current.streams.map((item) => item.stream === queued.stream && item.revision < queued.revision ? queued : item),
+    });
   }
-  const historySources = data?.streams.filter((item) => item.stream === 'commits' || item.stream === 'pulls') ?? [];
-  const defaultRecoverySource = historySources.find(needsCommitTrackingRepair) ?? historySources[0];
-  const recoverySource = historySources.find((item) => item.stream === recoveryStream) ?? defaultRecoverySource;
-  const scanning = recoverySource?.history && !recoverySource.failure;
+
   return <section className="detail" aria-labelledby="repository-evidence-heading">
     <h3 id="repository-evidence-heading">Repository evidence</h3>
     <p>Shows whether the searchable code index matches the latest commit activity imported for each repository.</p>
@@ -616,7 +644,7 @@ function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }
     <section className="capture-source-details" aria-labelledby="evidence-sources-heading">
       <h4 id="evidence-sources-heading">Evidence sources</h4>
       <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Source</th><th>Health</th><th>Last check</th></tr></thead>
+        <thead><tr><th>Source</th><th>Health</th><th>Last check</th><th>GitHub history</th></tr></thead>
         <tbody>{data?.streams.map((item) => {
           const health = sourceCaptureHealth(item);
           const checked = lastCaptureCheck(item);
@@ -629,34 +657,16 @@ function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }
               {item.failed_count > 0 && <small>{item.failed_count} failed</small>}
               {item.pending_count > 0 && <small>{item.pending_count} waiting</small>}
               {health.label === 'Pending' && !(item.pending_count > 0) && <small>New activity awaiting import</small>}
-              {item.history ? <HistoryScanResult source={item} />
-                : item.retry_at && <small>Retry {stamp(item.retry_at)}</small>}
+              {item.retry_at && !item.history && <small>Retry {stamp(item.retry_at)}</small>}
             </div></td>
             <td>{checked ? stamp(checked) : item.stream === 'codex' && item.active ? 'Event-driven' : '—'}</td>
+            <td>{(item.stream === 'commits' || item.stream === 'pulls') &&
+              <GitHubHistory source={item} canWrite={canWrite} schedule={schedule} />}</td>
           </tr>;
         })}
           <IssueTrackerSource projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
         </tbody>
       </table></div>
     </section>
-    {canWrite && recoverySource && <details className="capture-source-details">
-      <summary>Recover missing GitHub records</summary>
-      <form className="workspace-actions" onSubmit={schedule}>
-        <label>Missing records<select value={recoverySource.stream} onChange={(event) => {
-          setRecoveryStream(event.target.value);
-          setScanError('');
-        }}>{historySources.map((item) =>
-          <option value={item.stream} key={item.stream}>{CAPTURE_SOURCE_LABELS[item.stream]}</option>
-        )}</select></label>
-        <label>Scan from<input type="date" name="since" required
-          defaultValue={new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)} /></label>
-        <button className="button outlined" disabled={busy || Boolean(scanning)}>
-          {busy ? 'Queuing…' : needsCommitTrackingRepair(recoverySource) ? 'Repair commit tracking' : 'Recover records'}
-        </button>
-      </form>
-      <p>Start at the first date with missing records.</p>
-      {scanError && <p className="status error" role="alert">{scanError}</p>}
-      <div role="status"><HistoryScanResult source={recoverySource} /></div>
-    </details>}
   </section>;
 }

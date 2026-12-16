@@ -10,6 +10,13 @@ from app.domain.models import MemoryKey
 CaptureStream = Literal["spool", "graph", "commits", "pulls", "index", "codex"]
 
 
+class GitHubHistoryCheck(BaseModel):
+    since: AwareDatetime
+    until: AwareDatetime
+    checked: int = Field(ge=0)
+    missing: int = Field(ge=0)
+
+
 class CaptureCheckpoint(BaseModel):
     stream: CaptureStream
     revision: int = 0
@@ -30,14 +37,16 @@ class CaptureCheckpoint(BaseModel):
     failure: str | None = None
     consecutive_failures: int = 0
     retry_at: AwareDatetime | None = None
-    history: Literal["replay", "backfill"] | None = None
+    history_check: GitHubHistoryCheck | None = None
+    history_check_error: str | None = None
+    history: Literal["check", "replay", "backfill"] | None = None
     history_since: AwareDatetime | None = None
     history_requested_by: str | None = None
 
 
 class CaptureHistoryInput(BaseModel):
     stream: Literal["commits", "pulls"]
-    action: Literal["replay", "backfill"]
+    action: Literal["check", "replay", "backfill"]
     since: AwareDatetime
 
 

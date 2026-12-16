@@ -118,5 +118,6 @@ export default function IssueTrackerSource({ projectKey, token, navigate, onUnau
       {status?.error && <small>{status.error}</small>}
     </div></td>
     <td>{sync?.last_poll_at ? <EventTime value={sync.last_poll_at} /> : status?.data?.configured && !sync ? 'Event-driven' : '—'}</td>
+    <td />
   </tr>;
 }

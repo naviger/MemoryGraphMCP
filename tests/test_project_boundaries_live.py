@@ -371,6 +371,23 @@ def test_github_issue_trackers_isolate_projects_with_overlapping_issue_numbers(
         assert (unlinked.owner, unlinked.priority) == (None, None)
 
 
+def test_count_capture_records_excludes_other_projects_and_sources(live_projects):
+    from app.domain.knowledge_capture import CaptureEvent
+    from app.services.knowledge_capture import KnowledgeCaptureService
+
+    _, workspace, _ = live_projects
+    capture = KnowledgeCaptureService(workspace.graph, None)
+    now = datetime.now(timezone.utc)
+    keys = [
+        capture.store(CaptureEvent(
+            project_key=project, source=source, event_id="fixture", timestamp=now, summary="Fixture evidence",
+        )).key
+        for project, source in (("alpha", "commit"), ("beta", "commit"), ("alpha", "pull_request"))
+    ]
+    assert workspace.graph.count_capture_records("alpha", "commit", keys + ["absent-key"]) == 1
+    assert workspace.graph.count_capture_records("alpha", "commit", []) == 0
+
+
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects, monkeypatch):
     from app.domain.architecture import ArchitectureADR, ArchitectureLink, Execution
 
