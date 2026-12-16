@@ -429,8 +429,8 @@ select {
 .return-selection { outline: 2px solid var(--teal); outline-offset: 3px; border-radius: 2px; }
 
 .project-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--line); }
-.project-tabs button { padding: .55rem .85rem; color: var(--muted); background: transparent; border: 0; border-bottom: 3px solid transparent; }
-.project-tabs button[aria-selected="true"] { color: var(--teal); border-bottom-color: var(--teal); font-weight: 700; }
+.project-tabs :is(button, a) { padding: .55rem .85rem; color: var(--muted); background: transparent; border: 0; border-bottom: 3px solid transparent; text-decoration: none; }
+.project-tabs :is(button[aria-selected="true"], a[aria-current="page"]) { color: var(--teal); border-bottom-color: var(--teal); font-weight: 700; }
 .project-tab-panel:not([hidden]) { display: grid; gap: .65rem; }
 .project-counts { display: flex; flex-wrap: wrap; gap: .55rem; }
 
