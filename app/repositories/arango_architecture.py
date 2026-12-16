@@ -314,6 +314,20 @@ class ArangoArchitectureRepository:
             bind_vars={"@nodes": self._entities, "project": project, "key": key, "url": url},
         ))
 
+    def count_capture_records(self, project_key: str, source: str, keys: list[str]) -> int:
+        rows = self._database().aql.execute(
+            """
+            FOR key IN @keys
+                LET record = DOCUMENT(@entities, key)
+                FILTER record.entity_type == "Observation" AND record.source == @source
+                FILTER record.metadata.capture_project == @project
+                COLLECT WITH COUNT INTO total
+                RETURN total
+            """,
+            bind_vars={"entities": self._entities, "keys": keys, "project": project_key, "source": source},
+        )
+        return next(iter(rows), 0)
+
     def capture_repository_status(self, project_key: str) -> list[RepositoryCaptureStatus]:
         results = []
         for repository in self.project_source_repositories(project_key):

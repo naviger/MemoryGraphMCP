@@ -28,6 +28,7 @@ from app.domain.capture_checkpoint import (
     CaptureHistoryInput,
     CaptureStatus,
     CaptureStream,
+    GitHubHistoryCheck,
 )
 from app.domain.exceptions import ArchitectureGraphError
 from app.domain.knowledge_capture import CaptureEvent, CommitCapture, CommitEnvelope
@@ -107,11 +108,11 @@ class CaptureWorker:
 
     def request_history(self, command: CaptureHistoryInput, actor: str) -> CaptureCheckpoint:
         current = self.checkpoint(command.stream)
-        if current.history and not current.failure:
+        if current.history and (current.history == "check" or not current.failure):
             raise ArchitectureGraphError("A history scan is already queued for this stream")
         return self.save_checkpoint(current.model_copy(update={
             "history": command.action, "history_since": command.since,
-            "history_requested_by": actor, "retry_at": None,
+            "history_requested_by": actor, "retry_at": None, "history_check_error": None,
         }))
 
     async def poll_stream(self, stream: CaptureStream, job) -> None:
@@ -126,25 +127,31 @@ class CaptureWorker:
         now = datetime.now(UTC)
         if checkpoint.retry_at and checkpoint.retry_at > now:
             return
+        checking = checkpoint.history == "check"
         try:
             progress = await job(checkpoint)
         except Exception as exc:
-            failures = checkpoint.consecutive_failures + 1
             reason = str(exc) if isinstance(exc, CaptureHistoryError) else type(exc).__name__
             if isinstance(exc, httpx.HTTPStatusError):
                 reason = f"GitHub HTTP {exc.response.status_code}"
-            updates = {
-                "failure": reason, "last_failure": now, "consecutive_failures": failures,
-                "retry_at": now + timedelta(seconds=min(3600, self.settings.capture_interval * 2 ** min(failures - 1, 10))),
-            }
+            if checking:
+                updates = {"history_check_error": reason, "history": None, "history_since": None}
+            else:
+                failures = checkpoint.consecutive_failures + 1
+                updates = {
+                    "failure": reason, "last_failure": now, "consecutive_failures": failures,
+                    "retry_at": now + timedelta(seconds=min(3600, self.settings.capture_interval * 2 ** min(failures - 1, 10))),
+                }
         else:
-            updates = {
-                **(progress or {}), "last_success": datetime.now(UTC), "failure": None,
-                "consecutive_failures": 0, "retry_at": None,
-                "history": None, "history_since": None,
-            }
-            if checkpoint.history:
-                updates.update(last_history_action=checkpoint.history, last_history_completed=updates["last_success"])
+            updates = {**(progress or {}), "history": None, "history_since": None}
+            if checking:
+                updates["history_check_error"] = None
+            else:
+                updates.update(last_success=datetime.now(UTC), failure=None, consecutive_failures=0, retry_at=None)
+                if checkpoint.history:
+                    updates.update(last_history_action=checkpoint.history, last_history_completed=updates["last_success"])
+                    if checkpoint.history_check and checkpoint.history_since == checkpoint.history_check.since:
+                        updates.update(history="check", history_since=checkpoint.history_since)
         updates.update(observed_head=checkpoint.observed_head, observed_timestamp=checkpoint.observed_timestamp)
         await anyio.to_thread.run_sync(partial(
             self.graph.save_capture_checkpoint, self.project, self.checkpoint_scope(stream),
@@ -337,12 +344,15 @@ class CaptureWorker:
     async def scan_github(self, github: httpx.AsyncClient, checkpoint: CaptureCheckpoint) -> dict:
         stream = checkpoint.stream
         pull = stream == "pulls"
+        checked_until = datetime.now(UTC) if checkpoint.history == "check" else None
         path = "pulls" if pull else "commits"
         params = {"state": "all", "sort": "updated", "direction": "desc"} if pull else {
             "sha": self.settings.ci_github_branch,
         }
         if checkpoint.history_since and not pull:
             params["since"] = checkpoint.history_since.isoformat()
+            if checked_until:
+                params["until"] = checked_until.isoformat()
 
         async def page_rows(number, size):
             response = await github.get(path, params={**params, "page": number, "per_page": size})
@@ -351,14 +361,19 @@ class CaptureWorker:
 
         latest = await page_rows(1, 1)
         if not latest:
+            if checked_until:
+                return {"history_check": GitHubHistoryCheck(
+                    since=checkpoint.history_since, until=checked_until, checked=0, missing=0,
+                )}
             if checkpoint.cursor and not checkpoint.history and not pull:
                 raise CaptureHistoryError(_UNREACHABLE_HEAD)
             return {}
         head = latest[0]
         stamp = _github_time(head, pull)
         identity = head["updated_at"] if pull else head["sha"]
-        checkpoint.observed_head = identity
-        checkpoint.observed_timestamp = stamp
+        if not checked_until:
+            checkpoint.observed_head = identity
+            checkpoint.observed_timestamp = stamp
         progress = {"cursor": identity, "source_timestamp": stamp}
         cursor = checkpoint.cursor or self.baseline_commit
         if stream == "index":
@@ -384,13 +399,25 @@ class CaptureWorker:
         for page in range(1, 101):
             rows = await page_rows(page, per_page)
             eligible = [row for row in rows if not floor or _github_time(row, pull) >= floor]
-            pending.extend(eligible)
+            pending.extend(row for row in eligible if not checked_until or _github_time(row, pull) <= checked_until)
             if len(rows) < per_page or (pull and len(eligible) < len(rows)) or (baseline and not self.since):
                 break
         else:
-            raise CaptureHistoryError("History scan exceeded 10,000 items. Request a narrower backfill.")
+            raise CaptureHistoryError("History scan exceeded 10,000 items. Choose a more recent start date.")
         if pull and (await page_rows(1, 1)) != latest:
-            raise CaptureHistoryError("Pull requests changed during pagination. Retrying from the saved cursor.")
+            message = "Pull requests changed during pagination."
+            if not checked_until:
+                message += " Retrying from the saved cursor."
+            raise CaptureHistoryError(message)
+        if checked_until:
+            source = "pull_request" if pull else "commit"
+            keys = sorted({
+                architecture_key("capture", self.project, source, self.github_event_id(row, pull)) for row in pending
+            })
+            captured = await anyio.to_thread.run_sync(self.graph.count_capture_records, self.project, source, keys)
+            return {"history_check": GitHubHistoryCheck(
+                since=checkpoint.history_since, until=checked_until, checked=len(keys), missing=len(keys) - captured,
+            )}
         for row in reversed(pending):
             await self.read_github_change(github, row, pull=pull)
         if checkpoint.history == "replay":
@@ -443,6 +470,11 @@ class CaptureWorker:
             lambda: self.index_snapshot(commit, _read_python_zip(archive), datetime.now(UTC)),
         )
 
+    def github_event_id(self, row: dict, pull: bool) -> str:
+        if pull:
+            return f"{self.repository}:{int(row['number'])}:{row['head']['sha']}:{row['state']}:{row['updated_at']}"
+        return f"{self.repository}:{row['sha']}"
+
     async def read_github_change(self, github: httpx.AsyncClient, row: dict, *, pull: bool) -> None:
         revision = None
         branch = self.settings.ci_github_branch
@@ -451,7 +483,6 @@ class CaptureWorker:
             branch = row["head"].get("ref")
             merged_commit = row.get("merge_commit_sha") if row.get("merged_at") else None
             number = int(row["number"])
-            event_id = f"{self.repository}:{number}:{row['head']['sha']}:{row['state']}:{row['updated_at']}"
             path, source = f"pulls/{number}/files", "pull_request"
             timestamp = datetime.fromisoformat(row["updated_at"])
             why = f"{row['title']} ({'merged' if row.get('merged_at') else row['state']})"
@@ -460,10 +491,10 @@ class CaptureWorker:
             revision = sha
             if len(sha) != 40 or any(letter not in "0123456789abcdef" for letter in sha):
                 raise ValueError("Invalid GitHub commit identity")
-            event_id = f"{self.repository}:{sha}"
             path, source = f"commits/{sha}", "commit"
             timestamp = datetime.fromisoformat(row["commit"]["committer"]["date"])
             why = row["commit"]["message"].split("\n", 1)[0]
+        event_id = self.github_event_id(row, pull)
         key = architecture_key("capture", self.project, source, event_id)
         existing = await anyio.to_thread.run_sync(self.graph.read_entity, key)
         if existing:
