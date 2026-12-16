@@ -65,11 +65,17 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     embedding_service = EmbeddingService.from_settings(settings)
     embedding_probe_lock = anyio.Lock()
     graph_repository = getattr(repository, "architecture", None)
-    issue_sync = (
-        GitHubIssueSync(settings, graph_repository, settings.github_issue_tracker_repository,
-                        settings.graph_event_project_key)
-        if graph_repository and settings.github_issue_tracker_repository and settings.graph_event_project_key else None
-    )
+    issue_trackers = {}
+    if graph_repository:
+        for project_key, target in settings.issue_tracker_targets().items():
+            tracker_settings = settings.model_copy(update={
+                "ci_github_read_token": target.read_token or settings.ci_github_read_token,
+                "github_issue_tracker_write_token": target.write_token,
+                "github_issue_task_map": target.task_map,
+            })
+            issue_trackers[project_key] = GitHubIssueSync(
+                tracker_settings, graph_repository, target.repository, project_key,
+            )
     scoped = ScopedRepositories(repository) if settings.project_authorization_required else None
     request_memory = scoped.memory if scoped else repository
     request_graph = scoped.graph if scoped else graph_repository
@@ -144,8 +150,8 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         )
         logger.info("memorygraphmcp_starting", environment=settings.environment, embedding_status=embedding_status)
         async with anyio.create_task_group() as background:
-            if issue_sync:
-                background.start_soon(issue_sync.run)
+            for tracker in issue_trackers.values():
+                background.start_soon(tracker.run)
             if graph_repository and all((
                 settings.ci_github_repository, settings.ci_project_key,
                 settings.ci_repository_key,
@@ -204,6 +210,10 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         workspace=workspace,
     )
     context_packages = ContextPackageService(request_graph, request_memory) if request_graph else None
+    def issue_tracker_status(project: str):
+        tracker = issue_trackers.get(project)
+        return tracker.status if tracker else None
+
     app.include_router(build_review_router(
         ReviewQueueService(request_memory), review_details,
         AskGraphService(request_memory, review_details, context_packages), settings.auth_required, service,
@@ -211,7 +221,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         ci_project_key=settings.ci_project_key,
         ci_head=ci_head.current,
         tracker_project_key=settings.graph_event_project_key,
-        github_issue_sync=(lambda: issue_sync.status) if issue_sync else None,
+        github_issue_sync=issue_tracker_status,
         ci_repository_key=settings.ci_repository_key,
         test_fixes=TestFixService(settings, request_graph, request_memory)
         if graph_repository else None,
@@ -228,7 +238,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
         app.include_router(build_agent_settings_router(REVIEW_API_PREFIX, agent_registry))
         app.include_router(build_workspace_router(
             REVIEW_API_PREFIX, workspace, executor, capture_workers, automatic_capture,
-            issue_sync=issue_sync,
+            issue_trackers=issue_trackers,
         ))
     app.include_router(build_test_run_router(settings, graph_repository))
     app.mount(settings.mcp_mount_path, mcp_app)

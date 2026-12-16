@@ -274,6 +274,103 @@ def test_workspace_can_create_and_link_github_issues(application_module, live_pr
         }
 
 
+def test_github_issue_trackers_isolate_projects_with_overlapping_issue_numbers(
+    application_module, live_projects, monkeypatch,
+):
+    from app.config.settings import GitHubIssueTracker
+    from app.services.github_issues import GitHubIssueSync
+
+    settings, workspace, tasks = live_projects
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "tracker",
+        "graph_event_project_key": "alpha",
+        "github_issue_tracker_repository": "naviger/alpha",
+        "github_issue_tracker_write_token": SecretStr("legacy-write-token"),
+        "github_issue_trackers": {"beta": GitHubIssueTracker(repository="naviger/beta")},
+    })
+    neighbor = workspace.create(
+        "beta", WorkDraft(kind="Task", name="Unlinked task", description="Fixture"), "fixture",
+    )
+    workspace.graph.save_github_issue_task_link("alpha", "naviger/alpha", tasks["alpha"].key, "fixture", {}, 5)
+    issue_data = {"alpha": ("first", "P2", 0), "beta": ("second", "P3", 0)}
+    trackers = {}
+
+    def github(request):
+        repository = request.url.path.split("/")[3]
+        owner, priority, minute = issue_data[repository]
+        assert request.method == "GET"
+        assert request.url.path == f"/repos/naviger/{repository}/issues/5"
+        return httpx.Response(200, json={
+            "id": 105 if repository == "alpha" else 205,
+            "number": 5,
+            "title": "Remote issue",
+            "html_url": f"https://github.com/naviger/{repository}/issues/5",
+            "updated_at": f"2026-12-16T10:{minute:02}:00Z",
+            "assignees": [{"login": owner}],
+            "labels": [{"name": f"priority:{priority}"}],
+        })
+
+    def client(sync, *, write=False):
+        return httpx.AsyncClient(
+            base_url=f"https://api.github.com/repos/{sync.repository}/",
+            transport=httpx.MockTransport(github),
+        )
+
+    async def capture_tracker(sync):
+        trackers[sync.project_key] = sync
+
+    async def poll(project):
+        async with trackers[project]._client() as github_client:
+            await trackers[project].poll(github_client)
+
+    monkeypatch.setattr(GitHubIssueSync, "_client", client)
+    monkeypatch.setattr(GitHubIssueSync, "run", capture_tracker)
+    writer = {"Authorization": "Bearer " + jwt.encode({
+        "sub": "writer", "roles": ["writer"], "mgmcp_projects": {"alpha": "write", "beta": "write"},
+        "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+    }, settings.jwt_secret_key, algorithm="HS256")}
+    alpha_only = headers_for(settings, "writer", "write")
+    base = "/api/review/projects"
+
+    with TestClient(application_module.create_application(settings)) as app:
+        assert app.get(f"{base}/beta/tracker", headers=alpha_only).status_code in {403, 404}
+        beta_issue = f"{base}/beta/workspace/tasks/{tasks['beta'].key}/github-issue"
+        assert app.post(beta_issue, headers=alpha_only, json={"action": "link", "number": 5}).status_code == 403
+        foreign_issue = f"{base}/beta/workspace/tasks/{tasks['alpha'].key}/github-issue"
+        response = app.post(foreign_issue, headers=writer, json={"action": "link", "number": 5})
+        assert response.status_code in {404, 409}, response.text
+        response = app.post(beta_issue, headers=writer, json={"action": "link", "number": 5})
+        assert response.status_code == 200, response.text
+        for project in ("alpha", "beta"):
+            response = app.get(f"{base}/{project}/tracker", headers=writer)
+            assert response.status_code == 200, response.text
+            assert response.json()["configured"] is True
+            assert response.json()["github_issue_sync"]["repository"] == f"naviger/{project}"
+            data = app.get(f"{base}/{project}/workspace", headers=writer).json()
+            assert data["task_issue_links"] == {
+                tasks[project].key: {"number": 5, "url": f"https://github.com/naviger/{project}/issues/5"},
+            }
+            assert data["task_issue_actions"]["can_create"] == (project == "alpha")
+
+        def attribution(project):
+            task = workspace.task(project, tasks[project].key)
+            return task.owner, task.priority
+
+        app.portal.call(poll, "alpha")
+        assert attribution("alpha") == ("first", "P2")
+        assert attribution("beta") == ("second", "P3")
+        issue_data["alpha"] = ("alpha-changed", "P1", 1)
+        app.portal.call(poll, "alpha")
+        assert attribution("alpha") == ("alpha-changed", "P1")
+        assert attribution("beta") == ("second", "P3")
+        issue_data["beta"] = ("beta-changed", "P2", 1)
+        app.portal.call(poll, "beta")
+        assert attribution("alpha") == ("alpha-changed", "P1")
+        assert attribution("beta") == ("beta-changed", "P2")
+        unlinked = workspace.task("beta", neighbor.key)
+        assert (unlinked.owner, unlinked.priority) == (None, None)
+
+
 def test_workspace_lists_scoped_task_blockers(application_module, live_projects, monkeypatch):
     from app.domain.architecture import ArchitectureADR, ArchitectureLink, Execution
 

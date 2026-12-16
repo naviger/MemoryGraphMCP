@@ -37,7 +37,8 @@ from app.domain.project_workspace import (
 
 
 def build_workspace_router(prefix, workspace, executor, capture_workers, automatic_capture=None, *,
-                           issue_sync=None):
+                           issue_trackers=None):
+    issue_trackers = issue_trackers or {}
     router = APIRouter(prefix=f"{prefix}/projects", tags=["Project workspace"])
 
     def authorize(project, request, *, write=False):
@@ -65,7 +66,7 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         items = await invoke(workspace.entities, project, False)
         task_keys = [node.key for node in items if node.entity_type == "Task"]
         task_blockers = await invoke(workspace.task_blockers, project, task_keys) if task_keys else {}
-        tracker = issue_sync if issue_sync and issue_sync.project_key == project else None
+        tracker = issue_trackers.get(project)
         project_issue_links = await invoke(tracker.workspace_links) if tracker else {}
         await executor.refresh()
         return {
@@ -123,11 +124,12 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
     @router.post("/{project}/workspace/tasks/{task}/github-issue")
     async def save_task_issue(project: MemoryKey, task: MemoryKey, data: GitHubIssueAction, request: Request):
         actor = authorize(project, request, write=True)
-        if not issue_sync or issue_sync.project_key != project:
+        tracker = issue_trackers.get(project)
+        if not tracker:
             raise HTTPException(404, "GitHub issue tracking is not configured for this project")
         await invoke(workspace.task, project, task)
         try:
-            return await issue_sync.save_task_issue(task, actor, data)
+            return await tracker.save_task_issue(task, actor, data)
         except ArchitectureGraphError as error:
             raise HTTPException(409, str(error)) from error
         except httpx.HTTPStatusError as error:

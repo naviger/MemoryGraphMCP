@@ -150,7 +150,7 @@ def build_review_router(
     ci_github_repository: str = "",
     ci_project_key: str = "",
     tracker_project_key: str | None = None,
-    github_issue_sync: Callable[[], GitHubIssueSyncStatus] | None = None,
+    github_issue_sync: Callable[[str], GitHubIssueSyncStatus | None] | None = None,
     ci_head: Callable[[], str | None] | None = None,
     ci_repository_key: str = "",
     test_fixes: TestFixService | None = None,
@@ -563,8 +563,10 @@ def build_review_router(
         result = await details.get_tracker_overview(key, tracker_project_key, include_activity=include_activity)
         if result is None:
             raise HTTPException(status_code=404, detail="Project not found")
-        if result.configured and github_issue_sync:
-            result.github_issue_sync = github_issue_sync()
+        tracker_status = github_issue_sync(key) if github_issue_sync else None
+        if tracker_status:
+            result.configured = True
+            result.github_issue_sync = tracker_status
         response.headers["Cache-Control"] = "no-store"
         return result
 

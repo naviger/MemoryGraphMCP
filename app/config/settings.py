@@ -21,6 +21,19 @@ class ForwardCaptureTarget(BaseModel):
     index_github: bool = True
 
 
+class GitHubIssueTracker(BaseModel):
+    repository: GitHubRepository
+    read_token: SecretStr | None = None
+    write_token: SecretStr | None = None
+    task_map: dict[Annotated[int, Field(gt=0)], MemoryKey] = Field(default_factory=dict, max_length=500)
+
+    @model_validator(mode="after")
+    def validate_task_map(self) -> "GitHubIssueTracker":
+        if len(set(self.task_map.values())) != len(self.task_map):
+            raise ValueError("GitHub issue mappings must identify unique tasks")
+        return self
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MGMCP_", env_file=".env", extra="ignore")
 
@@ -98,6 +111,7 @@ class Settings(BaseSettings):
     arango_architecture_events_collection: str = "architecture_events"
     graph_event_producer_subject: str | None = None
     graph_event_project_key: MemoryKey | None = None
+    github_issue_trackers: dict[MemoryKey, GitHubIssueTracker] = Field(default_factory=dict, max_length=50)
     github_issue_tracker_repository: GitHubRepository | None = None
     github_issue_tracker_write_token: SecretStr | None = None
     github_issue_task_map: dict[Annotated[int, Field(gt=0)], MemoryKey] = Field(default_factory=dict, max_length=500)
@@ -216,6 +230,16 @@ class Settings(BaseSettings):
     def empty_api_key_digest(cls, value: object) -> object:
         return None if value == "" else value
 
+    def issue_tracker_targets(self) -> dict[MemoryKey, GitHubIssueTracker]:
+        targets = dict(self.github_issue_trackers)
+        if self.github_issue_tracker_repository and self.graph_event_project_key:
+            targets[self.graph_event_project_key] = GitHubIssueTracker(
+                repository=self.github_issue_tracker_repository,
+                write_token=self.github_issue_tracker_write_token,
+                task_map=self.github_issue_task_map,
+            )
+        return targets
+
     @model_validator(mode="after")
     def validate_auth_configuration(self) -> "Settings":
         targets = [target.project_key for target in self.forward_capture_targets]
@@ -257,6 +281,10 @@ class Settings(BaseSettings):
                 and self.graph_event_project_key
             ):
                 raise ValueError("Tracker events require authentication, a producer and a project")
+        if self.github_issue_trackers and not self.auth_required:
+            raise ValueError("GitHub Issues sync requires authentication")
+        if self.github_issue_tracker_repository and self.graph_event_project_key in self.github_issue_trackers:
+            raise ValueError("Configure each GitHub Issues tracker only once")
         if self.github_issue_tracker_repository and (
             not self.auth_required or not self.graph_event_project_key
             or len(set(self.github_issue_task_map.values())) != len(self.github_issue_task_map)
