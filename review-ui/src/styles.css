@@ -483,6 +483,7 @@ select {
 .test-run-history-table button[aria-pressed="true"] { background: var(--pale-teal); }
 .test-run-history > button { margin-top: .6rem; }
 
+.capture-source-details { margin-top: .8rem; }
 .project-health-summary { display: grid; justify-items: start; gap: .12rem; }
 .project-health { display: inline-flex; align-items: center; gap: .4rem; font-weight: 650; }
 .project-health-stale { color: #925000; font-weight: 650; }
