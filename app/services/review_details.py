@@ -23,8 +23,10 @@ from app.domain.exceptions import ArchitectureGraphError
 from app.domain.models import MemoryDocument, MemorySearchRequest
 from app.domain.project_guidance import GuidanceEditor
 from app.domain.review_details import (
+    ProjectDocument,
     ProjectEntity,
     ProjectOverview,
+    ProjectScope,
     ProjectSummary,
     RecordEmbeddingDiagnostics,
     ReviewEntityDetail,
@@ -92,6 +94,19 @@ class ReviewDetailService:
 
     async def get_project_summary(self, key: str) -> ProjectSummary | None:
         return await anyio.to_thread.run_sync(self._get_project_summary, key)
+
+    async def get_project_search_document_keys(self, key: str, as_of: date | None) -> list[str] | None:
+        return await anyio.to_thread.run_sync(self._get_project_search_document_keys, key, as_of)
+
+    def _get_project_search_document_keys(self, key: str, as_of: date | None) -> list[str] | None:
+        if self.architecture is None or not isinstance(self.architecture.read_entity(key), Project):
+            return None
+        scope = self.architecture.project_scope(key, include_details=False)
+        return [document.key for document in self._project_documents(key, scope, "", as_of)]
+
+    def _project_documents(self, key: str, scope: ProjectScope, query: str, as_of: date | None) -> list[ProjectDocument]:
+        linked = sorted({node.memory_key for node in scope.entities if node.memory_key})
+        return self.memory.project_documents(key, scope.repository_names, linked, query, as_of)
 
     async def get_guidance_editor(
         self, key: str | None, can_edit: bool, can_publish: bool, before_version: int | None,
@@ -371,11 +386,8 @@ class ReviewDetailService:
         if not isinstance(project, Project):
             return None
         scope = self.architecture.project_scope(key)
-        linked_keys = sorted({node.memory_key for node in scope.entities if node.memory_key})
         query = query.strip().lower()
-        documents = self.memory.project_documents(
-            key, scope.repository_names, linked_keys, query, as_of
-        )
+        documents = self._project_documents(key, scope, query, as_of)
         document_keys = {document.key for document in documents}
 
         def matches(node: ProjectEntity) -> bool:

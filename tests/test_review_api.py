@@ -116,7 +116,7 @@ def review_api(monkeypatch, request):
                 status="passed", passed=3, failed=0, skipped=0,
             )], next_cursor="a" * 64)
 
-        def project_scope(self, key):
+        def project_scope(self, key, *, include_details=True):
             assert key == "project"
             return ProjectScope(
                 entities=[
