@@ -7,6 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.architecture import GitCommit, GitHubRepository
 from app.domain.models import MemoryKey
+from app.domain.engineering import EngineeringEnvironment
 
 
 class ForwardCaptureTarget(BaseModel):
@@ -22,6 +23,8 @@ class ForwardCaptureTarget(BaseModel):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="MGMCP_", env_file=".env", extra="ignore")
+
+    engineering_environments: dict[MemoryKey, list[EngineeringEnvironment]] = Field(default_factory=dict)
 
     app_name: str = "MemoryGraphMCP"
     app_version: str = "0.1.0"
@@ -165,6 +168,14 @@ class Settings(BaseSettings):
 
     otel_service_name: str = Field(default="MemoryGraphMCP")
     otel_exporter_otlp_endpoint: str | None = None
+
+    @field_validator("engineering_environments")
+    @classmethod
+    def distinct_environment_names(cls, projects):
+        for environments in projects.values():
+            if len({environment.name for environment in environments}) != len(environments):
+                raise ValueError("A project must define each deployment environment once")
+        return projects
 
     @field_validator("graph_event_producer_subject", "graph_event_project_key", "github_issue_tracker_repository", mode="before")
     @classmethod

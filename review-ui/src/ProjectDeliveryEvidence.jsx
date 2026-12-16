@@ -66,7 +66,7 @@ function EvidenceTable({ entries, firstColumn, navigate, testingUrl }) {
   </div>;
 }
 
-export default function ProjectDeliveryEvidence({ projectKey, projects, token, navigate, onUnauthorized }) {
+export default function ProjectDeliveryEvidence({ projectKey, projects, token, navigate, onUnauthorized, environment }) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -87,16 +87,16 @@ export default function ProjectDeliveryEvidence({ projectKey, projects, token, n
 
   const { components, unassigned, unassigned_count: unassignedCount } = result.data;
   const hasDeployment = unassignedCount > 0 || components.some((component) => component.evidence);
-  const environments = [...new Set(components.flatMap((component) =>
-    component.receipts.map((receipt) => receipt.deployment.environment)))];
-  const rows = components.flatMap((component) => component.receipts.length
-    ? component.receipts.map((evidence) => ({ ...component, evidence })) : [component]);
+  const rows = components.flatMap((component) => {
+    const receipts = environment ? component.receipts.filter((item) => item.deployment.environment === environment)
+      : component.receipts;
+    return receipts.length ? receipts.map((evidence) => ({ ...component, evidence })) : environment ? [] : [component];
+  });
   const testingUrl = `/projects/${encodeURIComponent(projectKey)}?tab=testing`;
   return <section aria-labelledby="delivery-evidence-heading">
     <h2 id="delivery-evidence-heading">Delivery Evidence</h2>
     <p className="muted">Latest verified deployment for each component and recorded environment.</p>
-    {environments.length > 0 && !environments.includes("Regular local stack") &&
-      <p role="status">No deployment receipt is recorded for the regular local stack. Its running revision is unknown.</p>}
+    {environment && <h3>{environment}</h3>}
     <details className="detail">
       <summary>Record or refresh a deployment receipt</summary>
       <p>Deploy revision-labeled images, then run the receipt collector against the running containers
@@ -106,10 +106,10 @@ export default function ProjectDeliveryEvidence({ projectKey, projects, token, n
       </EvidenceSource>
     </details>
     {!hasDeployment && <p role="status">This project has no verified deployment record. Its running revision is unknown.</p>}
-    {components.length > 0
+    {rows.length > 0
       ? <EvidenceTable entries={rows} firstColumn="Runtime component" navigate={navigate} testingUrl={testingUrl} />
-      : <p>No runtime components recorded.</p>}
-    {unassigned.length > 0 && <>
+      : <p>{environment ? 'No verified receipts for this environment.' : 'No runtime components recorded.'}</p>}
+    {!environment && unassigned.length > 0 && <>
       <h3>Deployments without verified components</h3>
       {unassignedCount > unassigned.length && <p>Showing {unassigned.length} of {unassignedCount} recorded deployments.</p>}
       <EvidenceTable firstColumn="Deployment" navigate={navigate} testingUrl={testingUrl} entries={unassigned.map((evidence) => ({

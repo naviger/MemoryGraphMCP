@@ -328,6 +328,11 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
         assert evidence.json() == {"components": [], "unassigned": [], "unassigned_count": 0}
         assert client.get("/api/review/projects/beta/delivery-evidence", headers=reader).status_code == 403
 
+        engineering = "/api/review/projects/{}/engineering"
+        result = client.get(engineering.format("alpha"), headers=reader)
+        assert result.status_code == 200 and result.json()["repositories"] == []
+        assert client.get(engineering.format("beta"), headers=reader).status_code == 403
+
         assert client.get("/api/review/queue?project_key=alpha", headers=reader).status_code == 200
         assert client.get("/api/review/queue?project_key=beta", headers=reader).status_code == 404
 

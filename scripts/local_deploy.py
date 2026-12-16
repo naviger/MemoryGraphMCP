@@ -94,7 +94,7 @@ def verified(revision):
         return False
 
 
-def deploy(config_path, public_ci=None, github_issues=None):
+def deploy(config_path, public_ci=None, github_issues=None, engineering_environments=None):
     with config_path.with_suffix(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         local, remote = git_revisions()
@@ -106,6 +106,10 @@ def deploy(config_path, public_ci=None, github_issues=None):
         config = json.loads(previous)
         if github_issues:
             config["services"]["memorygraphmcp"]["environment"]["MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY"] = github_issues
+        if engineering_environments:
+            environment = config["services"]["memorygraphmcp"]["environment"]
+            targets = json.loads(engineering_environments.read_text())
+            environment["MGMCP_ENGINEERING_ENVIRONMENTS"] = json.dumps(targets)
         for service, image in build_images(local).items():
             config["services"][service]["image"] = image
         if public_ci:
@@ -153,10 +157,13 @@ def main():
                         help="Configure public Actions polling for the specified project and repository")
     parser.add_argument("--github-issues", metavar="OWNER/REPO",
                         help="Enable GitHub Issues sync for the configured tracker project")
+    parser.add_argument("--engineering-environments", type=Path,
+                        help="Load declared deployment targets from the supplied JSON file")
     args = parser.parse_args()
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
-    deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci, args.github_issues)
+    deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci, args.github_issues,
+           args.engineering_environments)
     if args.receipt_scope:
         project, repository = args.receipt_scope
         revision, remote = git_revisions()
