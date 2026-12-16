@@ -118,9 +118,9 @@ export default function AgentSettings({ token, onUnauthorized, projectKey, proje
       <p>{canManageAgents ? 'Configure execution agents and manage project guidance.' : 'View guidance for the selected project.'}</p>
     </div></header>
     {canManageAgents && <nav className="project-tabs" aria-label="Agent Settings sections">
-      <a className={showingGuidance ? 'button outlined' : 'button primary'} href={agentsHref}
-        aria-current={showingGuidance ? undefined : 'page'} onClick={(event) => navigate(event, agentsHref)}>Execution agents</a>
-      <a className={showingGuidance ? 'button primary' : 'button outlined'} href={guidanceHref}
+      <a href={agentsHref}
+        aria-current={showingGuidance ? undefined : 'page'} onClick={(event) => navigate(event, agentsHref)}>Execution Agents</a>
+      <a href={guidanceHref}
         aria-current={showingGuidance ? 'page' : undefined} onClick={(event) => navigate(event, guidanceHref)}>Project Guidance</a>
     </nav>}
     {showingGuidance
