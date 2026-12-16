@@ -41,6 +41,7 @@ export default function TrackerOverview({ projectKey, token, navigate, onUnautho
   const [open, setOpen] = useState(false);
   const heading = useId();
   const dialog = useRef(null);
+  const trigger = useRef(null);
   const base = `/projects/${encodeURIComponent(projectKey)}/tracker`;
   useEffect(() => {
     const controller = new AbortController();
@@ -80,13 +81,16 @@ export default function TrackerOverview({ projectKey, token, navigate, onUnautho
             ` · ${sync.issues_with_errors} sync errors`}</p>
         <p>Last sync check {sync.last_poll_at ? <EventTime value={sync.last_poll_at} /> : 'pending'}</p>
       </> : <p>{status.data.configured ? 'Tracker event intake is configured.' : 'No tracker connection is configured.'}</p>}
-    <button className="button outlined" type="button" aria-haspopup="dialog" onClick={() => {
+    <button className="button outlined" type="button" aria-haspopup="dialog" ref={trigger} onClick={() => {
       setActivity(null);
       setOpen(true);
       dialog.current.showModal();
     }}>Recent tracker activity</button>
     <dialog className="tracker-activity-modal" ref={dialog} aria-labelledby={heading}
-      onClose={() => setOpen(false)}>
+      onClose={() => {
+        setOpen(false);
+        trigger.current?.focus({ preventScroll: true });
+      }}>
       <header><h2 id={heading}>Recent tracker activity</h2>
         <button className="button outlined" type="button" autoFocus onClick={close}>Close</button>
       </header>
