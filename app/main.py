@@ -69,7 +69,7 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     if graph_repository:
         for project_key, target in settings.issue_tracker_targets().items():
             tracker_settings = settings.model_copy(update={
-                "ci_github_read_token": target.read_token or settings.ci_github_read_token,
+                "ci_github_read_token": target.read_token,
                 "github_issue_tracker_write_token": target.write_token,
                 "github_issue_task_map": target.task_map,
             })

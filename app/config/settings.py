@@ -235,6 +235,7 @@ class Settings(BaseSettings):
         if self.github_issue_tracker_repository and self.graph_event_project_key:
             targets[self.graph_event_project_key] = GitHubIssueTracker(
                 repository=self.github_issue_tracker_repository,
+                read_token=self.ci_github_read_token,
                 write_token=self.github_issue_tracker_write_token,
                 task_map=self.github_issue_task_map,
             )

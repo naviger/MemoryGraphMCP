@@ -496,13 +496,14 @@ Events at or before the last applied time are recorded without changing the task
 Configure GitHub Issues with a project-keyed `MGMCP_GITHUB_ISSUE_TRACKERS` JSON object.
 For example, `{"project-key":{"repository":"owner/repo","task_map":{"123":"existing-task-key"}}}`
 tracks issue 123 in that repository for the specified project task. Each tracker supports private
-`read_token` and `write_token` settings. Without a tracker-specific read token, polling uses
-`MGMCP_CI_GITHUB_READ_TOKEN` when present or read access to the public repository. Set the write token
+`read_token` and `write_token` settings. Without a read token, a project tracker polls
+a public repository anonymously. Set the write token
 only for projects where users should be able to create issues from task rows.
 
 The existing `MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY`, `MGMCP_GITHUB_ISSUE_TASK_MAP`, and
 `MGMCP_GITHUB_ISSUE_TRACKER_WRITE_TOKEN` settings continue to apply to the legacy tracker project.
-Use at most one configuration for a project. Persisted issue links are scoped by project and repository
+The legacy tracker continues to use `MGMCP_CI_GITHUB_READ_TOKEN` for reads. Use at most one
+configuration for a project. Persisted issue links are scoped by project and repository
 and are picked up by the corresponding worker after restart.
 
 The poller copies assignees and a single `priority:` label such as `priority:P1` to explicit task links.
