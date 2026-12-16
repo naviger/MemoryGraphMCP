@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { DetailLink } from './Details.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
+import IssueTrackerSource from './TrackerOverview.jsx';
 import { PreviewLink } from './RecordInspector.jsx';
 import { elapsedRuntime, executionSteps, patchProgress, reviewBlocked } from './executionSteps.js';
 
@@ -494,7 +495,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}
   </section>
-    <CaptureStatus projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)} />
+    <CaptureStatus key={projectKey} projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)}
+      navigate={navigate} onUnauthorized={onUnauthorized} />
   </>;
 }
 
@@ -539,24 +541,22 @@ function CaptureHealth({ health }) {
   return <span className="project-health" data-health={health.color}><span aria-hidden="true" />{health.label}</span>;
 }
 
-function HistoryScanResult({ source }) {
-  const name = CAPTURE_SOURCE_LABELS[source.stream];
-  const action = source.history ?? source.last_history_action;
-  const label = action === 'backfill' ? 'Backfill' : 'Replay';
-  if (source.history) {
-    const since = source.history_since ? ` from ${source.history_since.slice(0, 10)}` : '';
-    return <li>
-      <strong>{name} · {label} {source.retry_at ? 'will retry' : 'queued'}</strong>{since}.
-      {source.retry_at && <> {source.failure}. Next retry {stamp(source.retry_at)}.</>}
-    </li>;
-  }
-  if (source.last_history_completed) {
-    return <li><strong>{name} · {label} complete.</strong> Finished {stamp(source.last_history_completed)}.</li>;
-  }
-  return null;
+function needsCommitTrackingRepair(source) {
+  return source?.stream === 'commits' && source.failure?.startsWith('Previous branch head is no longer reachable.');
 }
 
-function CaptureStatus({ projectKey, token, canWrite }) {
+function HistoryScanResult({ source }) {
+  const date = source.history_since?.slice(0, 10);
+  if (source.history) {
+    return <small>
+      {source.retry_at ? `Recovery retries ${stamp(source.retry_at)}` : 'Recovery queued'}{date ? ` · from ${date}` : ''}
+    </small>;
+  }
+  return source.last_history_completed && <small>Recovery completed {stamp(source.last_history_completed)}</small>;
+}
+
+function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }) {
+  const [recoveryStream, setRecoveryStream] = useState('');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -574,10 +574,13 @@ function CaptureStatus({ projectKey, token, canWrite }) {
   async function schedule(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    if (!recoverySource || (recoverySource.history && !recoverySource.failure)) return;
     setBusy(true); setScanError('');
     try {
       const queued = await reviewRequest(`${base}/capture`, { token, body: {
-        stream: form.get('stream'), action: form.get('action'), since: new Date(form.get('since')).toISOString(),
+        stream: recoverySource.stream,
+        action: needsCommitTrackingRepair(recoverySource) ? 'backfill' : 'replay',
+        since: new Date(form.get('since')).toISOString(),
       } });
       setData((current) => current && {
         ...current,
@@ -587,69 +590,73 @@ function CaptureStatus({ projectKey, token, canWrite }) {
     finally { setBusy(false); }
   }
   const historySources = data?.streams.filter((item) => item.stream === 'commits' || item.stream === 'pulls') ?? [];
-  const historyResults = historySources.filter((item) => item.history || item.last_history_completed);
-  const pendingScans = historySources.filter((item) => item.history).length;
+  const defaultRecoverySource = historySources.find(needsCommitTrackingRepair) ?? historySources[0];
+  const recoverySource = historySources.find((item) => item.stream === recoveryStream) ?? defaultRecoverySource;
+  const scanning = recoverySource?.history && !recoverySource.failure;
   return <section className="detail" aria-labelledby="repository-evidence-heading">
     <h3 id="repository-evidence-heading">Repository evidence</h3>
     <p>Shows whether the searchable code index matches the latest commit activity imported for each repository.</p>
     {error && <p className="status error" role="alert">{error}</p>}
     {!data && !error && <p>Loading repository evidence…</p>}
-    {data && <>
-      {data.repositories?.length ? <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Repository</th><th>Evidence health</th><th>Latest commit activity</th><th>Last indexed</th></tr></thead>
-        <tbody>{data.repositories.map((repository) => {
-          const health = repositoryCaptureHealth(repository);
-          return <tr key={repository.key}>
-            <td>{repository.name}</td>
+    {data && (data.repositories?.length ? <div className="table-scroll"><table className="change-table">
+      <thead><tr><th>Repository</th><th>Evidence health</th><th>Latest commit activity</th><th>Last indexed</th></tr></thead>
+      <tbody>{data.repositories.map((repository) => {
+        const health = repositoryCaptureHealth(repository);
+        return <tr key={repository.key}>
+          <td>{repository.name}</td>
+          <td><div className="project-health-summary">
+            <CaptureHealth health={health} />
+            <small>{health.reason}</small>
+          </div></td>
+          <td>{repository.captured?.timestamp ? stamp(repository.captured.timestamp) : '—'}</td>
+          <td>{repository.indexed?.timestamp ? stamp(repository.indexed.timestamp) : '—'}</td>
+        </tr>;
+      })}</tbody>
+    </table></div> : <p>No source repositories are linked to this project.</p>)}
+    <section className="capture-source-details" aria-labelledby="evidence-sources-heading">
+      <h4 id="evidence-sources-heading">Evidence sources</h4>
+      <div className="table-scroll"><table className="change-table">
+        <thead><tr><th>Source</th><th>Health</th><th>Last check</th></tr></thead>
+        <tbody>{data?.streams.map((item) => {
+          const health = sourceCaptureHealth(item);
+          const checked = lastCaptureCheck(item);
+          return <tr key={item.stream}>
+            <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
             <td><div className="project-health-summary">
               <CaptureHealth health={health} />
-              <small>{health.reason}</small>
+              {needsCommitTrackingRepair(item) ? <small>GitHub history changed. Use recovery to resume commit tracking.</small>
+                : item.failure && <small>{item.failure}</small>}
+              {item.failed_count > 0 && <small>{item.failed_count} failed</small>}
+              {item.pending_count > 0 && <small>{item.pending_count} waiting</small>}
+              {health.label === 'Pending' && !(item.pending_count > 0) && <small>New activity awaiting import</small>}
+              {item.history ? <HistoryScanResult source={item} />
+                : item.retry_at && <small>Retry {stamp(item.retry_at)}</small>}
             </div></td>
-            <td>{repository.captured?.timestamp ? stamp(repository.captured.timestamp) : '—'}</td>
-            <td>{repository.indexed?.timestamp ? stamp(repository.indexed.timestamp) : '—'}</td>
+            <td>{checked ? stamp(checked) : item.stream === 'codex' && item.active ? 'Event-driven' : '—'}</td>
           </tr>;
-        })}</tbody>
-      </table></div> : <p>No source repositories are linked to this project.</p>}
-      <details className="capture-source-details">
-        <summary>Evidence sources</summary>
-        {data.streams.length ? <div className="table-scroll"><table className="change-table">
-          <thead><tr><th>Source</th><th>Health</th><th>Last check</th></tr></thead>
-          <tbody>{data.streams.map((item) => {
-            const health = sourceCaptureHealth(item);
-            const checked = lastCaptureCheck(item);
-            return <tr key={item.stream}>
-              <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
-              <td><div className="project-health-summary">
-                <CaptureHealth health={health} />
-                {item.failure && <small>{item.failure}</small>}
-                {item.failed_count > 0 && <small>{item.failed_count} failed</small>}
-                {item.pending_count > 0 && <small>{item.pending_count} waiting</small>}
-                {health.label === 'Pending' && !(item.pending_count > 0) && <small>New activity awaiting import</small>}
-                {item.retry_at && <small>Retry {stamp(item.retry_at)}</small>}
-              </div></td>
-              <td>{checked ? stamp(checked) : item.stream === 'codex' && item.active ? 'Event-driven' : '—'}</td>
-            </tr>;
-          })}</tbody>
-        </table></div> : <p>No capture sources are configured for this project.</p>}
-      </details>
-      {historySources.length > 0 && (canWrite || historyResults.length > 0) && <details className="capture-source-details">
-        <summary>Import GitHub history{pendingScans > 0 ? ` · ${pendingScans} pending` : ''}</summary>
-        <p>Use this when older commits or pull requests are missing. The code index is refreshed separately.</p>
-        {canWrite && <form className="workspace-actions" onSubmit={schedule}>
-          <label>Source<select name="stream">{historySources.map((item) =>
-            <option value={item.stream} key={item.stream}>{CAPTURE_SOURCE_LABELS[item.stream]}</option>
-          )}</select></label>
-          <label>Action<select name="action"><option value="replay">Replay</option><option value="backfill">Backfill</option></select></label>
-          <label>Since<input type="date" name="since" required /></label>
-          <button className="button outlined" disabled={busy}>{busy ? 'Queuing…' : 'Queue GitHub history import'}</button>
-        </form>}
-        <p>Replay keeps the normal import position. Backfill can also restore it if GitHub history changed.</p>
-        <p>The background worker picks up queued imports. This panel updates automatically with completion or the reason and time of the next retry.</p>
-        {scanError && <p className="status error" role="alert">{scanError}</p>}
-        <div role="status">
-          {historyResults.length > 0 && <ul>{historyResults.map((item) => <HistoryScanResult key={item.stream} source={item} />)}</ul>}
-        </div>
-      </details>}
-    </>}
+        })}
+          <IssueTrackerSource projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
+        </tbody>
+      </table></div>
+    </section>
+    {canWrite && recoverySource && <details className="capture-source-details">
+      <summary>Recover missing GitHub records</summary>
+      <form className="workspace-actions" onSubmit={schedule}>
+        <label>Missing records<select value={recoverySource.stream} onChange={(event) => {
+          setRecoveryStream(event.target.value);
+          setScanError('');
+        }}>{historySources.map((item) =>
+          <option value={item.stream} key={item.stream}>{CAPTURE_SOURCE_LABELS[item.stream]}</option>
+        )}</select></label>
+        <label>Scan from<input type="date" name="since" required
+          defaultValue={new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)} /></label>
+        <button className="button outlined" disabled={busy || Boolean(scanning)}>
+          {busy ? 'Queuing…' : needsCommitTrackingRepair(recoverySource) ? 'Repair commit tracking' : 'Recover records'}
+        </button>
+      </form>
+      <p>Start at the first date with missing records.</p>
+      {scanError && <p className="status error" role="alert">{scanError}</p>}
+      <div role="status"><HistoryScanResult source={recoverySource} /></div>
+    </details>}
   </section>;
 }

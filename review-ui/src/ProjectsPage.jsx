@@ -5,7 +5,6 @@ import { projectHelpTopics } from './helpTopics.js';
 import { ContextHelp } from './ContextHelp.jsx';
 import ProjectWorkspace from './ProjectWorkspace.jsx';
 import ProjectGuidance from './ProjectGuidance.jsx';
-import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
 import ProjectEngineering, { engineeringHref } from './ProjectEngineering.jsx';
@@ -447,12 +446,10 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
                 {error && <p role="alert" className="status error">Entity names and editing are unavailable. {error}</p>}
                 <ProjectReview key={projectKey} projectKey={projectKey} entities={current?.entities}
                   asOf={filters.asOf} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
-              </> : showOverview ? <>
+              </> : showOverview ?
                 <ProjectWorkspace key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
                   onUnauthorized={onUnauthorized} />
-                <TrackerOverview key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
-                  onUnauthorized={onUnauthorized} />
-              </> : showRetention ? (canReviewRetention
+                : showRetention ? (canReviewRetention
                 ? <ProjectRetention key={projectKey} projectKey={projectKey} token={token}
                   navigate={navigate} onUnauthorized={onUnauthorized} />
                 : <p>Project retention preview requires administrator access.</p>)
