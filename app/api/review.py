@@ -197,10 +197,12 @@ def build_review_router(
         query: Annotated[ReviewQueueQuery, Query()], response: Response
     ) -> ReviewQueue:
         response.headers["Cache-Control"] = "no-store"
-        project = await resolve_project(query.project_key)
-        return await service.get_queue(
-            query, [doc.key for doc in project.documents] if project is not None else None
-        )
+        document_keys = None
+        if query.project_key is not None:
+            document_keys = await details.get_project_search_document_keys(query.project_key, None)
+            if document_keys is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+        return await service.get_queue(query, document_keys)
 
     async def measure(request, response, method, query, payload, **options):
         if usage is None:

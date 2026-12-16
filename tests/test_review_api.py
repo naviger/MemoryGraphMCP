@@ -30,6 +30,7 @@ from app.domain.models import (
 )
 from app.domain.review_details import ProjectDocument, ProjectEntity, ProjectScope, ReviewEntityLink
 from app.domain.test_runs import TestRunDetail, TestRunHistory, TestRunSummary
+from app.services.review_details import ReviewDetailService
 
 _SECRET = "review-api-test-signing-key-32-bytes"
 _AUDIENCE = "review"
@@ -280,11 +281,13 @@ def review_api(monkeypatch, request):
                 ADRConflict(original=first, competing=second, overlap_start=None, overlap_end=None)
             ]
 
-        def list_overdue_validations(self, as_of, limit, offset):
+        def list_overdue_validations(self, as_of, limit, offset, *, document_keys=None):
+            assert document_keys in (None, ['record'])
             assert (as_of, limit, offset) == (date(2026, 11, 21), 3, 1)
             return []
 
-        def list_adr_conflicts(self, query):
+        def list_adr_conflicts(self, query, *, document_keys=None):
+            assert document_keys in (None, ['record'])
             assert query.as_of == date(2026, 11, 21)
             assert query.limit == 3 and query.offset == 2
             return []
@@ -358,6 +361,19 @@ def test_review_api_auth_and_queue(review_api):
         "unresolved_adr_conflicts": [],
         "inferred_relationships": [],
     }
+
+
+def test_project_queue_uses_scoped_document_keys_without_loading_full_inventory(review_api, monkeypatch):
+    async def full_inventory(*_args):
+        raise AssertionError("Project queues should not load the full inventory")
+
+    monkeypatch.setattr(ReviewDetailService, "get_project", full_inventory)
+    reader = auth("reader", "reader")
+    route = "/api/review/queue"
+    scope = {"project_key": "project", "as_of": "2026-11-21", "limit": 3,
+             "validation_offset": 1, "conflict_offset": 2}
+    assert review_api.get(route, params=scope, headers=reader).status_code == 200
+    assert review_api.get(route, params={"project_key": "missing"}, headers=reader).status_code == 404
 
 
 def test_review_api_writer_permissions_payload_validation_and_resolution(review_api):
