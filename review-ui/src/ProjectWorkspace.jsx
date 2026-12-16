@@ -395,7 +395,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     const bounds = event.currentTarget.getBoundingClientRect();
     return event.clientY < bounds.top + bounds.height / 2 ? 'before' : 'after';
   }
-  return <section aria-label="Project workspace">
+  return <><section aria-label="Project workspace">
     <div className="workspace-toolbar">
     <div className="project-tabs" role="group" aria-label="Workspace views">
       {Object.entries(TYPES).map(([value, label]) => <button key={value} type="button" aria-pressed={kind === value}
@@ -509,7 +509,9 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         </>}
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}
-  </section>;
+  </section>
+    <CaptureStatus projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)} />
+  </>;
 }
 
 function TaskBlockers({ blockers, tasksByKey, projectKey, navigate }) {
@@ -546,7 +548,7 @@ function CaptureRevision({ value, empty }) {
   </>;
 }
 
-export function CaptureStatus({ projectKey, token }) {
+function CaptureStatus({ projectKey, token, canWrite }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -556,13 +558,11 @@ export function CaptureStatus({ projectKey, token }) {
     setData(result);
     setError('');
   }).catch((err) => setError(err.message)), [base, token]);
-  const [write, setWrite] = useState(false);
   useEffect(() => {
     reload();
-    reviewRequest(`${base}/workspace`, { token }).then((result) => setWrite(result.can_write)).catch(() => {});
     const timer = window.setInterval(reload, 12000);
     return () => window.clearInterval(timer);
-  }, [base, reload, token]);
+  }, [reload]);
   async function schedule(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -579,7 +579,8 @@ export function CaptureStatus({ projectKey, token }) {
   const needsAttention = data?.streams.some((item) => item.failure || item.failed_count > 0
     || (item.active === false && item.pending_count > 0));
   return <details className="detail">
-    <summary>Capture status{needsAttention ? ' · needs attention' : ''}</summary>
+    <summary>Evidence capture status{needsAttention ? ' · needs attention' : ''}</summary>
+    <p>Shows how recently MemoryGraphMCP imported project activity and indexed each linked source repository.</p>
     {error && <p className="status error" role="alert">{error}</p>}
     {!data && !error && <p>Loading capture status…</p>}
     {data && <>
@@ -613,7 +614,7 @@ export function CaptureStatus({ projectKey, token }) {
           </td>
         </tr>)}</tbody>
       </table></div> : <p>No capture sources are configured for this project.</p>}
-      {write && data.streams.some((item) => item.stream === 'commits') && <form className="workspace-actions" onSubmit={schedule}>
+      {canWrite && data.streams.some((item) => item.stream === 'commits') && <form className="workspace-actions" onSubmit={schedule}>
         <label>Source<select name="stream"><option value="commits">Commits</option><option value="pulls">Pull requests</option></select></label>
         <label>Action<select name="action"><option value="replay">Replay</option><option value="backfill">Backfill</option></select></label>
         <label>Since<input type="date" name="since" required /></label>

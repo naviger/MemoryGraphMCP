@@ -844,14 +844,14 @@ main:has(.project-page-wide) { max-width: none; min-width: 0; }
   background: transparent; border: 0; padding: .2rem 0; color: var(--teal);
   text-decoration: underline; font: inherit; cursor: pointer;
 }
-.timeline-object-modal {
+.timeline-object-modal, .tracker-activity-modal {
   width: min(44rem, calc(100vw - 1.5rem)); max-height: 85vh; overflow: auto;
   border: 1px solid var(--line); border-radius: .65rem; padding: 1rem;
   background: var(--surface, white); color: var(--ink); overflow-wrap: anywhere;
 }
-.timeline-object-modal::backdrop { background: rgb(20 39 55 / .55); }
-.timeline-object-modal header { display: flex; justify-content: space-between; align-items: start; gap: .6rem; }
-.timeline-object-modal h2 { font-size: 1.12rem; margin-top: 0; }
+.timeline-object-modal::backdrop, .tracker-activity-modal::backdrop { background: rgb(20 39 55 / .55); }
+.timeline-object-modal header, .tracker-activity-modal header { display: flex; justify-content: space-between; align-items: start; gap: .6rem; }
+.timeline-object-modal h2, .tracker-activity-modal h2 { font-size: 1.12rem; margin-top: 0; }
 .timeline-object-modal h3 { font-size: 1rem; margin: .8rem 0 .3rem; }
 .timeline-object-modal ul { margin: .35rem 0; }
 .timeline-row-header[data-related] { box-shadow: inset 3px 0 var(--teal), inset 0 -1px var(--line); }

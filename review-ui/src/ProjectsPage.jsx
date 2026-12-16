@@ -3,7 +3,7 @@ import { EffectivenessPage } from './EffectivenessPage.jsx';
 import { TokenUsagePage } from './TokenUsagePage.jsx';
 import { projectHelpTopics } from './helpTopics.js';
 import { ContextHelp } from './ContextHelp.jsx';
-import ProjectWorkspace, { CaptureStatus } from './ProjectWorkspace.jsx';
+import ProjectWorkspace from './ProjectWorkspace.jsx';
 import ProjectGuidance from './ProjectGuidance.jsx';
 import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
@@ -164,8 +164,9 @@ function ProjectTabBar({ options, active, label, prefix, select }) {
   </div>;
 }
 
-function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthorized, active }) {
+function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthorized }) {
   const [review, setReview] = useState(null);
+  const [suggestionError, setSuggestionError] = useState('');
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -173,25 +174,26 @@ function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthor
   const [queue, setQueue] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    if (!active) return;
     const controller = new AbortController();
     const params = new URLSearchParams({ project_key: projectKey, limit: '5' });
     if (asOf) params.set('as_of', asOf);
     setQueue(null);
     setError('');
+    setSuggestionError('');
     const options = { token, signal: controller.signal };
-    Promise.all([reviewRequest(`/queue?${params}`, options), reviewRequest(`${base}/suggestion-resolutions`, options)])
-      .then(([data, decisions]) => {
-        if (controller.signal.aborted) return;
-        setQueue(data);
-        setReview(decisions);
-      }).catch((err) => {
+    function handleError(err, report) {
       if (controller.signal.aborted) return;
       if (err.status === 401) onUnauthorized();
-      else setError(err.message);
-    });
+      else report(err.message);
+    }
+    reviewRequest(`/queue?${params}`, options)
+      .then((data) => { if (!controller.signal.aborted) setQueue(data); })
+      .catch((err) => handleError(err, setError));
+    reviewRequest(`${base}/suggestion-resolutions`, options)
+      .then((data) => { if (!controller.signal.aborted) setReview(data); })
+      .catch((err) => handleError(err, setSuggestionError));
     return () => controller.abort();
-  }, [active, projectKey, asOf, token, onUnauthorized, reload, base]);
+  }, [projectKey, asOf, token, onUnauthorized, reload, base]);
 
   async function save(observation, body) {
     setBusy(true);
@@ -209,7 +211,7 @@ function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthor
     }
   }
 
-  const names = new Map([[projectKey, 'Project'], ...entities.map((node) => [node.key, node.name])]);
+  const names = new Map([[projectKey, 'Project'], ...(entities ?? []).map((node) => [node.key, node.name])]);
 
   if (error) return <p role="alert" className="status error">{error}</p>;
   if (!queue) return <p role="status">Loading project review…</p>;
@@ -227,6 +229,7 @@ function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthor
           {' and '}<PreviewLink entityKey={item.competing.key} navigate={navigate}>{item.competing.title}</PreviewLink></>
       )} />
     <a href="/review/conflicts" onClick={(event) => navigate(event, '/review/conflicts')}>Open conflict queue</a>
+    {suggestionError && <p role="alert" className="status error">Suggestion history unavailable. {suggestionError}</p>}
     {actionError && <p className="status error" role="alert">{actionError}</p>}
     <InventoryGroup title="Suggested relationships" items={queue.inferred_relationships ?? []} open
       renderItem={(item) => (
@@ -235,7 +238,7 @@ function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthor
           <ul>{item.suggestions.map((link) => <SuggestionItem
             key={`${link.source_key}/${link.relationship_type}/${link.target_key}`}
             observation={item.key} link={link} names={names} navigate={navigate}
-            canWrite={review?.can_write} busy={busy} save={save} />)}</ul>
+            canWrite={Boolean(entities && review?.can_write)} busy={busy} save={save} />)}</ul>
           <PreviewLink destination="entities" entityKey={item.key} navigate={navigate}>Open observation</PreviewLink>
         </details>
       )} />
@@ -245,7 +248,7 @@ function ProjectReview({ projectKey, entities, asOf, token, navigate, onUnauthor
   </>;
 }
 
-function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onUnauthorized }) {
+function Inventory({ project, navigate, searching, tab, setTab, token, onUnauthorized }) {
   const documentsByKey = new Map(project.documents.map((doc) => [doc.key, doc]));
   const renderEntity = (entity) => {
     const record = documentsByKey.get(entity.memory_key);
@@ -289,11 +292,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
           token={token} onUnauthorized={onUnauthorized} embedded section={section} />]),
       ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} entities={project.entities} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} />],
-      ['Overview', tab === 'Overview' && <>
-        <ProjectWorkspace projectKey={project.key} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
-        <CaptureStatus projectKey={project.key} token={token} />
-        <TrackerOverview projectKey={project.key} token={token} active navigate={navigate} onUnauthorized={onUnauthorized} />
-      </>],
       ['Guidance', <ProjectGuidance projectKey={project.key} token={token}
         onUnauthorized={onUnauthorized} active={tab === 'Guidance'} />],
       ['Decisions', <>
@@ -320,8 +318,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
             <p className="muted">Validity {formatWindow(doc.effective_date, doc.expiration_date)}</p>}
         </>
       )} />],
-      ['Review', <ProjectReview projectKey={project.key} entities={project.entities} asOf={asOf} token={token}
-        navigate={navigate} onUnauthorized={onUnauthorized} active={tab === 'Review'} />],
   ];
   return <ProjectSections tab={tab} setTab={setTab}>{panels.find(([name]) => name === tab)?.[1]}</ProjectSections>;
 }
@@ -355,7 +351,9 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
   const showDelivery = tab === 'Delivery Evidence';
   const showRuntime = tab === 'Runtime Impact';
   const showRetention = tab === 'Retention Preview';
-  const independentTab = showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
+  const showOverview = tab === 'Overview';
+  const showReview = tab === 'Review';
+  const independentTab = showOverview || showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -399,6 +397,7 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
   }, [filters, projectKey, independentTab, token, onUnauthorized]);
 
   const current = project?.key === projectKey ? project : null;
+  const projectDescription = projects?.find((item) => item.key === projectKey)?.description;
   return (
     <InspectorView token={token} navigate={navigate} onUnauthorized={onUnauthorized}>
       <section className={tab === 'Timeline' ? 'project-page project-page-wide' : 'project-page'}>
@@ -421,11 +420,29 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
             </button>
           </div>
         </form>}
-        {projectKey && (independentTab ? (
+        {projectKey && ((independentTab || showReview) ? (
           <>
-            {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
+            {projectName && <div className="page-heading">
+              <div><h2>{projectName}</h2>
+                {showOverview && <>{projectDescription && <p>{projectDescription}</p>}
+                  <ProjectHealth projectKey={projectKey} token={token} /></>}
+              </div>
+              {showOverview && <a className="button outlined" href={`/graph/${encodeURIComponent(projectKey)}`}
+                onClick={(event) => navigate(event, `/graph/${encodeURIComponent(projectKey)}`)}>
+                <Network size={16} aria-hidden="true" /> Open in Graph
+              </a>}
+            </div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              {showRetention ? (canReviewRetention
+              {showReview ? <>
+                {error && <p role="alert" className="status error">Entity names and editing are unavailable. {error}</p>}
+                <ProjectReview key={projectKey} projectKey={projectKey} entities={current?.entities}
+                  asOf={filters.asOf} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
+              </> : showOverview ? <>
+                <ProjectWorkspace key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
+                  onUnauthorized={onUnauthorized} />
+                <TrackerOverview key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
+                  onUnauthorized={onUnauthorized} />
+              </> : showRetention ? (canReviewRetention
                 ? <ProjectRetention key={projectKey} projectKey={projectKey} token={token}
                   navigate={navigate} onUnauthorized={onUnauthorized} />
                 : <p>Project retention preview requires administrator access.</p>)
@@ -450,7 +467,7 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
                 </a>
               </div>
               <div className="project-inventory"><Inventory key={current.key} project={current} navigate={navigate} searching={Boolean(filters.query)} tab={tab}
-                setTab={selectTab} token={token} asOf={filters.asOf} onUnauthorized={onUnauthorized} /></div>
+                setTab={selectTab} token={token} onUnauthorized={onUnauthorized} /></div>
             </>
           ) : <p role="status">Loading project inventory…</p>)}
       </section>

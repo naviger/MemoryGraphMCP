@@ -147,13 +147,15 @@ class ReviewDetailService:
             )
 
     async def get_tracker_overview(
-        self, key: str, configured_project: str | None,
+        self, key: str, configured_project: str | None, *, include_activity: bool = True,
     ) -> TrackerOverview | None:
         if self.architecture is None:
             return None
         if not isinstance(await anyio.to_thread.run_sync(self.architecture.read_entity, key), Project):
             return None
-        events = await anyio.to_thread.run_sync(self.architecture.recent_tracker_activity, key, 10)
+        events = []
+        if include_activity:
+            events = await anyio.to_thread.run_sync(self.architecture.recent_tracker_activity, key, 10)
         return TrackerOverview(configured=key == configured_project, recent_events=events)
 
     async def get_project_testing(
