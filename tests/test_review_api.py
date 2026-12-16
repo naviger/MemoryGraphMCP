@@ -719,6 +719,9 @@ def test_tracker_overview_is_read_only_and_scoped_to_selected_project(review_api
         "task_name": "Identity backlog", "occurred_at": "2026-11-22T09:00:00Z",
         "recorded_at": "2026-11-22T10:00:00Z", "outcome": "ignored_stale",
     }]
+    summary = review_api.get(path, headers=reader, params={"include_activity": "false"})
+    assert summary.status_code == 200
+    assert summary.json() == {"configured": True, "recent_events": []}
     other = review_api.get("/api/review/projects/other/tracker", headers=reader)
     assert other.json() == {"configured": False, "recent_events": []}
     assert review_api.get("/api/review/projects/missing/tracker", headers=reader).status_code == 404

@@ -545,8 +545,9 @@ def build_review_router(
         return await change_global_guidance(request, response, approval.revision)
 
     @router.get("/projects/{key}/tracker")
-    async def get_tracker_overview(key: MemoryKey, response: Response) -> TrackerOverview:
-        result = await details.get_tracker_overview(key, tracker_project_key)
+    async def get_tracker_overview(key: MemoryKey, response: Response,
+                                   include_activity: bool = True) -> TrackerOverview:
+        result = await details.get_tracker_overview(key, tracker_project_key, include_activity=include_activity)
         if result is None:
             raise HTTPException(status_code=404, detail="Project not found")
         if result.configured and github_issue_sync:

@@ -3,7 +3,7 @@ import { EffectivenessPage } from './EffectivenessPage.jsx';
 import { TokenUsagePage } from './TokenUsagePage.jsx';
 import { projectHelpTopics } from './helpTopics.js';
 import { ContextHelp } from './ContextHelp.jsx';
-import ProjectWorkspace, { CaptureStatus } from './ProjectWorkspace.jsx';
+import ProjectWorkspace from './ProjectWorkspace.jsx';
 import ProjectGuidance from './ProjectGuidance.jsx';
 import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
@@ -289,11 +289,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, asOf, onU
           token={token} onUnauthorized={onUnauthorized} embedded section={section} />]),
       ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} entities={project.entities} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} />],
-      ['Overview', tab === 'Overview' && <>
-        <ProjectWorkspace projectKey={project.key} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
-        <CaptureStatus projectKey={project.key} token={token} />
-        <TrackerOverview projectKey={project.key} token={token} active navigate={navigate} onUnauthorized={onUnauthorized} />
-      </>],
       ['Guidance', <ProjectGuidance projectKey={project.key} token={token}
         onUnauthorized={onUnauthorized} active={tab === 'Guidance'} />],
       ['Decisions', <>
@@ -355,7 +350,8 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
   const showDelivery = tab === 'Delivery Evidence';
   const showRuntime = tab === 'Runtime Impact';
   const showRetention = tab === 'Retention Preview';
-  const independentTab = showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
+  const showOverview = tab === 'Overview';
+  const independentTab = showOverview || showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -399,6 +395,7 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
   }, [filters, projectKey, independentTab, token, onUnauthorized]);
 
   const current = project?.key === projectKey ? project : null;
+  const projectDescription = projects?.find((item) => item.key === projectKey)?.description;
   return (
     <InspectorView token={token} navigate={navigate} onUnauthorized={onUnauthorized}>
       <section className={tab === 'Timeline' ? 'project-page project-page-wide' : 'project-page'}>
@@ -423,9 +420,23 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
         </form>}
         {projectKey && (independentTab ? (
           <>
-            {projectName && <div className="page-heading"><div><h2>{projectName}</h2></div></div>}
+            {projectName && <div className="page-heading">
+              <div><h2>{projectName}</h2>
+                {showOverview && <>{projectDescription && <p>{projectDescription}</p>}
+                  <ProjectHealth projectKey={projectKey} token={token} /></>}
+              </div>
+              {showOverview && <a className="button outlined" href={`/graph/${encodeURIComponent(projectKey)}`}
+                onClick={(event) => navigate(event, `/graph/${encodeURIComponent(projectKey)}`)}>
+                <Network size={16} aria-hidden="true" /> Open in Graph
+              </a>}
+            </div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              {showRetention ? (canReviewRetention
+              {showOverview ? <>
+                <ProjectWorkspace key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
+                  onUnauthorized={onUnauthorized} />
+                <TrackerOverview key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
+                  onUnauthorized={onUnauthorized} />
+              </> : showRetention ? (canReviewRetention
                 ? <ProjectRetention key={projectKey} projectKey={projectKey} token={token}
                   navigate={navigate} onUnauthorized={onUnauthorized} />
                 : <p>Project retention preview requires administrator access.</p>)
