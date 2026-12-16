@@ -509,13 +509,17 @@ const CAPTURE_SOURCE_LABELS = {
   commits: 'GitHub commits', pulls: 'GitHub pull requests', index: 'GitHub code index',
 };
 
-function CaptureRevision({ value, empty }) {
-  if (!value) return empty;
-  return <>
-    <code title={value.sha}>{value.sha}</code>
-    {value.branch && <div>{value.branch}</div>}
-    {value.timestamp && <div>{stamp(value.timestamp)}</div>}
-  </>;
+function repositoryCaptureHealth({ captured, indexed }) {
+  if (captured && indexed && captured.sha === indexed.sha) {
+    return { color: 'green', label: 'In sync', reason: 'The code index matches the latest captured commit.' };
+  }
+  if (captured && indexed) {
+    return { color: 'yellow', label: 'Revisions differ', reason: 'The code index and latest captured commit are from different revisions.' };
+  }
+  if (captured) {
+    return { label: 'Index unavailable', reason: 'Commit activity is available, but there is no recorded code index revision.' };
+  }
+  return { label: 'Capture unavailable', reason: 'There is no recorded commit activity to compare with the code index.' };
 }
 
 function CaptureStatus({ projectKey, token, canWrite }) {
@@ -541,7 +545,7 @@ function CaptureStatus({ projectKey, token, canWrite }) {
       await reviewRequest(`${base}/capture`, { token, body: {
         stream: form.get('stream'), action: form.get('action'), since: new Date(form.get('since')).toISOString(),
       } });
-      setNotice('History scan queued.');
+      setNotice('GitHub history scan queued. The background worker will process it.');
       await reload();
     } catch (err) { setError(err.message); }
     finally { setBusy(false); }
@@ -549,48 +553,62 @@ function CaptureStatus({ projectKey, token, canWrite }) {
   const needsAttention = data?.streams.some((item) => item.failure || item.failed_count > 0
     || (item.active === false && item.pending_count > 0));
   return <details className="detail">
-    <summary>Evidence capture status{needsAttention ? ' · needs attention' : ''}</summary>
-    <p>Shows how recently MemoryGraphMCP imported project activity and indexed each linked source repository.</p>
+    <summary>Repository evidence</summary>
+    <p>Shows whether the searchable code index matches the latest commit activity imported for each repository.</p>
     {error && <p className="status error" role="alert">{error}</p>}
-    {!data && !error && <p>Loading capture status…</p>}
+    {!data && !error && <p>Loading repository evidence…</p>}
     {data && <>
       {data.repositories?.length ? <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Repository</th><th>Latest captured commit</th><th>Latest indexed commit</th></tr></thead>
-        <tbody>{data.repositories.map((repository) => <tr key={repository.key}>
-          <td>{repository.name}</td>
-          <td><CaptureRevision value={repository.captured} empty="No captured commit recorded" /></td>
-          <td><CaptureRevision value={repository.indexed} empty="No indexed revision recorded" /></td>
-        </tr>)}</tbody>
+        <thead><tr><th>Repository</th><th>Evidence health</th><th>Latest commit activity</th><th>Last indexed</th></tr></thead>
+        <tbody>{data.repositories.map((repository) => {
+          const health = repositoryCaptureHealth(repository);
+          return <tr key={repository.key}>
+            <td>{repository.name}</td>
+            <td><div className="project-health-summary">
+              <span className="project-health" data-health={health.color}><span aria-hidden="true" />{health.label}</span>
+              <small>{health.reason}</small>
+            </div></td>
+            <td>{repository.captured?.timestamp ? stamp(repository.captured.timestamp) : '—'}</td>
+            <td>{repository.indexed?.timestamp ? stamp(repository.indexed.timestamp) : '—'}</td>
+          </tr>;
+        })}</tbody>
       </table></div> : <p>No source repositories are linked to this project.</p>}
-      {data.streams.length ? <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Source</th><th>Last successful check</th><th>Pending</th><th>Failed</th><th>Status</th></tr></thead>
-        <tbody>{data.streams.map((item) => <tr key={item.stream}>
-          <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
-          <td>{item.last_success ? stamp(item.last_success) : '—'}</td>
-          <td>{item.pending_count ?? (
-            item.observed_head && item.observed_head !== item.cursor ? 'Behind latest source cursor' : '—'
-          )}{item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}
-            {item.excluded_count > 0 && <div>{item.excluded_count} before capture started</div>}
-          </td>
-          <td>{item.failed_count ?? (item.consecutive_failures || '—')}</td>
-          <td>{item.failure || (item.active === false ? 'Source not configured'
-            : item.failed_count > 0 ? 'Needs attention'
-            : item.stream === 'codex' ? 'Active'
-            : item.last_success ? 'Healthy' : 'Waiting for first check')}
-            {item.last_failure && <div>Last failed {stamp(item.last_failure)}</div>}
-            {item.retry_at && <div>Retry {stamp(item.retry_at)}</div>}
-            {item.last_history_completed && <div>Last {item.last_history_action} finished {stamp(item.last_history_completed)}</div>}
-            {item.history && <div>{item.history} queued from {stamp(item.history_since)}</div>}
-          </td>
-        </tr>)}</tbody>
-      </table></div> : <p>No capture sources are configured for this project.</p>}
-      {canWrite && data.streams.some((item) => item.stream === 'commits') && <form className="workspace-actions" onSubmit={schedule}>
-        <label>Source<select name="stream"><option value="commits">Commits</option><option value="pulls">Pull requests</option></select></label>
-        <label>Action<select name="action"><option value="replay">Replay</option><option value="backfill">Backfill</option></select></label>
-        <label>Since<input type="date" name="since" required /></label>
-        <button className="button outlined" disabled={busy}>Queue history scan</button>
-      </form>}
-      {notice && <p role="status">{notice}</p>}
+      <details className="capture-diagnostics">
+        <summary>Import troubleshooting{needsAttention ? ' · needs attention' : ''}</summary>
+        <p>Check for failed or delayed imports when recent GitHub or project activity is missing.</p>
+        {data.streams.length ? <div className="table-scroll"><table className="change-table">
+          <thead><tr><th>Source</th><th>Last successful check</th><th>Pending</th><th>Failed</th><th>Status</th></tr></thead>
+          <tbody>{data.streams.map((item) => <tr key={item.stream}>
+            <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
+            <td>{item.last_success ? stamp(item.last_success) : '—'}</td>
+            <td>{item.pending_count ?? (
+              item.observed_head && item.observed_head !== item.cursor ? 'Behind latest source cursor' : '—'
+            )}{item.oldest_pending && <div>Oldest {elapsed(item.oldest_pending)}</div>}
+              {item.excluded_count > 0 && <div>{item.excluded_count} before capture started</div>}
+            </td>
+            <td>{item.failed_count ?? (item.consecutive_failures || '—')}</td>
+            <td>{item.failure || (item.active === false ? 'Source not configured'
+              : item.failed_count > 0 ? 'Needs attention'
+              : item.stream === 'codex' ? 'Active'
+              : item.last_success ? 'Healthy' : 'Waiting for first check')}
+              {item.last_failure && <div>Last failed {stamp(item.last_failure)}</div>}
+              {item.retry_at && <div>Retry {stamp(item.retry_at)}</div>}
+              {item.last_history_completed && <div>Last {item.last_history_action} finished {stamp(item.last_history_completed)}</div>}
+              {item.history && <div>{item.history} queued from {stamp(item.history_since)}</div>}
+            </td>
+          </tr>)}</tbody>
+        </table></div> : <p>No capture sources are configured for this project.</p>}
+        {canWrite && data.streams.some((item) => item.stream === 'commits') && <>
+          <p>Re-read GitHub history when commits or pull requests are missing. Replay keeps the normal import position. Backfill can also restore a lost starting point.</p>
+          <form className="workspace-actions" onSubmit={schedule}>
+            <label>Source<select name="stream"><option value="commits">Commits</option><option value="pulls">Pull requests</option></select></label>
+            <label>Action<select name="action"><option value="replay">Replay</option><option value="backfill">Backfill</option></select></label>
+            <label>Since<input type="date" name="since" required /></label>
+            <button className="button outlined" disabled={busy}>Queue GitHub history scan</button>
+          </form>
+        </>}
+        {notice && <p role="status">{notice}</p>}
+      </details>
     </>}
   </details>;
 }
