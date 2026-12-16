@@ -352,6 +352,45 @@ def test_project_grants_at_http_and_mcp_boundaries(application_module, live_proj
     assert (untouched.status, untouched.name) == ("open", beta.name)
 
 
+def test_project_search_uses_authorized_record_keys_without_loading_inventory(application_module, live_projects, monkeypatch):
+    from app.domain.models import MemoryDocument
+    from app.repositories.arango_architecture import ArangoArchitectureRepository
+    from app.services.embeddings import EmbeddingService
+
+    settings, _, _ = live_projects
+    repository = build_repository(settings)
+    embedding = EmbeddingService.from_settings(settings).embed_query("review evidence")
+    for key, project, effective_date in (("visible-evidence", "alpha", "2026-01-01"),
+                                         ("future-evidence", "alpha", "2027-01-01"),
+                                         ("foreign-evidence", "beta", "2026-01-01")):
+        repository.write_document(MemoryDocument(
+            key=key, title="Review evidence", content="Project evidence",
+            metadata={"project_key": project}, effective_date=effective_date,
+            embedding=embedding.vector, embedding_provider=embedding.provider, embedding_model=embedding.model,
+            embedding_dimension=embedding.dimension, embedding_version=embedding.version,
+        ))
+
+    project_scope = ArangoArchitectureRepository.project_scope
+    requested_details = []
+
+    def spy(graph, key, *, include_details=True, **kwargs):
+        requested_details.append(include_details)
+        return project_scope(graph, key, include_details=include_details, **kwargs)
+
+    monkeypatch.setattr(ArangoArchitectureRepository, "project_scope", spy)
+    with TestClient(application_module.create_application(settings)) as client:
+        reader = headers_for(settings, "reader", "read")
+        path = "/api/review/search"
+        for mode in ("semantic", "hybrid"):
+            query = {"project_key": "alpha", "query": "review evidence", "mode": mode, "as_of": "2026-05-01"}
+            response = client.post(path, json=query, headers=reader)
+            assert response.status_code == 200, response.text
+            assert [row["key"] for row in response.json()["matches"]] == ["visible-evidence"]
+            assert not response.json()["fallback_used"]
+            assert client.post(path, json={**query, "project_key": "beta"}, headers=reader).status_code == 404
+    assert requested_details and not any(requested_details)
+
+
 def test_task_completion_rolls_back_after_arango_write_failure(live_projects, monkeypatch):
     _, workspace, tasks = live_projects
     task = tasks["alpha"]

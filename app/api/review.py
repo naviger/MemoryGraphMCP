@@ -291,17 +291,17 @@ def build_review_router(
         response.headers["Cache-Control"] = "no-store"
         retrieve = search.semantic_search if query.mode == "semantic" else search.hybrid_search
         if query.project_key:
-            project = await details.get_project(query.project_key, "", query.as_of)
-            if project is None:
+            document_keys = await details.get_project_search_document_keys(query.project_key, query.as_of)
+            if document_keys is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-            if not project.documents:
+            if not document_keys:
                 result = ReviewSearchResults(matches=[], fallback_used=False)
                 await measure(request, response, query.mode.title(), query.query, [],
                               project=query.project_key, path="project scope → no candidate documents")
                 return result
             hits = await retrieve(
                 query.query, limit=query.limit, as_of=query.as_of, kinds=query.kinds,
-                document_keys=[document.key for document in project.documents],
+                document_keys=document_keys,
             )
         else:
             hits = await retrieve(

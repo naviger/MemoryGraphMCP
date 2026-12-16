@@ -55,6 +55,7 @@ jobs:
 
           required = {
               "test_project_grants_at_http_and_mcp_boundaries",
+              "test_project_search_uses_authorized_record_keys_without_loading_inventory",
               "test_project_audit_export_is_scoped_and_redacted",
               "test_document_vector_integrity_and_transaction_rollback",
               "test_retention_report_counts_protection_without_writes",
