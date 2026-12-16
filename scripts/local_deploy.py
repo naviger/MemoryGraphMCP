@@ -94,7 +94,7 @@ def verified(revision):
         return False
 
 
-def deploy(config_path, public_ci=None, github_issues=None, engineering_environments=None):
+def deploy(config_path, public_ci=None, github_issues=None, engineering_environments=None, github_issue_projects=None):
     with config_path.with_suffix(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         local, remote = git_revisions()
@@ -104,10 +104,18 @@ def deploy(config_path, public_ci=None, github_issues=None, engineering_environm
             raise SystemExit("Deploy from a clean checkout.")
         previous = config_path.read_bytes()
         config = json.loads(previous)
+        environment = config["services"]["memorygraphmcp"]["environment"]
         if github_issues:
-            config["services"]["memorygraphmcp"]["environment"]["MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY"] = github_issues
+            environment["MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY"] = github_issues
+        if github_issue_projects:
+            trackers = json.loads(environment.get("MGMCP_GITHUB_ISSUE_TRACKERS") or "{}")
+            for project, repository in github_issue_projects:
+                previous_tracker = trackers.get(project, {})
+                if previous_tracker and previous_tracker["repository"].lower() != repository.lower():
+                    raise SystemExit("Remove the existing project tracker configuration before changing its repository.")
+                trackers[project] = {**previous_tracker, "repository": repository}
+            environment["MGMCP_GITHUB_ISSUE_TRACKERS"] = json.dumps(trackers)
         if engineering_environments:
-            environment = config["services"]["memorygraphmcp"]["environment"]
             targets = json.loads(engineering_environments.read_text())
             environment["MGMCP_ENGINEERING_ENVIRONMENTS"] = json.dumps(targets)
         for service, image in build_images(local).items():
@@ -157,13 +165,15 @@ def main():
                         help="Configure public Actions polling for the specified project and repository")
     parser.add_argument("--github-issues", metavar="OWNER/REPO",
                         help="Enable GitHub Issues sync for the configured tracker project")
+    parser.add_argument("--github-issues-project", nargs=2, action="append", metavar=("PROJECT_KEY", "OWNER/REPO"),
+                        help="Add a GitHub Issues tracker for a project without changing existing trackers")
     parser.add_argument("--engineering-environments", type=Path,
                         help="Load declared deployment targets from the supplied JSON file")
     args = parser.parse_args()
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
     deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci, args.github_issues,
-           args.engineering_environments)
+           args.engineering_environments, args.github_issues_project)
     if args.receipt_scope:
         project, repository = args.receipt_scope
         revision, remote = git_revisions()
