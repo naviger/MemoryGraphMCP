@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
+import ProjectGuidance from './ProjectGuidance.jsx';
 
 const PATH = '/admin/agents';
 const AGENTS = { codex: 'Codex', 'claude-code': 'Claude Code', openhands: 'OpenHands', local: 'Ollama' };
@@ -75,7 +76,7 @@ function AgentForm({ agent, data, request, onSave }) {
   </form>;
 }
 
-export default function AgentSettings({ token, onUnauthorized }) {
+function AgentEndpoints({ token, onUnauthorized }) {
   const [agent, setAgent] = useState('codex');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -88,9 +89,7 @@ export default function AgentSettings({ token, onUnauthorized }) {
     });
     return () => controller.abort();
   }, [token, onUnauthorized]);
-  return <section>
-    <header className="page-heading"><div><h1>Agent Settings</h1>
-      <p>Configure agents for project task execution and Ollama drafting.</p></div></header>
+  return <>
     {error && <p role="alert" className="status error">{error}</p>}
     {!data && !error && <p role="status">Loading agent settings…</p>}
     {data && <>
@@ -102,5 +101,33 @@ export default function AgentSettings({ token, onUnauthorized }) {
       <AgentForm key={agent} agent={agent} data={data} onSave={setData}
         request={(path, body) => reviewRequest(path, { token, body })} />
     </>}
+  </>;
+}
+
+export function projectGuidanceHref(projectKey) {
+  const query = new URLSearchParams({ tab: 'project-guidance', project: projectKey });
+  return `/agent-settings?${query}`;
+}
+
+export default function AgentSettings({ token, onUnauthorized, projectKey, projectName, canManageAgents, tab, navigate }) {
+  const showingGuidance = tab === 'project-guidance' || !canManageAgents;
+  const guidanceHref = projectGuidanceHref(projectKey);
+  const agentsHref = `/agent-settings?project=${encodeURIComponent(projectKey)}`;
+  return <section>
+    <header className="page-heading"><div><h1>Agent Settings</h1>
+      <p>{canManageAgents ? 'Configure execution agents and manage project guidance.' : 'View guidance for the selected project.'}</p>
+    </div></header>
+    {canManageAgents && <nav className="project-tabs" aria-label="Agent Settings sections">
+      <a className={showingGuidance ? 'button outlined' : 'button primary'} href={agentsHref}
+        aria-current={showingGuidance ? undefined : 'page'} onClick={(event) => navigate(event, agentsHref)}>Execution agents</a>
+      <a className={showingGuidance ? 'button primary' : 'button outlined'} href={guidanceHref}
+        aria-current={showingGuidance ? 'page' : undefined} onClick={(event) => navigate(event, guidanceHref)}>Project Guidance</a>
+    </nav>}
+    {showingGuidance
+      ? projectKey
+        ? <ProjectGuidance key={projectKey} projectKey={projectKey} projectName={projectName}
+          token={token} active onUnauthorized={onUnauthorized} />
+        : <p>Choose a project in the top bar to view its guidance.</p>
+      : <AgentEndpoints token={token} onUnauthorized={onUnauthorized} />}
   </section>;
 }

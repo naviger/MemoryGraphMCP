@@ -137,7 +137,7 @@ export const helpTopics = {
     group: 'Maintain and verify', title: 'Global and Project Guidance',
     brief: 'Save proposed instructions as a draft. An admin publishes the saved revision so coding agents can retrieve it.',
     sections: [
-      ['Choose the right scope', 'Global Guidance sets deployment-wide instructions. Use the Guidance tab inside a project for local rules such as branch policy or which tests to run.'],
+      ['Choose the right scope', 'Global Guidance sets deployment-wide instructions. Open Project Guidance in Agent Settings for rules in the selected project, such as branch policy or which tests to run.'],
       ['Draft and publish', 'Admins manage Global Guidance. Project writers and admins can save a project draft. An admin approves and publishes the saved revision. Version history records what was published and by whom.'],
       ['Read guidance from an agent', 'AGENTS.md is the repository entry point. Use get_project_guidance to retrieve current global and project instructions, accepted ADRs, and active constraints. The tool exposes published guidance.'],
     ], related: ['develop-with-codex', 'account', 'projects'],
@@ -167,7 +167,7 @@ export function helpHref(topic) {
 }
 
 export const projectHelpTopics = {
-  Overview: 'projects', Guidance: 'guidance', Decisions: 'decisions', Code: 'code',
+  Overview: 'projects', Decisions: 'decisions', Code: 'code',
   Testing: 'testing', 'Source Control': 'source-control', Memory: 'memory', Review: 'review',
   'Token usage': 'token-usage', Effectiveness: 'effectiveness',
 };

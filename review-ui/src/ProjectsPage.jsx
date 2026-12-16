@@ -4,7 +4,6 @@ import { TokenUsagePage } from './TokenUsagePage.jsx';
 import { projectHelpTopics } from './helpTopics.js';
 import { ContextHelp } from './ContextHelp.jsx';
 import ProjectWorkspace from './ProjectWorkspace.jsx';
-import ProjectGuidance from './ProjectGuidance.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
 import ProjectEngineering, { engineeringHref } from './ProjectEngineering.jsx';
@@ -129,7 +128,7 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
 
 const GROUPS = {
   Overview: ['Overview'],
-  Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
+  Knowledge: ['Decisions', 'Memory documents'],
   Engineering: ['Engineering'],
   Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health', 'Retention Preview'],
   Review: ['Review'],
@@ -293,8 +292,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, onUnautho
           token={token} onUnauthorized={onUnauthorized} embedded section={section} />]),
       ['Timeline', tab === 'Timeline' && <ProjectTimeline projectKey={project.key} entities={project.entities} token={token}
         navigate={navigate} onUnauthorized={onUnauthorized} />],
-      ['Guidance', <ProjectGuidance projectKey={project.key} token={token}
-        onUnauthorized={onUnauthorized} active={tab === 'Guidance'} />],
       ['Decisions', <>
         <InventoryGroup title="Awaiting a decision" open
           items={[...proposed, ...documentOnlyDecisions.filter((doc) => doc.status === 'proposed')]}
