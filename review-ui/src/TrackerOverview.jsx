@@ -35,7 +35,7 @@ function TrackerActivity({ activity, navigate, close }) {
   </div>;
 }
 
-export default function TrackerOverview({ projectKey, token, navigate, onUnauthorized }) {
+export default function IssueTrackerSource({ projectKey, token, navigate, onUnauthorized }) {
   const [status, setStatus] = useState(null);
   const [activity, setActivity] = useState(null);
   const [open, setOpen] = useState(false);
@@ -45,14 +45,19 @@ export default function TrackerOverview({ projectKey, token, navigate, onUnautho
   const base = `/projects/${encodeURIComponent(projectKey)}/tracker`;
   useEffect(() => {
     const controller = new AbortController();
-    reviewRequest(`${base}?include_activity=false`, { token, signal: controller.signal })
+    const load = () => reviewRequest(`${base}?include_activity=false`, { token, signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) setStatus({ data: result }); })
       .catch((error) => {
         if (controller.signal.aborted) return;
         if (error.status === 401) onUnauthorized();
         else setStatus({ error: error.message });
       });
-    return () => controller.abort();
+    load();
+    const timer = window.setInterval(load, 30000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
   }, [base, token, onUnauthorized]);
 
   useEffect(() => {
@@ -70,31 +75,48 @@ export default function TrackerOverview({ projectKey, token, navigate, onUnautho
 
   const sync = status?.data?.github_issue_sync;
   const close = () => dialog.current.close();
-  return <section className="detail">
-    <h3>Issue tracker</h3>
-    <p>Linked GitHub issues supply the Owner and Priority shown on project tasks.</p>
-    {status?.error ? <p role="alert" className="status error">{status.error}</p>
-      : !status ? <p role="status">Loading issue tracker status…</p>
-      : sync ? <>
-        <p><a href={`https://github.com/${sync.repository}/issues`}>GitHub Issues</a>
-          {' · '}{sync.mapped_issues} linked{sync.issues_with_errors > 0 &&
-            ` · ${sync.issues_with_errors} sync errors`}</p>
-        <p>Last sync check {sync.last_poll_at ? <EventTime value={sync.last_poll_at} /> : 'pending'}</p>
-      </> : <p>{status.data.configured ? 'Tracker event intake is configured.' : 'No tracker connection is configured.'}</p>}
-    <button className="button outlined" type="button" aria-haspopup="dialog" ref={trigger} onClick={() => {
-      setActivity(null);
-      setOpen(true);
-      dialog.current.showModal();
-    }}>Recent tracker activity</button>
-    <dialog className="tracker-activity-modal" ref={dialog} aria-labelledby={heading}
-      onClose={() => {
-        setOpen(false);
-        trigger.current?.focus({ preventScroll: true });
-      }}>
-      <header><h2 id={heading}>Recent tracker activity</h2>
-        <button className="button outlined" type="button" autoFocus onClick={close}>Close</button>
-      </header>
-      <TrackerActivity activity={activity} navigate={navigate} close={close} />
-    </dialog>
-  </section>;
+  let label = 'Checking';
+  let health;
+  if (status?.error) {
+    label = 'Status unavailable';
+    health = 'yellow';
+  } else if (sync?.issues_with_errors > 0) {
+    label = 'Needs attention';
+    health = 'red';
+  } else if (sync) {
+    label = sync.last_poll_at ? 'Healthy' : 'Awaiting first check';
+    if (sync.last_poll_at) health = 'green';
+  } else if (status?.data) {
+    label = status.data.configured ? 'Active' : 'Not connected';
+    if (status.data.configured) health = 'green';
+  }
+  return <tr>
+    <td><div className="project-health-summary">
+      {sync ? <a href={`https://github.com/${sync.repository}/issues`}>GitHub Issues</a> : 'Issue tracker'}
+      {sync && <small>Owner and priority for {sync.mapped_issues} linked tasks</small>}
+      {(sync || status?.data?.configured) && <button className="button outlined" type="button"
+        aria-haspopup="dialog" ref={trigger} onClick={() => {
+          setActivity(null);
+          setOpen(true);
+          dialog.current.showModal();
+        }}>Recent tracker activity</button>}
+    </div>
+      <dialog className="tracker-activity-modal" ref={dialog} aria-labelledby={heading}
+        onClose={() => {
+          setOpen(false);
+          trigger.current?.focus({ preventScroll: true });
+        }}>
+        <header><h2 id={heading}>Recent tracker activity</h2>
+          <button className="button outlined" type="button" autoFocus onClick={close}>Close</button>
+        </header>
+        <TrackerActivity activity={activity} navigate={navigate} close={close} />
+      </dialog>
+    </td>
+    <td><div className="project-health-summary">
+      <span className="project-health" data-health={health}><span aria-hidden="true" />{label}</span>
+      {sync?.issues_with_errors > 0 && <small>{sync.issues_with_errors} sync errors</small>}
+      {status?.error && <small>{status.error}</small>}
+    </div></td>
+    <td>{sync?.last_poll_at ? <EventTime value={sync.last_poll_at} /> : status?.data?.configured && !sync ? 'Event-driven' : '—'}</td>
+  </tr>;
 }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { DetailLink } from './Details.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
+import IssueTrackerSource from './TrackerOverview.jsx';
 import { PreviewLink } from './RecordInspector.jsx';
 import { elapsedRuntime, executionSteps, patchProgress, reviewBlocked } from './executionSteps.js';
 
@@ -494,7 +495,8 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
       </tr>)}</tbody>
     </table>{items.length === 0 && <p>No {TYPES[kind].toLowerCase()} match this view.</p>}</div>}
   </section>
-    <CaptureStatus key={projectKey} projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)} />
+    <CaptureStatus key={projectKey} projectKey={projectKey} token={token} canWrite={Boolean(data?.can_write)}
+      navigate={navigate} onUnauthorized={onUnauthorized} />
   </>;
 }
 
@@ -553,7 +555,7 @@ function HistoryScanResult({ source }) {
   return source.last_history_completed && <small>Recovery completed {stamp(source.last_history_completed)}</small>;
 }
 
-function CaptureStatus({ projectKey, token, canWrite }) {
+function CaptureStatus({ projectKey, token, canWrite, navigate, onUnauthorized }) {
   const [recoveryStream, setRecoveryStream] = useState('');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -596,65 +598,65 @@ function CaptureStatus({ projectKey, token, canWrite }) {
     <p>Shows whether the searchable code index matches the latest commit activity imported for each repository.</p>
     {error && <p className="status error" role="alert">{error}</p>}
     {!data && !error && <p>Loading repository evidence…</p>}
-    {data && <>
-      {data.repositories?.length ? <div className="table-scroll"><table className="change-table">
-        <thead><tr><th>Repository</th><th>Evidence health</th><th>Latest commit activity</th><th>Last indexed</th></tr></thead>
-        <tbody>{data.repositories.map((repository) => {
-          const health = repositoryCaptureHealth(repository);
-          return <tr key={repository.key}>
-            <td>{repository.name}</td>
+    {data && (data.repositories?.length ? <div className="table-scroll"><table className="change-table">
+      <thead><tr><th>Repository</th><th>Evidence health</th><th>Latest commit activity</th><th>Last indexed</th></tr></thead>
+      <tbody>{data.repositories.map((repository) => {
+        const health = repositoryCaptureHealth(repository);
+        return <tr key={repository.key}>
+          <td>{repository.name}</td>
+          <td><div className="project-health-summary">
+            <CaptureHealth health={health} />
+            <small>{health.reason}</small>
+          </div></td>
+          <td>{repository.captured?.timestamp ? stamp(repository.captured.timestamp) : '—'}</td>
+          <td>{repository.indexed?.timestamp ? stamp(repository.indexed.timestamp) : '—'}</td>
+        </tr>;
+      })}</tbody>
+    </table></div> : <p>No source repositories are linked to this project.</p>)}
+    <section className="capture-source-details" aria-labelledby="evidence-sources-heading">
+      <h4 id="evidence-sources-heading">Evidence sources</h4>
+      <div className="table-scroll"><table className="change-table">
+        <thead><tr><th>Source</th><th>Health</th><th>Last check</th></tr></thead>
+        <tbody>{data?.streams.map((item) => {
+          const health = sourceCaptureHealth(item);
+          const checked = lastCaptureCheck(item);
+          return <tr key={item.stream}>
+            <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
             <td><div className="project-health-summary">
               <CaptureHealth health={health} />
-              <small>{health.reason}</small>
+              {needsCommitTrackingRepair(item) ? <small>GitHub history changed. Use recovery to resume commit tracking.</small>
+                : item.failure && <small>{item.failure}</small>}
+              {item.failed_count > 0 && <small>{item.failed_count} failed</small>}
+              {item.pending_count > 0 && <small>{item.pending_count} waiting</small>}
+              {health.label === 'Pending' && !(item.pending_count > 0) && <small>New activity awaiting import</small>}
+              {item.history ? <HistoryScanResult source={item} />
+                : item.retry_at && <small>Retry {stamp(item.retry_at)}</small>}
             </div></td>
-            <td>{repository.captured?.timestamp ? stamp(repository.captured.timestamp) : '—'}</td>
-            <td>{repository.indexed?.timestamp ? stamp(repository.indexed.timestamp) : '—'}</td>
+            <td>{checked ? stamp(checked) : item.stream === 'codex' && item.active ? 'Event-driven' : '—'}</td>
           </tr>;
-        })}</tbody>
-      </table></div> : <p>No source repositories are linked to this project.</p>}
-      <section className="capture-source-details" aria-labelledby="evidence-sources-heading">
-        <h4 id="evidence-sources-heading">Evidence sources</h4>
-        {data.streams.length ? <div className="table-scroll"><table className="change-table">
-          <thead><tr><th>Source</th><th>Health</th><th>Last check</th></tr></thead>
-          <tbody>{data.streams.map((item) => {
-            const health = sourceCaptureHealth(item);
-            const checked = lastCaptureCheck(item);
-            return <tr key={item.stream}>
-              <td>{CAPTURE_SOURCE_LABELS[item.stream] ?? item.stream}</td>
-              <td><div className="project-health-summary">
-                <CaptureHealth health={health} />
-                {needsCommitTrackingRepair(item) ? <small>GitHub history changed. Use recovery to resume commit tracking.</small>
-                  : item.failure && <small>{item.failure}</small>}
-                {item.failed_count > 0 && <small>{item.failed_count} failed</small>}
-                {item.pending_count > 0 && <small>{item.pending_count} waiting</small>}
-                {health.label === 'Pending' && !(item.pending_count > 0) && <small>New activity awaiting import</small>}
-                {item.history ? <HistoryScanResult source={item} />
-                  : item.retry_at && <small>Retry {stamp(item.retry_at)}</small>}
-              </div></td>
-              <td>{checked ? stamp(checked) : item.stream === 'codex' && item.active ? 'Event-driven' : '—'}</td>
-            </tr>;
-          })}</tbody>
-        </table></div> : <p>No capture sources are configured for this project.</p>}
-      </section>
-      {canWrite && recoverySource && <details className="capture-source-details">
-        <summary>Recover missing GitHub records</summary>
-        <form className="workspace-actions" onSubmit={schedule}>
-          <label>Missing records<select value={recoverySource.stream} onChange={(event) => {
-            setRecoveryStream(event.target.value);
-            setScanError('');
-          }}>{historySources.map((item) =>
-            <option value={item.stream} key={item.stream}>{CAPTURE_SOURCE_LABELS[item.stream]}</option>
-          )}</select></label>
-          <label>Scan from<input type="date" name="since" required
-            defaultValue={new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)} /></label>
-          <button className="button outlined" disabled={busy || Boolean(scanning)}>
-            {busy ? 'Queuing…' : needsCommitTrackingRepair(recoverySource) ? 'Repair commit tracking' : 'Recover records'}
-          </button>
-        </form>
-        <p>Start at the first date with missing records.</p>
-        {scanError && <p className="status error" role="alert">{scanError}</p>}
-        <div role="status"><HistoryScanResult source={recoverySource} /></div>
-      </details>}
-    </>}
+        })}
+          <IssueTrackerSource projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
+        </tbody>
+      </table></div>
+    </section>
+    {canWrite && recoverySource && <details className="capture-source-details">
+      <summary>Recover missing GitHub records</summary>
+      <form className="workspace-actions" onSubmit={schedule}>
+        <label>Missing records<select value={recoverySource.stream} onChange={(event) => {
+          setRecoveryStream(event.target.value);
+          setScanError('');
+        }}>{historySources.map((item) =>
+          <option value={item.stream} key={item.stream}>{CAPTURE_SOURCE_LABELS[item.stream]}</option>
+        )}</select></label>
+        <label>Scan from<input type="date" name="since" required
+          defaultValue={new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)} /></label>
+        <button className="button outlined" disabled={busy || Boolean(scanning)}>
+          {busy ? 'Queuing…' : needsCommitTrackingRepair(recoverySource) ? 'Repair commit tracking' : 'Recover records'}
+        </button>
+      </form>
+      <p>Start at the first date with missing records.</p>
+      {scanError && <p className="status error" role="alert">{scanError}</p>}
+      <div role="status"><HistoryScanResult source={recoverySource} /></div>
+    </details>}
   </section>;
 }
