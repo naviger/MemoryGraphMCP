@@ -1,10 +1,11 @@
 import { TaskCompletionReview } from './TaskCompletionReview.jsx';
+import { TaskActivity, TaskBlockers, TaskState, TaskStateActions } from './TaskDetailSections.jsx';
 import RuleEvidence from './RuleEvidence.jsx';
 import { ContextHelp } from './ContextHelp.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
 import { SimilarRecords } from './SimilarRecords.jsx';
 import { CircleAlert, FileCode2, FileText, FlaskConical, Link2, Waypoints } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { CodeEvidenceLink, DetailLink, ValidationEvidence, ValidityDates, formatScore } from './Details.jsx';
 
@@ -87,11 +88,13 @@ function RecordDetails({ record, embedding }) {
   );
 }
 
-function RelatedEntities({ links, navigate }) {
+function RelatedEntities({ links, navigate, direct = false }) {
+  const groups = direct ? LINK_GROUPS.filter(([type]) => links.some((link) => link.entity_type === type)) : LINK_GROUPS;
   return (
     <section className="links-panel" aria-labelledby="links-heading">
-      <h2 id="links-heading"><Link2 size={18} aria-hidden="true" /> Linked entities</h2>
-      {LINK_GROUPS.map(([type, label, Icon]) => {
+      <h2 id="links-heading"><Link2 size={18} aria-hidden="true" /> {direct ? 'Direct evidence links' : 'Linked entities'}</h2>
+      {!groups.length && <p className="muted">No directly linked decisions, code, services, or tests.</p>}
+      {groups.map(([type, label, Icon]) => {
         const group = links.filter((link) => link.entity_type === type);
         return (
           <div className="link-group" key={type}>
@@ -149,6 +152,11 @@ function TaskCompletionEvidence({ evidence, navigate }) {
           ? <a href={link} onClick={(event) => navigate(event, link)}><code>{commit.sha}</code></a>
           : <code>{commit.sha}</code>}</div>
         <div>{CAPTURE_STATE[commit.capture_status]}</div>
+        {Object.entries(commit.implementation_adr_names ?? {}).length > 0 && <ul aria-label="Implemented decisions">
+          {Object.entries(commit.implementation_adr_names).map(([key, name]) => (
+            <li key={key}><DetailLink destination="entities" entityKey={key} navigate={navigate}>{name}</DetailLink></li>
+          ))}
+        </ul>}
       </li>;
     })}</ul> : <p>None recorded.</p>}
     <h3>Reported checks</h3>
@@ -225,7 +233,43 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
     return () => controller.abort();
   }, [route.destination, route.key, token, attempt, onUnauthorized]);
 
-  const { record, entity, task_edit_project_key: editProject } = detail ?? {};
+  const { record, entity, task_edit_project_key: editProject, task_project_key: taskProject } = detail ?? {};
+  const isTask = entity?.entity_type === 'Task';
+  const [activity, setActivity] = useState(null);
+  const [showCompletion, setShowCompletion] = useState(false);
+  const taskPath = isTask && taskProject
+    ? `/projects/${encodeURIComponent(taskProject)}/workspace/tasks/${encodeURIComponent(entity.key)}` : null;
+  const send = useCallback((suffix, body) => reviewRequest(
+    `/projects/${encodeURIComponent(taskProject)}${suffix}`, { token, body },
+  ), [taskProject, token]);
+  useEffect(() => {
+    if (!taskPath) return;
+    const controller = new AbortController();
+    reviewRequest(`${taskPath}/details`, { token, signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setActivity({ path: taskPath, data }); })
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        if (error.status === 401) onUnauthorized();
+        else setActivity({ path: taskPath, error: error.message });
+      });
+    return () => controller.abort();
+  }, [taskPath, token, attempt, onUnauthorized]);
+  const workspace = activity?.path === taskPath ? activity?.data : null;
+  const taskDetailError = activity?.path === taskPath ? activity?.error : null;
+
+  function refreshTask() {
+    setAttempt((current) => current + 1);
+  }
+
+  async function saveState(status) {
+    try {
+      await reviewRequest(taskPath, { token, body: { status } });
+      refreshTask();
+    } catch (error) {
+      if (error.status === 401) onUnauthorized();
+      throw error;
+    }
+  }
   async function saveTask(body) {
     try {
       const updated = await reviewRequest(
@@ -233,6 +277,7 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
         { token, body },
       );
       setDetail((current) => ({ ...current, entity: updated }));
+      refreshTask();
       return updated;
     } catch (error) {
       if (error.status === 401) onUnauthorized();
@@ -258,11 +303,11 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
         <>
           <header className="page-heading record-heading">
             <div>
-              <p className="item-key">{record?.key ?? entity.key}</p>
+              {!isTask && <p className="item-key">{record?.key ?? entity.key}</p>}
               <div className="heading-with-help"><h1>{record?.title ?? entity.name}</h1><ContextHelp topic="records" /></div>
               <p>{record?.kind === 'adr' ? 'ADR' : record?.kind ?? ENTITY_NAMES[entity?.entity_type] ?? entity?.entity_type}
-                {record?.status ? ` · ${record.status}` : entity?.entity_type === 'Task' ?
-                  ` · ${{ open: 'Open', in_progress: 'In progress', done: 'Completed', cancelled: 'Cancelled' }[entity.status]}` : ''}{entity?.index_state === 'stale' ? ' · Stale index' : ''}</p>
+                {record?.status && ` · ${record.status}`}{entity?.index_state === 'stale' && ' · Stale index'}</p>
+              {isTask && <TaskState task={entity} workspace={workspace} />}
             </div>
           </header>
           <div className="record-layout">
@@ -276,15 +321,29 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
                     <div><dt>Indexed revision</dt><dd><CodeEvidenceLink location={detail.code_location} /></dd></div>
                   </dl>}
                   {entity.index_state && !detail.code_location && <p className="muted">Indexed revision unavailable.</p>}
-                  {editProject ? <OpenTaskFields task={entity} save={saveTask} /> :
-                    entity.description && <p className="record-content">{entity.description}</p>}
-                  {projectKey && entity.entity_type === 'Task' && entity.status !== 'done' && <TaskCompletionReview
-                    task={entity} projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized}
-                    onCompleted={(updated) => {
-                      setDetail((current) => ({ ...current, entity: updated, task_edit_project_key: null }));
-                      setAttempt((current) => current + 1);
-                    }} />}
+                  {entity.description && <p className="record-content">{entity.description}</p>}
+                  {editProject && <details className="task-detail-section">
+                    <summary>Edit task</summary>
+                    <OpenTaskFields task={entity} save={saveTask} />
+                  </details>}
                   {detail.task_completion && <TaskCompletionEvidence evidence={detail.task_completion} navigate={navigate} />}
+                  {isTask && taskPath && !workspace && !taskDetailError && <p role="status">Loading task details…</p>}
+                  {isTask && taskDetailError && <p role="alert" className="status error">{taskDetailError}</p>}
+                  {isTask && workspace && <>
+                    <TaskBlockers workspace={workspace} projectKey={taskProject} navigate={navigate} />
+                    {workspace.can_change_state && <TaskStateActions task={entity} save={saveState} />}
+                    {['open', 'in_progress'].includes(entity.status) && <details className="task-detail-section"
+                      onToggle={(event) => setShowCompletion(event.currentTarget.open)}>
+                      <summary>Completion review</summary>
+                      {showCompletion && <TaskCompletionReview task={entity} projectKey={taskProject}
+                        token={token} navigate={navigate} onUnauthorized={onUnauthorized}
+                        onCompleted={(updated) => {
+                          setDetail((current) => ({ ...current, entity: updated, task_edit_project_key: null }));
+                          refreshTask();
+                        }} />}
+                    </details>}
+                    <TaskActivity task={entity} workspace={workspace} send={send} navigate={navigate} />
+                  </>}
                   {entity.evidence?.length > 0 && <section>
                     <h3>Evidence</h3>
                     <ul>{entity.evidence.map((citation, index) => <li key={index}>{citation}</li>)}</ul>
@@ -297,7 +356,7 @@ export function EntityDetailPage({ route, projectKey, token, navigate, onUnautho
                 onUnauthorized={onUnauthorized} />}
             </article>
             <div className="record-related">
-              <RelatedEntities links={detail.links} navigate={navigate} />
+              <RelatedEntities links={detail.links} navigate={navigate} direct={isTask} />
               {record && <div className="detail"><SimilarRecords key={record.key} recordKey={record.key}
                 token={token} navigate={navigate} onUnauthorized={onUnauthorized} /></div>}
             </div>

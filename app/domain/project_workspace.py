@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
 from app.domain.architecture import EntityName, GitCommit, TaskStatus
 from app.domain.execution_usage import ExecutionUsage
@@ -129,6 +129,7 @@ class VerificationCheck(BaseModel):
 
 class TaskCommitEvidence(TaskCommit):
     repository_name: str
+    implementation_adr_names: dict[MemoryKey, EntityName] = Field(default_factory=dict)
     capture_status: Literal["linked", "awaiting_capture", "unlinked"]
     capture_key: MemoryKey | None = None
 
@@ -153,6 +154,30 @@ class TaskCompletionEvidence(BaseModel):
     checks: list[VerificationCheck] = Field(default_factory=list)
     ci_runs: list[TaskCIEvidence] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
+
+
+class TaskHistoryEntry(BaseModel):
+    timestamp: AwareDatetime
+    label: str
+    actor: str | None = None
+
+
+class TaskBlocker(BaseModel):
+    key: MemoryKey
+    name: EntityName
+    status: TaskStatus
+
+
+class TaskWorkspaceDetail(BaseModel):
+    blockers: list[TaskBlocker]
+    unavailable_blockers: bool
+    can_change_state: bool
+    history: list[TaskHistoryEntry]
+    tokens: int
+    attempts_with_usage: int
+    attempts_without_usage: int
+    priced_attempts: int
+    estimated_cost_usd: float
 
 
 class TaskUpdate(BaseModel):

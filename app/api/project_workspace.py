@@ -31,6 +31,7 @@ from app.domain.project_workspace import (
     TaskEdit,
     TaskMove,
     TaskUpdate,
+    TaskWorkspaceDetail,
     WorkDraft,
 )
 
@@ -226,8 +227,8 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
 
     @router.post("/{project}/workspace/tasks/{task}/edit")
     async def edit(project: MemoryKey, task: MemoryKey, data: TaskEdit, request: Request):
-        authorize(project, request, write=True)
-        return await invoke(workspace.edit_task, project, task, data)
+        actor = authorize(project, request, write=True)
+        return await invoke(workspace.edit_task, project, task, data, actor)
 
     @router.post("/{project}/workspace/tasks/{task}/recommend-agent")
     async def recommend(
@@ -239,6 +240,15 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
             return await executor.recommend(record, data.mode)
         except (ArchitectureGraphError, httpx.HTTPError, ValueError, KeyError) as exc:
             raise HTTPException(503, "Could not obtain an eligible agent recommendation") from exc
+
+    @router.get("/{project}/workspace/tasks/{task}/details")
+    async def task_details(project: MemoryKey, task: MemoryKey, request: Request, response: Response) -> TaskWorkspaceDetail:
+        actor = authorize(project, request)
+        access = current_project_access.get()
+        can_write = bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write"))
+        result = await invoke(workspace.task_workspace_detail, project, task, can_write)
+        response.headers["Cache-Control"] = "no-store"
+        return result
 
     @router.get("/{project}/workspace/tasks/{task}/executions")
     async def history(project: MemoryKey, task: MemoryKey, request: Request):

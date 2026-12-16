@@ -529,7 +529,7 @@ class ReviewDetailService:
             if isinstance(entity, (ArchitectureADR, DomainConcept)) and entity.memory_key
             else None
         )
-        detail = self._detail(document, [entity], direct_links=direct_links)
+        detail = self._detail(document, [entity], direct_links=direct_links or isinstance(entity, Task))
         if isinstance(entity, Task) and self.workspace:
             detail.task_completion = self.workspace.task_completion_evidence(entity)
         return detail

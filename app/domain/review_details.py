@@ -71,6 +71,7 @@ class RecordEmbeddingDiagnostics(SearchEmbeddingDiagnostics):
 
 class ReviewEntityDetail(BaseModel):
     task_edit_project_key: MemoryKey | None = None
+    task_project_key: MemoryKey | None = None
     record: ReviewRecord | None = None
     entity: ArchitectureEntity | None = None
     code_location: CodeLocation | None = None
