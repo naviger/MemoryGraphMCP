@@ -3,6 +3,7 @@ import pytest
 
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
+from app.domain.delivery_evidence import ProjectDeliveryEvidence
 from app.domain.project_changes import BranchCleanup
 from app.domain.test_runs import NamedTestResult, TestFailure, TestRun
 from app.services import project_changes
@@ -348,3 +349,60 @@ async def test_commit_adr_only_returns_review_and_decision_without_ci_or_source(
     assert decision.decision == "Keep records for 90 days." and decision.status == "accepted"
     assert decision.implementation[0].url == url and decision.implementation[0].review.reviewer == "reviewer"
     assert brief.source_excerpts == []
+
+
+async def test_engineering_reports_default_branch_only_with_exact_repository_ci(monkeypatch):
+    class Graph:
+        def read_entity(self, key):
+            return Project(key=key, name="Example") if key == "project" else None
+
+        def project_source_repositories(self, project):
+            assert project == "project"
+            return [
+                Repository(key="primary", name="Primary", role="source"),
+                Repository(key="secondary", name="Secondary", role="source", source_revision={
+                    "repository_key": "secondary", "commit": _MERGE, "github_repository": "example/secondary",
+                }),
+                Repository(key="offline", name="Offline", role="source"),
+            ]
+
+        def project_delivery_evidence(self, project):
+            assert project == "project"
+            return ProjectDeliveryEvidence(components=[], unassigned=[], unassigned_count=0)
+
+        def change_test_runs(self, project, repository, commits):
+            assert (project, repository, commits) == ("project", "primary", [_HEAD])
+            return {_HEAD: TestRun(
+                project_key=project, repository_key=repository, commit=_HEAD,
+                run_id="72:1", finished_at=_DATE, status="failed",
+                passed=3, failed=1, skipped=0, failures=[],
+            )}
+
+    requests = []
+
+    def respond(request):
+        assert request.method == "GET" and request.url.params["per_page"] == "1"
+        requests.append(request.url.path)
+        if request.url.path.endswith("/primary/commits"):
+            return httpx.Response(200, json=[{"sha": _HEAD}])
+        return httpx.Response(503)
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(project_changes.httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    targets = [
+        {"name": "Expected", "repository_key": "primary", "components": [{"key": "api", "name": "API"}]},
+        {"name": "Other", "repository_key": "foreign", "components": [{"key": "foreign", "name": "Foreign"}]},
+    ]
+    settings = Settings(_env_file=None, auth_required=False, github_change_repositories="primary=example/primary",
+                        engineering_environments={"project": targets})
+    service = project_changes.ProjectChangesService(settings, Graph())
+    result = await service.engineering("project")
+    assert sorted(requests) == ["/repos/example/primary/commits", "/repos/example/secondary/commits"]
+    primary, secondary, offline = result.repositories
+    assert (primary.head_commit, primary.ci.status, primary.ci.failed) == (_HEAD, "failed", 1)
+    assert secondary.github == "example/secondary" and secondary.head_commit is None and secondary.ci is None
+    assert offline.github is None and offline.head_commit is None
+    assert [env.name for env in result.environments] == ["Expected"]
+    assert result.delivery.components == [] and await service.engineering("unknown") is None

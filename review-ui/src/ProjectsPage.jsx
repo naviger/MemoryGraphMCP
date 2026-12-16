@@ -8,6 +8,7 @@ import ProjectGuidance from './ProjectGuidance.jsx';
 import TrackerOverview from './TrackerOverview.jsx';
 import { InspectorView, PreviewLink } from './RecordInspector.jsx';
 import ProjectChanges from './ProjectChanges.jsx';
+import ProjectEngineering, { engineeringHref } from './ProjectEngineering.jsx';
 import ProjectDeliveryEvidence from './ProjectDeliveryEvidence.jsx';
 import ProjectRuntimeImpact from './ProjectRuntimeImpact.jsx';
 import ProjectEvidenceQueries from './ProjectEvidenceQueries.jsx';
@@ -130,13 +131,14 @@ function RepositoryInventory({ items, renderEntity, navigate, searching }) {
 const GROUPS = {
   Overview: ['Overview'],
   Knowledge: ['Guidance', 'Decisions', 'Memory documents'],
-  Engineering: ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact', 'Saved Evidence Queries'],
+  Engineering: ['Engineering'],
   Insights: ['Effectiveness', 'Token usage', 'Costs', 'Knowledge health', 'Retention Preview'],
-  Timeline: ['Timeline'],
   Review: ['Review'],
 };
 const TABS = Object.keys(GROUPS);
-const LEAVES = Object.values(GROUPS).flat();
+const ENGINEERING_DETAILS = ['Code', 'Source Control', 'Testing', 'Delivery Evidence', 'Runtime Impact',
+  'Saved Evidence Queries', 'Timeline'];
+const LEAVES = [...Object.values(GROUPS).flat(), ...ENGINEERING_DETAILS];
 const tabSlug = (name) => name.toLowerCase().replaceAll(' ', '-');
 
 function projectTab(requested) {
@@ -307,9 +309,6 @@ function Inventory({ project, navigate, searching, tab, setTab, token, onUnautho
         <RepositoryInventory items={code} renderEntity={renderEntity} navigate={navigate} searching={searching} />
         <InventoryGroup title="Cross-project dependencies" items={project.dependencies} renderItem={renderEntity} />
       </>],
-      ['Testing', <ProjectTesting projectKey={project.key} token={token} navigate={navigate}
-        onUnauthorized={onUnauthorized} active={tab === 'Testing'}
-        requestedRun={new URLSearchParams(window.location.search).get('run')} />],
       ['Memory documents', <InventoryGroup title="Memory documents" items={project.documents} open renderItem={(doc) => (
         <>
           <PreviewLink entityKey={doc.key} navigate={navigate}>{doc.title}</PreviewLink>
@@ -323,7 +322,7 @@ function Inventory({ project, navigate, searching, tab, setTab, token, onUnautho
 }
 
 function ProjectSections({ tab, setTab, children }) {
-  const group = TABS.find((name) => GROUPS[name].includes(tab));
+  const group = ENGINEERING_DETAILS.includes(tab) ? 'Engineering' : TABS.find((name) => GROUPS[name].includes(tab));
   const subtabs = GROUPS[group];
   return <>
     <ProjectTabBar options={TABS} active={group} label="Project sections" prefix="project-section"
@@ -351,9 +350,12 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
   const showDelivery = tab === 'Delivery Evidence';
   const showRuntime = tab === 'Runtime Impact';
   const showRetention = tab === 'Retention Preview';
+  const showEngineering = tab === 'Engineering';
+  const showTesting = tab === 'Testing';
   const showOverview = tab === 'Overview';
   const showReview = tab === 'Review';
-  const independentTab = showOverview || showRetention || showSaved || showDelivery || showRuntime || tab === 'Source Control';
+  const independentTab = showOverview || showRetention || showSaved || showDelivery || showRuntime
+    || showEngineering || showTesting || tab === 'Source Control';
 
   useEffect(() => {
     setTab(projectTab(requestedTab));
@@ -398,12 +400,16 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
 
   const current = project?.key === projectKey ? project : null;
   const projectDescription = projects?.find((item) => item.key === projectKey)?.description;
+  const engineeringHome = engineeringHref(projectKey);
   return (
     <InspectorView token={token} navigate={navigate} onUnauthorized={onUnauthorized}>
       <section className={tab === 'Timeline' ? 'project-page project-page-wide' : 'project-page'}>
         <header className="page-heading"><div><div className="heading-with-help"><h1>Project Overview</h1><ContextHelp topic={projectHelpTopics[tab]} /></div>
           <p>Manage project work and explore its architectural memory.</p></div></header>
         {!projectKey && <p className="muted">Choose a project in the top bar to browse its inventory.</p>}
+        {projectKey && ENGINEERING_DETAILS.includes(tab) && <p>
+          <a href={engineeringHome} onClick={(event) => navigate(event, engineeringHome)}>Back to Engineering</a>
+        </p>}
         {tab !== 'Timeline' && !independentTab && <form className="detail ask-form" onSubmit={(event) => {
           event.preventDefault();
           setFilters({ query: query.trim(), asOf: new FormData(event.currentTarget).get('as_of') });
@@ -433,7 +439,11 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
               </a>}
             </div>}
             <div className="project-inventory"><ProjectSections tab={tab} setTab={selectTab}>
-              {showReview ? <>
+              {showEngineering ? <ProjectEngineering key={projectKey} projectKey={projectKey} token={token}
+                navigate={navigate} onUnauthorized={onUnauthorized} /> : showTesting ?
+                <ProjectTesting key={projectKey} projectKey={projectKey} token={token} navigate={navigate}
+                  onUnauthorized={onUnauthorized} active requestedRun={new URLSearchParams(window.location.search).get('run')} />
+                : showReview ? <>
                 {error && <p role="alert" className="status error">Entity names and editing are unavailable. {error}</p>}
                 <ProjectReview key={projectKey} projectKey={projectKey} entities={current?.entities}
                   asOf={filters.asOf} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
@@ -449,6 +459,7 @@ export function ProjectsPage({ projectKey, projectName, projects, token, navigat
                 : showSaved ? <ProjectEvidenceQueries key={projectKey} projectKey={projectKey} token={token}
                 query={savedScope.query} revision={savedScope.revision} onScope={selectSavedScope}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} projects={projects} token={token}
+                environment={new URLSearchParams(window.location.search).get('environment')}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showRuntime ? <ProjectRuntimeImpact key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} active />}

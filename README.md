@@ -1005,9 +1005,24 @@ question mark beside a screen or project tab heading for a short explanation,
 then choose **More** to open the matching guide. The graph metamodel guide
 shows the node and relationship types supported by the running API.
 
+### Current Engineering state
+
+Open a project’s **Engineering** tab to see each source repository’s default-branch
+revision and exact-commit CI result. Deployment environments show their target
+revision, the last verified revision for each component, and a link to the receipt.
+Details such as Change Review, test history, and runtime impact open from that page.
+
+Set `MGMCP_ENGINEERING_ENVIRONMENTS` to a JSON object keyed by project to declare
+the expected environments, source repositories, and components. Environment names
+must match the names in deployment receipts. The target is the linked repository’s
+default branch. A recorded environment without a declaration continues to appear with
+no target configured. For the regular local install, deploy with
+`--engineering-environments deploy/local-engineering-environments.json` to configure
+the MemoryGraphMCP and Sextant environments. Later deploys preserve that configuration.
+
 ### Deployment receipts
 
-Projects → Engineering → Delivery Evidence shows the latest verified receipt for each
+From Projects → Engineering, open the deployment evidence link. It shows the latest verified receipt for each
 component and environment, with exact-commit CI evidence. Record separate environments
 when multiple stacks run concurrently. A receipt records what passed verification at the
 capture time.
@@ -1062,7 +1077,7 @@ presence in the catalog. Use a security advisory to determine affected versions.
 
 ### Runtime impact
 
-Projects → Engineering → Runtime Impact traces recorded runtime dependencies in both
+The Runtime Impact links in Projects → Engineering trace recorded runtime dependencies in both
 directions within the project. A direct dependent uses the selected component. A
 downstream dependent reaches it through one or more intermediate components. Dependency
 paths describe potential impact. Runtime health and incident evidence come from

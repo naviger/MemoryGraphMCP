@@ -35,6 +35,7 @@ from app.domain.project_changes import (
     ProjectChange,
     ProjectChanges,
 )
+from app.domain.engineering import EngineeringRepository, ProjectEngineering
 from app.domain.security_evidence import POLICY_PATH, SecurityPolicy, matched_paths
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.services.context_package import decision_parts
@@ -69,12 +70,53 @@ class ProjectChangesService:
                 and node.key == self.settings.ci_repository_key
             ):
                 slug = self.settings.ci_github_repository
+            if not slug and node.source_revision:
+                slug = node.source_revision.github_repository
             repositories.append(ChangeRepository(
                 key=node.key,
                 name=node.name,
                 github=slug if isinstance(slug, str) and _SLUG.fullmatch(slug) else None,
             ))
         return repositories
+
+    async def engineering(self, project: str) -> ProjectEngineering | None:
+        repositories = await anyio.to_thread.run_sync(self._repositories, project)
+        if repositories is None:
+            return None
+        delivery = await anyio.to_thread.run_sync(self.graph.project_delivery_evidence, project)
+        if delivery is None:
+            return None
+        token = self.settings.ci_github_read_token
+        headers = {"Accept": "application/vnd.github+json"}
+        if token and token.get_secret_value():
+            headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+
+        limiter = asyncio.Semaphore(4)
+        async with httpx.AsyncClient(base_url="https://api.github.com/repos/", headers=headers, timeout=5) as github:
+            async def read(repo):
+                async with limiter:
+                    commit = await self._default_branch_head(github, repo.github) if repo.github else None
+                    ci = None
+                    if commit:
+                        runs = await anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit])
+                        _, ci = self._recorded_ci(project, repo, commit, runs)
+                    return EngineeringRepository(**repo.model_dump(), head_commit=commit, ci=ci)
+
+            current = await asyncio.gather(*(read(repo) for repo in repositories))
+        repository_keys = {repo.key for repo in repositories}
+        environments = [env for env in self.settings.engineering_environments.get(project, [])
+                        if env.repository_key in repository_keys]
+        return ProjectEngineering(repositories=current, environments=environments, delivery=delivery)
+
+    @staticmethod
+    async def _default_branch_head(github, slug):
+        try:
+            response = await github.get(f"{slug}/commits", params={"per_page": 1})
+            response.raise_for_status()
+            commit = response.json()[0]["sha"]
+            return commit if isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit) else None
+        except (httpx.HTTPError, ValueError, IndexError, KeyError, TypeError):
+            return None
 
     async def history(
         self, project: str, view: ChangeView, repository: str | None,

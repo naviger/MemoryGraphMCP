@@ -37,6 +37,7 @@ from app.domain.context_usage import (
     UsageSummary,
 )
 from app.domain.delivery_evidence import ProjectDeliveryEvidence
+from app.domain.engineering import ProjectEngineering
 from app.domain.evidence_queries import ObservationSubjects
 from app.domain.exceptions import ADRError, ArchitectureGraphError, RevalidationError
 from app.domain.models import (
@@ -351,6 +352,16 @@ def build_review_router(
         result = await details.get_project_runtime_impact(key, component_key)
         if result is None:
             raise HTTPException(404, "Project or runtime component not found")
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+    @router.get("/projects/{key}/engineering")
+    async def get_project_engineering(key: MemoryKey, response: Response) -> ProjectEngineering:
+        if changes is None:
+            raise HTTPException(503, "Project Engineering is unavailable")
+        result = await changes.engineering(key)
+        if result is None:
+            raise HTTPException(404, "Project not found")
         response.headers["Cache-Control"] = "no-store"
         return result
 

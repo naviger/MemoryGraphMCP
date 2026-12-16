@@ -1,0 +1,22 @@
+{
+  "230a0395ec1b86f503063b1e1dfdf9503e9309c5eb6054046fcc5e1cc566f97a": [
+    {
+      "name": "Regular local stack",
+      "repository_key": "22ff8eb6a086f50d06021f014443eead7f63fed926225e09ec553e7d466c963f",
+      "components": [
+        {"key": "6b39bc5684e475644e2c1e06a0106ae33f82e40d5b9e53056b57495e5c922a58", "name": "MemoryGraphMCP API"},
+        {"key": "b5f39da95398a80991ef1d00d7f19b3b58fef348645d9293d63bdb366cb6f416", "name": "Review UI"}
+      ]
+    }
+  ],
+  "9eb64f197c317ef80179dcd1dbfa7ba7be329c7f0e2dc1b9233c978fae13f203": [
+    {
+      "name": "Isolated local main",
+      "repository_key": "a8c088ddcc68b645c37d84475cc35bab377ca4b7d5d29d6e01b23f9898982709",
+      "components": [
+        {"key": "3b501e34c7d90f152b51bad19f932baa3ea0035853663e4e9cb0a7bc3f19bce8", "name": "Sextant API"},
+        {"key": "4364979b6489223ba116bfefdfa1b9bbc0f8860e52d293a2e86ce2f8713d5543", "name": "Sextant Web App"}
+      ]
+    }
+  ]
+}
