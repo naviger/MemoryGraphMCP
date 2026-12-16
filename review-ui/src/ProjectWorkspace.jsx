@@ -203,12 +203,28 @@ export function TaskExecutionHistory({ task, send, close, navigate }) {
   const [now, setNow] = useState(Date.now);
   const [error, setError] = useState('');
   const path = `/workspace/tasks/${encodeURIComponent(task.key)}/executions`;
-  const reload = useCallback(() => send(path).then((result) => { setJobs(result); setError(''); }).catch((err) => setError(err.message)), [path, send]);
   useEffect(() => {
-    reload();
-    const timer = window.setInterval(reload, 3000);
-    return () => window.clearInterval(timer);
-  }, [reload]);
+    let disposed = false;
+    let timer;
+    async function load() {
+      try {
+        const result = await send(path);
+        if (!disposed) {
+          setJobs(result);
+          setError('');
+        }
+      } catch (err) {
+        if (!disposed) setError(err.message);
+      } finally {
+        if (!disposed) timer = window.setTimeout(load, 3000);
+      }
+    }
+    load();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [path, send]);
   const active = (jobs || []).some((job) => ACTIVE.includes(job.state));
   useEffect(() => {
     if (!active) return;

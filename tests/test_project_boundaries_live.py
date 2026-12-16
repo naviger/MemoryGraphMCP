@@ -274,7 +274,7 @@ def test_workspace_can_create_and_link_github_issues(application_module, live_pr
         }
 
 
-def test_workspace_lists_scoped_task_blockers(application_module, live_projects):
+def test_workspace_lists_scoped_task_blockers(application_module, live_projects, monkeypatch):
     from app.domain.architecture import ArchitectureADR, ArchitectureLink, Execution
 
     settings, workspace, tasks = live_projects
@@ -307,6 +307,14 @@ def test_workspace_lists_scoped_task_blockers(application_module, live_projects)
     )
     with workspace.graph._transaction() as transaction:
         workspace.put(transaction, execution)
+
+    entities = ProjectWorkspaceRepository.entities
+
+    def lightweight(repository, project, include_details=True):
+        assert include_details is False, "Task reads should use lightweight project membership"
+        return entities(repository, project, include_details)
+
+    monkeypatch.setattr(ProjectWorkspaceRepository, "entities", lightweight)
     reader = headers_for(settings, "reader", "read")
     with TestClient(application_module.create_application(settings)) as client:
         response = client.get("/api/review/projects/alpha/workspace", headers=reader)
@@ -336,6 +344,9 @@ def test_workspace_lists_scoped_task_blockers(application_module, live_projects)
         assert changed["history"][0]["label"] == "State changed to In progress"
         entity = client.get(f"/api/review/entities/{task.key}", headers=reader).json()
         assert entity["task_project_key"] == "alpha"
+        executions = client.get(update + "/executions", headers=reader)
+        assert executions.status_code == 200
+        assert [item["key"] for item in executions.json()] == ["cost-fixture"]
         assert all(link["key"] != "project-decision" for link in entity["links"])
 
 

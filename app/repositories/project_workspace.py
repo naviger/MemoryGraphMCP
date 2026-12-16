@@ -98,7 +98,8 @@ class ProjectWorkspaceRepository:
 
     def task(self, project, key):
         if not any(
-            node.key == key and node.entity_type == "Task" for node in self.entities(project)
+            node.key == key and node.entity_type == "Task"
+            for node in self.entities(project, include_details=False)
         ):
             raise ArchitectureGraphError("Task is outside this project")
         task = self.graph.read_entity(key)
