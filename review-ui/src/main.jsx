@@ -1,4 +1,4 @@
-import AgentSettings from './AgentSettings.jsx';
+import AgentSettings, { projectGuidanceHref } from './AgentSettings.jsx';
 import {
   Activity, BarChart3, CalendarClock, CheckCircle2, ChevronLeft, ChevronRight, CircleAlert, CircleHelp, FolderKanban, GitPullRequest,
   House, KeyRound, MessageCircleQuestion, Network, RefreshCw, Search, ShieldCheck,
@@ -118,7 +118,9 @@ function detailLocation() {
   if (/^\/search\/?$/.test(window.location.pathname)) return { destination: 'search' };
   const help = window.location.pathname.match(/^\/help(?:\/([a-z0-9-]+))?\/?$/);
   if (help) return { destination: 'help', key: help[1] };
-  if (window.location.pathname.replace(/\/$/, '') === '/agent-settings') return { destination: 'agent-settings' };
+  if (window.location.pathname.replace(/\/$/, '') === '/agent-settings') {
+    return { destination: 'agent-settings', tab: new URLSearchParams(window.location.search).get('tab') };
+  }
   if (/^\/global-guidance\/?$/.test(window.location.pathname)) return { destination: 'global-guidance' };
   if (/^\/token-usage\/?$/.test(window.location.pathname)) return { destination: 'token-usage' };
   if (/^\/effectiveness\/?$/.test(window.location.pathname)) return { destination: 'effectiveness' };
@@ -152,6 +154,9 @@ function readNavigation() {
   const projectKey = (route?.destination === 'projects' && route.key)
     || (params.has('project') ? params.get('project') : sessionStorage.getItem(PROJECT_SCOPE_STORAGE))
     || '';
+  if (route?.destination === 'projects' && route.tab?.toLowerCase() === 'guidance') {
+    return { route: { destination: 'agent-settings', tab: 'project-guidance', legacyGuidance: true }, projectKey };
+  }
   return { route, projectKey };
 }
 
@@ -206,7 +211,8 @@ function App() {
 
   useEffect(() => {
     sessionStorage.setItem(PROJECT_SCOPE_STORAGE, projectKey);
-  }, [projectKey]);
+    if (route?.legacyGuidance) window.history.replaceState(window.history.state, '', projectGuidanceHref(projectKey));
+  }, [projectKey, route?.legacyGuidance]);
 
   useEffect(() => {
     const initial = new URL(window.location.href);
@@ -277,7 +283,9 @@ function App() {
     const tab = new URLSearchParams(window.location.search).get('tab');
     const path = route?.destination === 'projects'
       ? tab ? `/projects?tab=${encodeURIComponent(tab)}` : '/projects'
-      : route?.destination === 'graph' ? '/graph' : window.location.pathname;
+      : route?.destination === 'graph' ? '/graph'
+        : route?.destination === 'agent-settings' && route.tab === 'project-guidance'
+          ? projectGuidanceHref(key) : window.location.pathname;
     setOffsets(INITIAL_OFFSETS);
     setSelection({ validations: null, conflicts: null });
     setGraphTarget(route?.destination === 'graph' ? '' : null);
@@ -461,7 +469,7 @@ function App() {
                 <ShieldCheck size={18} aria-hidden="true" /> Global Guidance
               </a>
             )}
-            {session?.role === 'admin' && <a href="/agent-settings"
+            {session && <a href={`/agent-settings?project=${encodeURIComponent(projectKey)}`}
               className={route?.destination === 'agent-settings' ? 'nav-item active' : 'nav-item'}
               aria-current={route?.destination === 'agent-settings' ? 'page' : undefined}
               onClick={(event) => navigate(event, '/agent-settings')}>
@@ -511,9 +519,9 @@ function App() {
           )}
           {route?.destination === 'help' && <HelpPage topicKey={route.key} projectKey={projectKey}
             navigate={navigate} token={token} signedIn={Boolean(session)} onUnauthorized={expireSession} />}
-          {session && route?.destination === 'agent-settings' && (session.role === 'admin'
-            ? <AgentSettings token={token} onUnauthorized={expireSession} />
-            : <p role="alert">Administrator access is required.</p>)}
+          {session && route?.destination === 'agent-settings' && <AgentSettings
+            token={token} onUnauthorized={expireSession} projectKey={projectKey} projectName={projectName}
+            canManageAgents={session.role === 'admin'} tab={route.tab} navigate={navigate} />}
           {session && route?.destination === 'global-guidance' && <>
             <header className="page-heading"><div>
               <div className="heading-with-help"><h1>Global Guidance</h1><ContextHelp topic="guidance" /></div>

@@ -11,7 +11,7 @@ function Published({ entry }) {
   </>;
 }
 
-export default function ProjectGuidance({ projectKey, token, active, onUnauthorized, global = false }) {
+export default function ProjectGuidance({ projectKey, projectName, token, active, onUnauthorized, global = false }) {
   const [data, setData] = useState(null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -78,7 +78,7 @@ export default function ProjectGuidance({ projectKey, token, active, onUnauthori
 
   const dirty = data && text.trim() !== (data.draft?.text ?? data.published?.text ?? '');
   return <section className="detail" aria-busy={busy}>
-    {!global && <h3>Project Guidance</h3>}
+    {!global && <h3>Project Guidance{projectName ? ` · ${projectName}` : ''}</h3>}
     {busy && <p role="status">Working…</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <div role="alert">
