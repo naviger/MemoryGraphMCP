@@ -455,6 +455,15 @@ class ProjectWorkspaceRepository:
             previous = nodes.get(key)
             if previous:
                 deployment = Deployment.model_validate(previous)
+                observed = {item.component_key: item for item in components}
+                for item in deployment.component_receipts:
+                    inventory = observed[item.component_key].inventory
+                    if inventory is None:
+                        continue
+                    if item.inventory and item.inventory.sbom_sha256 != inventory.sbom_sha256:
+                        raise ArchitectureGraphError("This receipt already has a different SBOM for that image")
+                    if item.inventory is None:
+                        item.inventory = inventory
             self.graph.put_delivery_node(tx, deployment, repository, deployment.verified_at)
             for item in components:
                 self.link(tx, deployment.key, item.component_key, "deploys", deployment.verified_at)

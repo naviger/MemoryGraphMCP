@@ -75,6 +75,8 @@ def build_mcp_server(
                 "For a missing claim, retry with a known path or use read_source_excerpts for known lines. Use Git if those paths cannot supply the needed evidence or to inspect local changes. "
                 "For project records use search_project_passages, get_exact_commit_ci, get_deployment_receipts, or get_commit_adr_evidence as appropriate. "
                 "Use get_change_evidence for a combined change brief. "
+                "Use get_change_security_guidance for commit-pinned security rules and named tests at planned paths, "
+                "and find_deployed_package for SBOM evidence in recorded deployments. "
                 "Use build_context_package for compact, question-specific graph evidence. "
                 "For graph-assisted answers, use prepare_context_excerpts. Submit exact supporting quotes with their excerpt IDs "
                 "as claims to finalize_context_excerpts with the context ID and same query. Verify implementation in the pinned "

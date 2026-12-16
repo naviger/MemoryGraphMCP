@@ -1032,6 +1032,34 @@ For the MemoryGraphMCP local deploy command, add `--receipt-scope PROJECT_KEY SO
 to collect the API and Review UI receipt after verification. A failed receipt leaves
 the verified rollout running and can be retried with the collector.
 
+### Security evidence
+
+Change Review reads [the security policy](.github/security-evidence.json) from the
+reviewed commit and matches its path patterns to changed files, including original
+paths for renames. Agents can query the same policy before editing with the
+`get_change_security_guidance` MCP tool. Name the project, repository, full commit,
+and planned paths. Use a trusted base revision when deciding how to review changes
+to the policy itself. Named test results come from imported CI for the exact commit.
+
+Add a security decision to the policy in a reviewed PR. Record the matching paths,
+rationale, owner, effective date, an approval link, and the package URL when relevant.
+Set an exclusive expiration date for exceptions. Change Review shows the decision
+status as of the selected date. A path match identifies related decisions for review.
+
+Delivery Evidence can look up Package URLs in imported SBOMs. Use a Package URL such
+as `pkg:pypi/fastapi` for any recorded version or append `@VERSION` for a specific
+version. The `find_deployed_package` MCP tool queries multiple authorized projects in
+one call. Both paths use the latest recorded receipt for each component and environment.
+A deploy without an inventory appears as unknown even if a previous deployment had one.
+
+To import an inventory, have a trusted operator scan the running container's image ID
+with [Syft](https://github.com/anchore/syft) and retain the original Syft JSON artifact.
+Pass `--sbom CONTAINER SYFT_JSON` and optionally `--sbom-url CONTAINER ARTIFACT_URL`
+to the deployment receipt collector. The collector checks the SBOM's image ID against
+the running container and records the artifact's SHA-256 and package identifiers.
+You can replay a receipt to add its first inventory. The result records package
+presence in the catalog. Use a security advisory to determine affected versions.
+
 ### Runtime impact
 
 Projects → Engineering → Runtime Impact traces recorded runtime dependencies in both

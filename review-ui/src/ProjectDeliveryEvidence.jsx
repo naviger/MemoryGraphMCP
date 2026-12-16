@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { reviewRequest } from './api.js';
+import PackageExposure from './PackageExposure.jsx';
 import { PreviewLink } from './RecordInspector.jsx';
 
 const status = {
@@ -65,7 +66,7 @@ function EvidenceTable({ entries, firstColumn, navigate, testingUrl }) {
   </div>;
 }
 
-export default function ProjectDeliveryEvidence({ projectKey, token, navigate, onUnauthorized }) {
+export default function ProjectDeliveryEvidence({ projectKey, projects, token, navigate, onUnauthorized }) {
   const [result, setResult] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -115,5 +116,6 @@ export default function ProjectDeliveryEvidence({ projectKey, token, navigate, o
         key: evidence.deployment.key, name: evidence.deployment.name, evidence,
       }))} />
     </>}
+    <PackageExposure key={projectKey} projectKey={projectKey} projects={projects} token={token} navigate={navigate} onUnauthorized={onUnauthorized} />
   </section>;
 }

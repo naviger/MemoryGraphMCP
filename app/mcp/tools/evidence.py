@@ -13,6 +13,8 @@ from app.auth.project_access import current_project_access
 from app.domain.architecture import Project
 from app.domain.keys import MemoryKey
 from app.domain.project_changes import CommitSHA, SourceExcerptTarget
+from app.domain.security_evidence import PackageURL, RepositoryPath
+from app.services.security_evidence import package_exposure
 from app.mcp.tools.context_usage import request_or_none
 from app.services.token_usage import document_baseline, retrieval_comparison
 
@@ -136,6 +138,42 @@ def _adr_reference(decision):
 
 
 def register_evidence_tools(mcp, changes, usage):
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def get_change_security_guidance(
+        project_key: MemoryKey, repository_key: MemoryKey, commit: CommitSHA,
+        paths: Annotated[list[RepositoryPath], Field(min_length=1, max_length=100)],
+        as_of: date | None = None,
+    ):
+        """Read commit-pinned security rules and decisions for planned files and check exact-commit named tests."""
+        _authorize(project_key)
+        try:
+            result = await changes.security_guidance(project_key, repository_key, commit, paths, as_of)
+        except LookupError as exc:
+            raise ToolError(str(exc)) from exc
+        return result.model_dump(mode="json")
+
+    @mcp.tool(annotations={"readOnlyHint": True})
+    async def find_deployed_package(
+        project_keys: Annotated[list[MemoryKey], Field(min_length=1, max_length=20)], package: PackageURL,
+    ):
+        """Look up a Package URL across authorized projects' latest recorded deployments per environment."""
+        projects = list(dict.fromkeys(project_keys))
+        for project in projects:
+            _authorize(project)
+
+        def read():
+            results = []
+            for project in projects:
+                delivery = changes.graph.project_delivery_evidence(project, include_inventory=True)
+                if delivery is None:
+                    raise ToolError("Project not found")
+                results.append({"project_key": project, "components": [
+                    item.model_dump(mode="json") for item in package_exposure(project, delivery, package)
+                ], "unassigned_deployments": delivery.unassigned_count})
+            return {"package": package, "projects": results}
+
+        return await anyio.to_thread.run_sync(read)
+
     @mcp.tool
     async def search_project_passages(project_key: MemoryKey, question: Question,
                                       as_of: date | None = None,

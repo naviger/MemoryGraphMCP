@@ -49,6 +49,7 @@ from app.repositories.architecture_protocol import ArchitectureRepository
 from app.repositories.protocol import MemoryRepository
 from app.repositories.project_workspace import ProjectWorkspaceRepository
 from app.domain.project_timeline import ARCHITECTURE_KINDS, ProjectTimeline, ProjectTimelineQuery
+from app.services.security_evidence import package_exposure
 
 _LINK_TYPES: list[EntityType] = ["ADR", "Service", "SourceFile", "TestSuite"]
 
@@ -264,6 +265,16 @@ class ReviewDetailService:
             return None
         operation = self.architecture.project_delivery_evidence
         return await anyio.to_thread.run_sync(operation, key, revision)
+
+    async def get_package_exposure(self, project: str, package: str):
+        if self.architecture is None:
+            return None
+
+        def read():
+            delivery = self.architecture.project_delivery_evidence(project, include_inventory=True)
+            return None if delivery is None else package_exposure(project, delivery, package)
+
+        return await anyio.to_thread.run_sync(read)
 
     async def get_rule_evidence(
         self, project: str, key: str, repository: str | None, commit: GitCommit | None, can_attach: bool, record: bool = False,

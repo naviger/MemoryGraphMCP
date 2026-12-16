@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { scopedEvidenceHref } from './evidenceLinks.js';
+import ChangeSecurityEvidence from './ChangeSecurityEvidence.jsx';
 import { PreviewLink } from './RecordInspector.jsx';
 
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -131,6 +132,7 @@ export default function ChangeReview({ projectKey, selection, token, navigate, o
     {data && <>
       <p>{data.repository.name} · Reviewed commit <code>{data.commit}</code></p>
       <p><a href={savedQueries} onClick={(event) => navigate(event, savedQueries)}>Open saved evidence queries for this commit</a></p>
+      <ChangeSecurityEvidence evidence={data.security} />
       {data.evidence_brief && <EvidenceBrief brief={data.evidence_brief} projectKey={projectKey} navigate={navigate} />}
       <section>
         <h4>CI for this exact commit</h4>

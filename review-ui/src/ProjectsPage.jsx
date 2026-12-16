@@ -344,7 +344,7 @@ function ProjectSections({ tab, setTab, children }) {
   </>;
 }
 
-export function ProjectsPage({ projectKey, projectName, token, navigate, onUnauthorized, requestedTab, requestedQuery, requestedRevision, canReviewRetention }) {
+export function ProjectsPage({ projectKey, projectName, projects, token, navigate, onUnauthorized, requestedTab, requestedQuery, requestedRevision, canReviewRetention }) {
   const [project, setProject] = useState(null);
   const [error, setError] = useState('');
   const [tab, setTab] = useState(() => projectTab(requestedTab));
@@ -431,7 +431,7 @@ export function ProjectsPage({ projectKey, projectName, token, navigate, onUnaut
                 : <p>Project retention preview requires administrator access.</p>)
                 : showSaved ? <ProjectEvidenceQueries key={projectKey} projectKey={projectKey} token={token}
                 query={savedScope.query} revision={savedScope.revision} onScope={selectSavedScope}
-                navigate={navigate} onUnauthorized={onUnauthorized} /> : showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} token={token}
+                navigate={navigate} onUnauthorized={onUnauthorized} /> : showDelivery ? <ProjectDeliveryEvidence key={projectKey} projectKey={projectKey} projects={projects} token={token}
                 navigate={navigate} onUnauthorized={onUnauthorized} /> : showRuntime ? <ProjectRuntimeImpact key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} /> : <ProjectChanges key={projectKey}
                 projectKey={projectKey} token={token} navigate={navigate} onUnauthorized={onUnauthorized} active />}

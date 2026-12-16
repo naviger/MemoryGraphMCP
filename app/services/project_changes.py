@@ -2,14 +2,15 @@
 
 import asyncio
 import re
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote
 
 import anyio
 import httpx
+from pydantic import ValidationError
 
-from app.services.source_excerpts import read_source, targeted_excerpts, targeted_path, verified_excerpts
+from app.services.source_excerpts import read_published_sources, read_source, targeted_excerpts, targeted_path, verified_excerpts
 from app.services.changed_lines import capture_index, ranked_ranges
 from app.services.commit_source_search import search_published_commit
 from app.config.settings import Settings
@@ -25,12 +26,16 @@ from app.domain.project_changes import (
     NamedTestEvidence,
     ChangeFile,
     ChangeReview,
+    ChangeSecurityDecision,
+    ChangeSecurityEvidence,
+    ChangeSecurityRule,
     ExactChangeCI,
     ChangeRepository,
     ChangeView,
     ProjectChange,
     ProjectChanges,
 )
+from app.domain.security_evidence import POLICY_PATH, SecurityPolicy, matched_paths
 from app.repositories.architecture_protocol import ArchitectureRepository
 from app.services.context_package import decision_parts
 from app.services.github_history import read_files
@@ -137,15 +142,63 @@ class ProjectChangesService:
                     files = [ChangeFile.model_validate(item.model_dump()) for item in response.files]
                     source, partial = "github", response.truncated
         paths = sorted({path for item in files for path in (item.path, item.previous_path) if path})
-        impact, runs = await asyncio.gather(
+        impact, runs, policy = await asyncio.gather(
             anyio.to_thread.run_sync(self.graph.change_impact, project, repo.key, paths),
             anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit]),
+            self._security_policy(repo, commit),
         )
         ci, brief = await self._evidence(project, repo, commit, question, as_of, test_name, runs)
         if brief is not None:
             brief.changed_lines, brief.source_excerpts = await self._locations(repo, commit, question, captured_files, capture_partial)
+        run, _ = self._recorded_ci(project, repo, commit, runs)
+        security = self._security_evidence(policy, paths, run, source != "unavailable" and not partial,
+                                           as_of or datetime.now(UTC).date())
         return ChangeReview(commit=commit, repository=repo, file_source=source, files=files,
-                            files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief)
+                            files_truncated=partial, impact=impact, exact_ci=ci, evidence_brief=brief,
+                            security=security)
+
+    async def _security_policy(self, repo, commit):
+        slug = await self._github_slug(repo)
+        if not slug:
+            return None, None
+        files = await read_published_sources(slug, commit, [POLICY_PATH], self.settings.ci_github_read_token)
+        return files[POLICY_PATH], f"https://github.com/{slug}/blob/{commit}/{POLICY_PATH}"
+
+    async def security_guidance(self, project, repository, commit, paths, as_of=None):
+        repo = await self._review_repository(project, repository)
+        if repo is None:
+            raise LookupError("Project not found")
+        policy, runs = await asyncio.gather(
+            self._security_policy(repo, commit),
+            anyio.to_thread.run_sync(self.graph.change_test_runs, project, repo.key, [commit]),
+        )
+        run, _ = self._recorded_ci(project, repo, commit, runs)
+        # An agent supplies candidate paths, which may be only a subset of its eventual change.
+        return self._security_evidence(policy, sorted(set(paths)), run, False, as_of or datetime.now(UTC).date())
+
+    def _security_evidence(self, source, paths, run, files_complete, as_of):
+        raw, url = source
+        status = dict(files_complete=files_complete, policy_changed=POLICY_PATH in paths)
+        if raw is None:
+            return ChangeSecurityEvidence(status="unavailable", **status)
+        try:
+            policy = SecurityPolicy.model_validate_json(raw)
+        except ValidationError:
+            return ChangeSecurityEvidence(status="invalid", source_url=url, **status)
+        rules = []
+        decisions = []
+        for rule in policy.rules:
+            if matched := matched_paths(rule.paths, paths):
+                tests = [self._named_test(run, test) for test in rule.tests]
+                rules.append(ChangeSecurityRule(**rule.model_dump(), matched_paths=matched, test_evidence=tests))
+        for decision in policy.decisions:
+            if matched := matched_paths(decision.paths, paths):
+                state = "upcoming" if as_of < decision.effective_on else "active"
+                if decision.expires_on and as_of >= decision.expires_on:
+                    state = "expired"
+                decisions.append(ChangeSecurityDecision(**decision.model_dump(), matched_paths=matched, status=state))
+        return ChangeSecurityEvidence(status="available", source_url=url, **status,
+                                      rules=rules, decisions=decisions)
 
     async def _review_repository(self, project, repository):
         repos = await anyio.to_thread.run_sync(self._repositories, project)

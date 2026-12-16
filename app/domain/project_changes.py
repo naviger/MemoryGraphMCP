@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, Field, StringConstraints, model_validator
 
 from app.domain.project_guidance import GuidanceRevisionEvidence
+from app.domain.security_evidence import SecurityDecision, SecurityRule
 
 CommitSHA = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 ChangeView = Literal["pulls", "commits"]
@@ -141,6 +142,25 @@ class ChangeEvidenceBrief(BaseModel):
     named_test: NamedTestEvidence | None = None
 
 
+class ChangeSecurityRule(SecurityRule):
+    matched_paths: list[str]
+    test_evidence: list[NamedTestEvidence]
+
+
+class ChangeSecurityDecision(SecurityDecision):
+    matched_paths: list[str]
+    status: Literal["active", "expired", "upcoming"]
+
+
+class ChangeSecurityEvidence(BaseModel):
+    status: Literal["available", "unavailable", "invalid"]
+    source_url: str | None = None
+    files_complete: bool
+    policy_changed: bool = False
+    rules: list[ChangeSecurityRule] = Field(default_factory=list)
+    decisions: list[ChangeSecurityDecision] = Field(default_factory=list)
+
+
 class ChangeReview(BaseModel):
     commit: CommitSHA
     repository: ChangeRepository
@@ -150,3 +170,4 @@ class ChangeReview(BaseModel):
     impact: ChangeImpact
     exact_ci: ExactChangeCI | None = None
     evidence_brief: ChangeEvidenceBrief | None = None
+    security: ChangeSecurityEvidence | None = None
