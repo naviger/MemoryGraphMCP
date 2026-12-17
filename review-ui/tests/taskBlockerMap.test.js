@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blockerImpact, forwardConnectorPath, indexTaskBlockers, layoutBlockerImpact } from '../src/taskBlockerMap.js';
+import { blockerImpact, forwardConnectorPath, indexTaskBlockers, layoutTaskDependencies } from '../src/taskBlockerMap.js';
 
 const task = (key, status = 'open') => ({ key, status });
 
@@ -60,7 +60,7 @@ test('lays out every acyclic link left to right even with a shortcut to a later 
   });
   const impact = blockerImpact(index, 'contract');
   assert.equal(impact.distance.get('delivery'), 1);
-  const { columns, forward, circular } = layoutBlockerImpact(impact);
+  const { columns, forward, circular } = layoutTaskDependencies(index);
   assert.deepEqual([...columns.entries()].sort(), [
     ['contract', 0], ['delivery', 3], ['implementation', 1], ['integration', 2],
   ]);
@@ -76,7 +76,7 @@ test('leaves cycle-closing edges in the prerequisite data and out of the drawing
     c: { keys: ['b'] },
     d: { keys: ['a', 'c'] },
   });
-  const { columns, forward, circular } = layoutBlockerImpact(blockerImpact(index, 'a'));
+  const { columns, forward, circular } = layoutTaskDependencies(index);
   assert.deepEqual(circular, [{ source: 'c', target: 'a' }]);
   assert.equal(forward.length, 4);
   assert.ok(forward.every(({ source, target }) => columns.get(source) < columns.get(target)));
@@ -84,8 +84,27 @@ test('leaves cycle-closing edges in the prerequisite data and out of the drawing
 });
 
 
-test('routes a shortcut above intervening cards without reversing direction', () => {
-  const path = forwardConnectorPath(226, 31, 556, 31, -20);
-  assert.equal(path, 'M 226 31 C 235 31 235 -20 244 -20 L 538 -20 C 547 -20 547 31 556 31');
-  assert.equal(forwardConnectorPath(226, 31, 278, 80), 'M 226 31 L 278 80');
+test('keeps all active components and preserves task order within each column', () => {
+  const index = indexTaskBlockers([
+    task('second-chain-dependent'), task('unlinked'), task('first-chain-blocker'),
+    task('second-chain-blocker', 'in_progress'), task('first-chain-dependent'),
+    task('finished', 'done'), task('cancelled', 'cancelled'),
+  ], {
+    'second-chain-dependent': { keys: ['second-chain-blocker'] },
+    'first-chain-dependent': { keys: ['first-chain-blocker'] },
+  });
+  const { columns, forward } = layoutTaskDependencies(index);
+  assert.deepEqual([...columns], [
+    ['second-chain-dependent', 1], ['unlinked', 0], ['first-chain-blocker', 0],
+    ['second-chain-blocker', 0], ['first-chain-dependent', 1],
+  ]);
+  assert.equal(forward.length, 2);
+});
+
+test('routes orthogonally from border to border without reversing direction', () => {
+  assert.equal(forwardConnectorPath(226, 31, 302, 117), 'M 226 31 H 264 V 117 H 302');
+  assert.equal(forwardConnectorPath(226, 117, 302, 31), 'M 226 117 H 264 V 31 H 302');
+  assert.equal(forwardConnectorPath(226, 31, 302, 31), 'M 226 31 H 302');
+  assert.equal(forwardConnectorPath(226, 31, 604, 117, -20),
+    'M 226 31 H 244 V -20 H 586 V 117 H 604');
 });
