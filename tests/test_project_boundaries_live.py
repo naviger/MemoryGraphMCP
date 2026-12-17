@@ -2126,3 +2126,115 @@ def test_native_mcp_tasks_share_workspace_and_preserve_project_scope(application
                 "project_key": "alpha", "status": status,
             })["structuredContent"]
             assert (task_key in {item["task"]["key"] for item in page["items"]}) == check
+
+
+def test_native_priority_preserves_configured_and_persisted_github_ownership(
+    application_module, live_projects, monkeypatch,
+):
+    from app.domain.architecture_events import TaskUpserted
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    persisted = workspace.create(
+        "alpha", WorkDraft(kind="Task", name="Issue-linked", description="Fixture"), "fixture",
+    )
+    graph.save_github_issue_task_link("alpha", "naviger/example", persisted.key, "fixture", {}, 11)
+    graph.ingest_event("github-issues:naviger/example", "alpha", TaskUpserted(
+        event_type="task.upserted", task_key=persisted.key, event_id="issue-priority",
+        project_key="alpha", occurred_at=datetime.now(timezone.utc), name="Issue", priority="P1",
+    ), attribution_only=True)
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "tracker", "graph_event_project_key": "alpha",
+        "github_issue_tracker_repository": "naviger/example",
+        "github_issue_task_map": {10: tasks["alpha"].key},
+    })
+
+    async def skip_polling(_sync):
+        pass
+
+    monkeypatch.setattr("app.services.github_issues.GitHubIssueSync.run", skip_polling)
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    with TestClient(application_module.create_application(settings)) as client:
+        def call(name, headers=writer, **kwargs):
+            return call_mcp(client, headers, name, {"project_key": "alpha", **kwargs})
+
+        draft = {"name": "Native priority", "description": "Fixture", "idempotency_key": "priority", "priority": "P3"}
+        created = call("create_project_task", draft=draft)["structuredContent"]
+        assert created["task"]["priority"] == "P3"
+        assert call("create_project_task", draft=draft)["structuredContent"] == created
+        key = created["task"]["key"]
+        patch = {"version": created["version"], "priority": "P0"}
+        assert call("update_project_task", reader, task_key=key, patch=patch)["isError"]
+        updated = call("update_project_task", task_key=key, patch=patch)["structuredContent"]
+        assert call("get_project_task", reader, task_key=key)["structuredContent"]["task"]["priority"] == "P0"
+        items = client.get("/api/review/projects/alpha/workspace", headers=reader).json()["items"]
+        assert next(row for row in items if row["key"] == key)["priority"] == "P0"
+        cleared = call("update_project_task", task_key=key, patch={
+            "version": updated["version"], "priority": None,
+        })["structuredContent"]
+        assert cleared["task"]["priority"] is None
+
+        for linked_key, expected in ((tasks["alpha"].key, None), (persisted.key, "P1")):
+            record = call("get_project_task", task_key=linked_key)["structuredContent"]
+            denied = call("update_project_task", task_key=linked_key, patch={
+                "version": record["version"], "priority": "P0", "description": "Must not partially apply.",
+            })
+            assert denied["isError"] and "linked GitHub issue" in denied["content"][0]["text"]
+            assert record["task"]["priority"] == expected
+            assert call("get_project_task", task_key=linked_key)["structuredContent"] == record
+            edited = call("update_project_task", task_key=linked_key, patch={
+                "version": record["version"], "description": "Ordinary edits are supported.",
+            })["structuredContent"]
+            assert edited["task"]["priority"] == expected
+
+
+def test_scoped_goal_edges_require_two_goals_from_the_same_project(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink, Goal
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    for project, keys in {"alpha": ("goal-child", "goal-parent", "goal-shared"), "beta": ("foreign-goal",)}.items():
+        for key in keys:
+            graph.save_project_goal(Goal(key=key, name=key, project_key=project))
+    graph.put_link(ArchitectureLink(
+        source_key="beta", target_key="goal-shared", relationship_type="has_project_member", source="fixture",
+    ))
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    reader_writer = headers_for(settings, "writer", "read")
+    link = {
+        "source_key": "goal-child", "target_key": "goal-parent",
+        "relationship_type": "supports_goal", "source": "fixture goal hierarchy",
+    }
+
+    with TestClient(application_module.create_application(settings)) as client:
+        def connect(edge=link, headers=writer, **kwargs):
+            return call_mcp(client, headers, "link_architecture_entities", {"link": edge, **kwargs})
+
+        assert "Provide project_key" in connect()["content"][0]["text"]
+        assert connect(headers=reader, project_key="alpha")["isError"]
+        assert connect(headers=reader_writer, project_key="alpha")["isError"]
+        assert connect(project_key="beta")["isError"]
+        for target in ("foreign-goal", "missing-goal", "goal-shared", tasks["alpha"].key, "goal-child"):
+            assert connect({**link, "target_key": target}, project_key="alpha")["isError"]
+        assert connect({**link, "relationship_type": "related_to"}, project_key="alpha")["isError"]
+
+        relationship = connect(project_key="alpha")["structuredContent"]
+        replayed = connect(project_key="alpha")["structuredContent"]
+        assert relationship["created_at"] == replayed["created_at"]
+        assert relationship["source_key"] == "goal-child"
+        assert relationship["target_key"] == "goal-parent"
+        assert call_mcp(client, writer, "save_project_goal", {"goal": {
+            "key": "goal-parent", "name": "Goal with a supporting task", "project_key": "alpha",
+            "task_keys": [tasks["alpha"].key],
+        }})["structuredContent"]["task_keys"] == [tasks["alpha"].key]
+        assert call_mcp(client, writer, "get_project_task", {
+            "project_key": "alpha", "task_key": tasks["alpha"].key,
+        })["structuredContent"]["goal_keys"] == ["goal-parent"]
+
+    with TestClient(application_module.create_application(settings)) as fresh:
+        trace = call_mcp(fresh, reader, "trace_architecture", {"request": {
+            "key": "goal-child", "depth": 1, "entity_types": ["Goal"], "relationship_types": ["supports_goal"],
+        }})["structuredContent"]["result"]
+        assert [path["entity"]["key"] for path in trace] == ["goal-parent"]

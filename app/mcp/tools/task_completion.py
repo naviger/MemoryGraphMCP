@@ -57,13 +57,20 @@ def register_task_completion(mcp: FastMCP, workspace: ProjectWorkspaceRepository
 
     @mcp.tool
     async def create_project_task(project_key: MemoryKey, draft: ProjectTaskCreate) -> ProjectTaskRecord:
-        """Create one open workspace task. Repeat the original request with its project-local idempotency key."""
+        """Create one open workspace task, optionally with a native P0–P3 priority.
+
+        Repeat the original request with its project-local idempotency key.
+        """
         return await invoke("create_project_task", project_key,
                             partial(workspace.create_project_task, project_key, draft), write=True)
 
     @mcp.tool
     async def update_project_task(project_key: MemoryKey, task_key: MemoryKey, patch: ProjectTaskPatch) -> ProjectTaskRecord:
-        """Apply supplied fields using the current task version. Use complete_project_task to finish with evidence."""
+        """Apply supplied fields using the current task version.
+
+        Set native priority to P0–P3 or send null to clear it. Change priority in GitHub
+        for issue-linked tasks. Use complete_project_task to finish with evidence.
+        """
         return await invoke("update_project_task", project_key,
                             partial(workspace.patch_project_task, project_key, task_key, patch), write=True)
 

@@ -56,8 +56,9 @@ from app.domain.repair_contract import TestPath
 
 
 class ProjectWorkspaceRepository:
-    def __init__(self, graph):
+    def __init__(self, graph, configured_issue_tasks=None):
         self.graph = graph
+        self.configured_issue_tasks = configured_issue_tasks or {}
 
     def entities(self, project, include_details=True):
         return self.graph.project_scope(project, strict_scope=True, include_details=include_details).entities
@@ -225,7 +226,10 @@ class ProjectWorkspaceRepository:
             self.graph._require_entity_type(nodes, project, "Project")
             if native is not None:
                 key = architecture_key("native-task", project, native.idempotency_key)
-                fingerprint = self._task_fingerprint(native.model_dump(mode="json", exclude={"idempotency_key"}))
+                fields = native.model_dump(mode="json", exclude={"idempotency_key"})
+                if native.priority is None:
+                    fields.pop("priority")  # Keep prior creation requests replayable.
+                fingerprint = self._task_fingerprint(fields)
                 if existing := nodes.get(key):
                     if (existing.get("metadata", {}).get("create_request") != fingerprint
                             or self.graph._direct_projects(nodes, edges, key) != {project}):
@@ -233,7 +237,10 @@ class ProjectWorkspaceRepository:
                     return Task.model_validate(existing)
                 if native.goal_key:
                     self._require_project_task_target(nodes, edges, project, native.goal_key, "Goal")
+                if native.priority is not None and key in self.configured_issue_tasks.get(project, ()):
+                    raise ArchitectureGraphError("Priority is managed by the linked GitHub issue. Change its priority label in GitHub.")
                 node.key = key
+                node.priority = native.priority
                 node.metadata.update(create_request=fingerprint, acceptance_criteria=native.acceptance_criteria)
             self.put(tx, node)
             self.link(tx, project, node.key, "has_project_member", now)
@@ -483,7 +490,9 @@ class ProjectWorkspaceRepository:
         task = self.task(project, key)
         changes = patch.model_dump(exclude_unset=True, exclude={"version", "dependency_keys", "acceptance_criteria", "status"})
         now = datetime.now(UTC)
-        with self.graph._transaction() as tx:
+        changes_priority = "priority" in changes
+        # Check the journal in the same transaction so issue linking cannot race the priority write.
+        with self.graph._transaction(with_events=changes_priority, write_edges=changes_priority) as tx:
             task = self._task_in_transaction(tx, project, task)
             if self._task_record(task).version != patch.version:
                 raise ArchitectureGraphError("Task version changed. Read the task and retry with its current version.")
@@ -491,6 +500,13 @@ class ProjectWorkspaceRepository:
                 raise ArchitectureGraphError("Completed tasks and tasks with an active execution are read-only.")
             if task.status == "cancelled" and patch.status != "open":
                 raise ArchitectureGraphError("Reopen a cancelled task before editing it.")
+            if changes_priority and (
+                key in self.configured_issue_tasks.get(project, ())
+                or any(tx.collection(self.graph._events).find({
+                    "event_type": "github_issue_link", "project_key": project, "task_key": key,
+                }, limit=1))
+            ):
+                raise ArchitectureGraphError("Priority is managed by the linked GitHub issue. Change its priority label in GitHub.")
             if patch.status and patch.status != task.status:
                 changes.update(task.status_changes(patch.status, now))
             metadata = self._task_history(task, TaskHistoryEntry(timestamp=now, label="Task updated", actor=actor))

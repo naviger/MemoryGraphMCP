@@ -202,12 +202,16 @@ class TaskEdit(BaseModel):
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)]
 
 
+NativeTaskPriority = Literal["P0", "P1", "P2", "P3"]
+
+
 class ProjectTaskCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: EntityName
     description: WorkText
     idempotency_key: EntityName
     goal_key: MemoryKey | None = None
+    priority: NativeTaskPriority | None = None
     acceptance_criteria: list[EntityName] = Field(default_factory=list, max_length=50)
 
 
@@ -217,12 +221,13 @@ class ProjectTaskPatch(BaseModel):
     name: EntityName | None = None
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)] | None = None
     status: Literal["open", "in_progress", "cancelled"] | None = None
+    priority: NativeTaskPriority | None = None
     acceptance_criteria: list[EntityName] | None = Field(default=None, max_length=50)
     dependency_keys: list[MemoryKey] | None = Field(default=None, max_length=50)
 
     @model_validator(mode="after")
     def validate_fields(self):
-        if any(getattr(self, field) is None for field in self.model_fields_set):
+        if any(getattr(self, field) is None for field in self.model_fields_set - {"priority"}):
             raise ValueError("Omit fields to preserve them. Use an empty list to clear a list.")
         if self.dependency_keys and len(set(self.dependency_keys)) != len(self.dependency_keys):
             raise ValueError("List each dependency once")
