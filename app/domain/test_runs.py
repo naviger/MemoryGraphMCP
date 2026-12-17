@@ -185,7 +185,7 @@ def project_ci_health(run: TestRun | None, head_commit: str | None) -> ProjectCI
             freshness = "stale"
             health = "red" if health == "red" else "yellow"
         elif run.build_status == "failed" or run.status == "cancelled" or not (
-            run.passed or run.failed
+            run.revision_basis == "artifact" and run.counts_reported and (run.passed or run.failed)
         ):
             freshness = "unverified"
         else:
@@ -201,8 +201,8 @@ def ci_run_health(run: TestRun | TestRunSummary | None) -> Literal["red", "yello
         return "unknown"
     if run.status == "failed" or run.build_status == "failed" or run.failed:
         return "red"
-    if not run.counts_reported and run.status == "passed":
-        return "green"
+    if run.revision_basis != "artifact" or not run.counts_reported:
+        return "unknown"
     if run.build_status != "passed" or run.status != "passed" or run.warning_count is None:
         return "unknown"
     if run.warning_count:

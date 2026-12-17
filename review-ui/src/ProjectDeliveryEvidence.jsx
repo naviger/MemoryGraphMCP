@@ -36,7 +36,8 @@ function EvidenceCells({ item, componentKey, navigate, testingUrl }) {
     </td>
     <td><time dateTime={deployment.verified_at}>{dates.format(new Date(deployment.verified_at))}</time></td>
     <td>
-      <strong>{status[ciStatus]}</strong>
+      <strong>{ciStatus === 'verified' && run?.revision_basis === 'workflow_head'
+        ? 'Passing workflow · Test results unavailable' : status[ciStatus]}</strong>
       {ciStatus === "missing" && <div><a href={testingUrl} onClick={(event) => navigate(event, testingUrl)}>Open project Testing</a></div>}
       {run && <div>
         <PreviewLink destination="entities" entityKey={run.key} navigate={navigate}>{run.name}</PreviewLink>

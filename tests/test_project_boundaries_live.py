@@ -982,12 +982,12 @@ def test_external_retention_journal_recovers_holds_and_deletions(live_projects, 
     assert not nodes.has("delete-later") and not edges.has("delete-later")
 
 
-def test_reviewed_named_result_is_retained_when_a_run_gains_an_artifact(live_projects):
+def test_reviewed_named_result_is_retained_when_a_run_gains_an_artifact(application_module, live_projects):
     from app.domain.architecture import ArchitectureLink, Repository
     from app.domain.exceptions import ArchitectureGraphError
     from app.domain.test_runs import NamedTestResult, TestRun
 
-    _, workspace, _ = live_projects
+    settings, workspace, _ = live_projects
     graph = workspace.graph
     graph.put_entity(Repository(key="named-ci-repo", name="Source", role="source"))
     graph.put_link(ArchitectureLink(source_key="alpha", target_key="named-ci-repo",
@@ -1006,10 +1006,21 @@ def test_reviewed_named_result_is_retained_when_a_run_gains_an_artifact(live_pro
     assert graph.record_reviewed_named_test("alpha", "named-ci-repo", commit, "42:1", named) == named
     assert graph.record_reviewed_named_test("alpha", "named-ci-repo", commit, "42:1", named) == named
 
+    path = "/api/review/projects/alpha/testing"
+    reader = headers_for(settings, "reader", "read")
+    with TestClient(application_module.create_application(settings)) as client:
+        response = client.get(path, headers=reader)
+        assert response.status_code == 200, response.text
+        assert response.json()["health"] == "unknown"
+        assert response.json()["latest_run"]["status"] == "passed"
+        assert response.json()["last_passing_run"] is None
+        assert client.get(path, params={"run_id": old.run_id}, headers=reader).json()["health"] == "unknown"
+
     artifact = old.model_copy(update={"counts_reported": True, "revision_basis": "artifact", "passed": 2})
     assert graph.put_test_run(artifact).named_tests == [named]
     assert graph.put_test_run(artifact).named_tests == [named]
     assert graph.change_test_runs("alpha", "named-ci-repo", [commit])[commit].named_tests == [named]
+    assert graph.latest_passing_test_run("alpha").run_id == artifact.run_id
 
 
 def test_delivery_evidence_appears_in_the_project_graph(live_projects):
