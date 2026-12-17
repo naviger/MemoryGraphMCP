@@ -502,6 +502,13 @@ Enrollment, GitHub source access, task writes, and change review are separate.
   to obtain the same task. Use `update_project_task` with the version from
   the last read and just the fields to change. Owner and priority are
   tracker-owned. Use `complete_project_task` to capture the outcome and checks.
+- **Codex tool discovery.** After an MCP server upgrade, open a fresh Codex
+  session if an existing session still offers only the previous tool list.
+  A fresh connection should discover `list_project_tasks`,
+  `get_project_task`, `create_project_task`, `update_project_task`, and
+  `complete_project_task`. Compare against authenticated `tools/list` on the
+  configured endpoint if discovery is still incomplete. Seeing a write tool
+  in the catalog does not grant a write role or access to the selected project.
 - **Workspace tasks.** The signed-in workspace and MCP use the same tasks.
   Project writers can edit open and in-progress tasks without an active
   execution. Use the native update tool to start, return to open, cancel, or
