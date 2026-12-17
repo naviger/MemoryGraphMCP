@@ -13,6 +13,7 @@ from arango.exceptions import DocumentInsertError
 from fastapi.testclient import TestClient
 import httpx
 import jwt
+from jsonschema import Draft202012Validator
 from pydantic import SecretStr
 import pytest
 
@@ -71,12 +72,13 @@ def headers_for(settings, role, grant):
 
 
 def call_mcp(client, headers, name, arguments):
+    return mcp_request(client, headers, "tools/call", {"name": name, "arguments": arguments})
+
+
+def mcp_request(client, headers, method, params):
     response = client.post("/mcp/", headers={
         **headers, "Accept": "application/json, text/event-stream",
-    }, json={
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments},
-    })
+    }, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
     assert response.status_code == 200, response.text
     if "text/event-stream" in response.headers["content-type"]:
         payload, = [line[6:] for line in response.text.splitlines() if line.startswith("data: ")]
@@ -1955,6 +1957,75 @@ def test_character_generator_lifecycle_with_project_grants(application_module, l
         assert denied["isError"] and "Project access is required" in denied["content"][0]["text"]
         evidence = workspace.task_completion_evidence(workspace.task("alpha", "iteration-task"))
         assert evidence.commits[0].sha == evidence.checks[0].tested_commit == sha
+
+
+def test_native_task_tools_discoverable_via_authenticated_mcp(application_module, live_projects):
+    settings, _, tasks = live_projects
+    raw_token = "mgmcp_task-discovery-fixture"
+    settings = settings.model_copy(update={
+        "api_key_sha256": sha256(raw_token.encode()).hexdigest(),
+        "api_key_role": "writer",
+        "api_key_projects": ["alpha"],
+    })
+    writer = {"Authorization": f"Bearer {raw_token}"}
+    reader = headers_for(settings, "reader", "read")
+    expected = {
+        "list_project_tasks": {"project_key"},
+        "get_project_task": {"project_key", "task_key"},
+        "create_project_task": {"project_key", "draft"},
+        "update_project_task": {"project_key", "task_key", "patch"},
+        "complete_project_task": {"project_key", "task_key", "outcome"},
+    }
+    with TestClient(application_module.create_application(settings)) as client:
+        unauthorized = client.post("/mcp/", headers={"Accept": "application/json, text/event-stream"}, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+        })
+        assert unauthorized.status_code == 401
+
+        for headers in (writer, reader):
+            initialized = mcp_request(client, headers, "initialize", {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "codex-discovery-regression", "version": "1"},
+            })
+            assert "tools" in initialized["capabilities"]
+            protocol = {**headers, "MCP-Protocol-Version": initialized["protocolVersion"]}
+            assert client.post("/mcp/", headers={**protocol, "Accept": "application/json, text/event-stream"},
+                               json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
+
+            advertised = {}
+            cursors = set()
+            params = {}
+            while True:
+                page = mcp_request(client, protocol, "tools/list", params)
+                for tool in page["tools"]:
+                    assert tool["name"] not in advertised
+                    advertised[tool["name"]] = tool
+                cursor = page.get("nextCursor")
+                if cursor is None:
+                    break
+                assert cursor not in cursors
+                cursors.add(cursor)
+                params = {"cursor": cursor}
+
+            assert expected.keys() <= advertised.keys()
+            for name, required in expected.items():
+                definition = advertised[name]
+                schema = definition["inputSchema"]
+                Draft202012Validator.check_schema(schema)
+                assert schema["type"] == "object"
+                assert set(schema["required"]) == required
+                assert bool(definition.get("annotations", {}).get("readOnlyHint")) == (
+                    name in {"list_project_tasks", "get_project_task"}
+                )
+
+        visible = call_mcp(client, reader, "get_project_task", {"project_key": "alpha", "task_key": tasks["alpha"].key})
+        assert not visible.get("isError")
+        denied = call_mcp(client, reader, "create_project_task", {"project_key": "alpha", "draft": {
+            "name": "Reader cannot create", "description": "Discovery is not write authorization.",
+            "idempotency_key": "reader-probe",
+        }})
+        assert denied["isError"] and "project_access_required" in denied["content"][0]["text"]
+        assert call_mcp(client, writer, "list_project_tasks", {"project_key": "beta"})["isError"]
 
 
 def test_native_mcp_tasks_share_workspace_and_preserve_project_scope(application_module, live_projects):
