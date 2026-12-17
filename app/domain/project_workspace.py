@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, model_validator
 
-from app.domain.architecture import EntityName, GitCommit, TaskStatus
+from app.domain.architecture import EntityName, GitCommit, Task, TaskStatus
 from app.domain.execution_usage import ExecutionUsage
 from app.domain.models import MemoryKey
 from app.domain.repair_contract import RegressionProof, RepairContract, RepairVerification
@@ -200,6 +200,50 @@ class TaskEdit(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: EntityName
     description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)]
+
+
+class ProjectTaskCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: EntityName
+    description: WorkText
+    idempotency_key: EntityName
+    goal_key: MemoryKey | None = None
+    acceptance_criteria: list[EntityName] = Field(default_factory=list, max_length=50)
+
+
+class ProjectTaskPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+    name: EntityName | None = None
+    description: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8000)] | None = None
+    status: Literal["open", "in_progress", "cancelled"] | None = None
+    acceptance_criteria: list[EntityName] | None = Field(default=None, max_length=50)
+    dependency_keys: list[MemoryKey] | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_fields(self):
+        if any(getattr(self, field) is None for field in self.model_fields_set):
+            raise ValueError("Omit fields to preserve them. Use an empty list to clear a list.")
+        if self.dependency_keys and len(set(self.dependency_keys)) != len(self.dependency_keys):
+            raise ValueError("List each dependency once")
+        return self
+
+
+class ProjectTaskRecord(BaseModel):
+    task: Task
+    version: str
+    acceptance_criteria: list[EntityName] = Field(default_factory=list)
+
+
+class ProjectTaskPage(BaseModel):
+    items: list[ProjectTaskRecord]
+    next_after: MemoryKey | None = None
+
+
+class ProjectTaskDetail(ProjectTaskRecord):
+    goal_keys: list[MemoryKey]
+    dependency_keys: list[MemoryKey]
+    completion: TaskCompletionEvidence | None = None
 
 
 class TaskMove(BaseModel):

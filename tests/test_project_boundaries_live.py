@@ -1955,3 +1955,103 @@ def test_character_generator_lifecycle_with_project_grants(application_module, l
         assert denied["isError"] and "Project access is required" in denied["content"][0]["text"]
         evidence = workspace.task_completion_evidence(workspace.task("alpha", "iteration-task"))
         assert evidence.commits[0].sha == evidence.checks[0].tested_commit == sha
+
+
+def test_native_mcp_tasks_share_workspace_and_preserve_project_scope(application_module, live_projects):
+    from app.domain.architecture import ArchitectureLink, Goal, Repository
+
+    settings, workspace, tasks = live_projects
+    graph = workspace.graph
+    for node in (Goal(key="native-goal", name="Clear iteration", project_key="alpha"),
+                 Repository(key="native-repo", name="Fixture source", role="source")):
+        if isinstance(node, Goal):
+            graph.save_project_goal(node)
+        else:
+            graph.put_entity(node)
+            graph.put_link(ArchitectureLink(source_key="alpha", target_key=node.key,
+                                            relationship_type="has_project_member", source="fixture"))
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    draft = {"idempotency_key": "iteration-1", "name": "Verify motion", "description": "Review a render.",
+             "goal_key": "native-goal", "acceptance_criteria": ["Check the rendered outcome"]}
+    with TestClient(application_module.create_application(settings)) as client:
+        def call(name, headers=writer, project="alpha", **args):
+            return call_mcp(client, headers, name, {"project_key": project, **args})
+
+        assert call("create_project_task", reader, draft=draft)["isError"]
+        assert call("create_project_task", project="beta", draft=draft)["isError"]
+        created = call("create_project_task", draft=draft)["structuredContent"]
+        task_key = created["task"]["key"]
+        assert call("create_project_task", draft=draft)["structuredContent"] == created
+        assert call("create_project_task", draft={**draft, "name": "Different"})["isError"]
+
+        first = call("list_project_tasks", reader, status="open", limit=1)["structuredContent"]
+        rest = call("list_project_tasks", reader, status="open", after=first["next_after"])["structuredContent"]
+        assert {entry["task"]["key"] for entry in first["items"] + rest["items"]} == {task_key, tasks["alpha"].key}
+        assert call("get_project_task", task_key=tasks["beta"].key)["isError"]
+        detail = call("get_project_task", reader, task_key=task_key)["structuredContent"]
+        assert detail["goal_keys"] == ["native-goal"]
+        assert detail["acceptance_criteria"] == draft["acceptance_criteria"]
+
+        route = "/api/review/projects/alpha/workspace"
+        visible = client.get(route, headers=reader)
+        assert [item["key"] for item in visible.json()["items"]].count(task_key) == 1
+        paths = call_mcp(client, reader, "trace_architecture", {"request": {
+            "key": "alpha", "depth": 1, "entity_types": ["Task"],
+        }})["structuredContent"]["result"]
+        assert [path["entity"]["key"] for path in paths].count(task_key) == 1
+        in_progress = call("update_project_task", task_key=task_key, patch={
+            "version": detail["version"], "status": "in_progress",
+        })["structuredContent"]
+        edited = client.post(f"{route}/tasks/{task_key}/edit", headers=writer, json={
+            "name": "Verify motion", "description": "Review two renders.",
+        })
+        assert edited.status_code == 200, edited.text
+        stale = call("update_project_task", task_key=task_key, patch={
+            "version": in_progress["version"], "description": "Stale edit.",
+        })
+        assert stale["isError"] and "version changed" in stale["content"][0]["text"]
+        fresh = call("get_project_task", task_key=task_key)["structuredContent"]
+        assert fresh["task"]["description"] == "Review two renders."
+        assert call("update_project_task", task_key=task_key, patch={
+            "version": fresh["version"], "dependency_keys": [tasks["beta"].key],
+        })["isError"]
+        assert call("update_project_task", task_key=task_key, patch={
+            "version": fresh["version"], "dependency_keys": [task_key],
+        })["isError"]
+        started = call("update_project_task", task_key=task_key, patch={
+            "version": fresh["version"], "status": "in_progress", "dependency_keys": [tasks["alpha"].key],
+        })["structuredContent"]
+        assert started["task"]["started_at"]
+        assert started["task"]["description"] == "Review two renders."
+        assert call("get_project_task", task_key=task_key)["structuredContent"]["dependency_keys"] == [tasks["alpha"].key]
+        other = call("get_project_task", task_key=tasks["alpha"].key)["structuredContent"]
+        assert call("update_project_task", task_key=tasks["alpha"].key, patch={
+            "version": other["version"], "dependency_keys": [task_key],
+        })["isError"]
+
+        sha = "d6f50d89d352503077095639271f75a54ed63e65"
+        payload = {
+            "task_key": task_key, "outcome": "Verified first and second renders.",
+            "commits": [{"repository_key": "native-repo", "sha": sha}],
+            "checks": [{"command": "fixture check", "result": "passed", "tested_commit": sha}],
+        }
+        completed = call("complete_project_task", **payload)["structuredContent"]
+        assert call("complete_project_task", **payload)["structuredContent"]["ended_at"] == completed["ended_at"]
+        assert call("complete_project_task", **{**payload, "outcome": "Different outcome"})["isError"]
+        assert call("update_project_task", task_key=task_key, patch={
+            "version": started["version"], "status": "done",
+        })["isError"]
+
+    with TestClient(application_module.create_application(settings)) as fresh_client:
+        reopened = call_mcp(fresh_client, reader, "get_project_task", {
+            "project_key": "alpha", "task_key": task_key,
+        })["structuredContent"]
+        assert reopened["task"]["status"] == "done"
+        assert reopened["completion"]["outcome"] == payload["outcome"]
+        assert reopened["completion"]["checks"][0]["tested_commit"] == sha
+        for status, check in (("open", False), ("done", True)):
+            page = call_mcp(fresh_client, reader, "list_project_tasks", {
+                "project_key": "alpha", "status": status,
+            })["structuredContent"]
+            assert (task_key in {item["task"]["key"] for item in page["items"]}) == check
