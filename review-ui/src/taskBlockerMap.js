@@ -48,30 +48,34 @@ export function blockerImpact(index, blocker) {
   return { immediate, stillBlocked, downstream, distance, edges };
 }
 
-export function layoutBlockerImpact(impact) {
-  const columns = new Map([...impact.distance.keys()].map((key) => [key, 0]));
-  const blocker = columns.keys().next().value;
-  if (blocker === undefined) return { columns, forward: [], circular: [] };
-
+export function layoutTaskDependencies(index) {
+  const columns = new Map([...index.prerequisites.keys()].map((key) => [key, 0]));
+  const edges = [...index.dependents].flatMap(([source, targets]) =>
+    targets.map((target) => ({ source, target })));
   const outgoing = new Map([...columns.keys()].map((key) => [key, []]));
-  for (const edge of impact.edges) outgoing.get(edge.source).push(edge);
-  const active = new Set([blocker]);
+  for (const edge of edges) outgoing.get(edge.source).push(edge);
+
+  const active = new Set();
   const finished = new Set();
   const circular = [];
-  const stack = [{ key: blocker, edges: outgoing.get(blocker).values() }];
-  // Only remove edges that close a cycle on the current dependency path.
-  while (stack.length) {
-    const frame = stack.at(-1);
-    const { value: edge, done } = frame.edges.next();
-    if (done) {
-      active.delete(frame.key);
-      finished.add(frame.key);
-      stack.pop();
-    } else if (active.has(edge.target)) {
-      circular.push(edge);
-    } else if (!finished.has(edge.target)) {
-      active.add(edge.target);
-      stack.push({ key: edge.target, edges: outgoing.get(edge.target).values() });
+  // Keep every component, including isolated tasks. Omit only cycle-closing arrows.
+  for (const root of columns.keys()) {
+    if (finished.has(root)) continue;
+    const stack = [{ key: root, edges: outgoing.get(root).values() }];
+    active.add(root);
+    while (stack.length) {
+      const frame = stack.at(-1);
+      const { value: edge, done } = frame.edges.next();
+      if (done) {
+        active.delete(frame.key);
+        finished.add(frame.key);
+        stack.pop();
+      } else if (active.has(edge.target)) {
+        circular.push(edge);
+      } else if (!finished.has(edge.target)) {
+        active.add(edge.target);
+        stack.push({ key: edge.target, edges: outgoing.get(edge.target).values() });
+      }
     }
   }
 
@@ -83,15 +87,17 @@ export function layoutBlockerImpact(impact) {
       }
     }
   }
-  return { columns, forward: impact.edges.filter((edge) => !circularEdges.has(edge)), circular };
+  return { columns, forward: edges.filter((edge) => !circularEdges.has(edge)), circular };
 }
 
 export function forwardConnectorPath(sourceX, sourceY, targetX, targetY, laneY) {
   const start = `M ${sourceX} ${sourceY}`;
-  if (laneY === undefined) return `${start} L ${targetX} ${targetY}`;
+  if (laneY === undefined) {
+    if (sourceY === targetY) return `${start} H ${targetX}`;
+    return `${start} H ${(sourceX + targetX) / 2} V ${targetY} H ${targetX}`;
+  }
 
+  // A shortcut uses the empty gutters and passes above the intervening columns.
   const bend = Math.min(18, (targetX - sourceX) / 4);
-  return `${start} C ${sourceX + bend / 2} ${sourceY} ${sourceX + bend / 2} ${laneY} ${sourceX + bend} ${laneY}`
-    + ` L ${targetX - bend} ${laneY}`
-    + ` C ${targetX - bend / 2} ${laneY} ${targetX - bend / 2} ${targetY} ${targetX} ${targetY}`;
+  return `${start} H ${sourceX + bend} V ${laneY} H ${targetX - bend} V ${targetY} H ${targetX}`;
 }
