@@ -2,6 +2,7 @@ import { ContextHelp } from './ContextHelp.jsx';
 import { Fragment, useEffect, useState } from 'react';
 import { MetricChart, MetricSummary, count, shortDay } from './MetricCharts.jsx';
 import { reviewRequest } from './api.js';
+import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const money = new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', maximumFractionDigits: 6 });
@@ -172,6 +173,30 @@ function TraceabilityDetails({ report, kind, label }) {
   </details>;
 }
 
+function FindingTask({ taskKey, task, issue, recordLink }) {
+  const hasBlockers = task && (task.blockers.length > 0 || task.unavailable_blockers);
+  return <div>
+    <p>
+      <a href={recordLink(taskKey)}>{task?.name ?? 'View task'}</a>
+      {issue && <> · <a href={issue.url}>GitHub issue #{issue.number}</a></>}
+    </p>
+    {task && <>
+      <p>{TASK_FILTER_STATES[visibleTaskState(task.status, hasBlockers)]} · {task.owner ?? 'Unassigned'}
+        {task.priority && <> · {task.priority}</>}
+      </p>
+      {hasBlockers ? <>
+        <p>Outstanding prerequisites</p>
+        <ul>
+          {task.blockers.map((item) => <li key={item.key}><a href={recordLink(item.key)}>{item.name}</a>
+            {' · '}{TASK_FILTER_STATES[item.status]}
+          </li>)}
+          {task.unavailable_blockers && <li>Some linked prerequisites are unavailable.</li>}
+        </ul>
+      </> : <p>No outstanding prerequisites</p>}
+    </>}
+  </div>;
+}
+
 function ProjectFindings({ projectKey, token, onUnauthorized }) {
   const [findings, setFindings] = useState(null);
   const [groups, setGroups] = useState(null);
@@ -200,6 +225,7 @@ function ProjectFindings({ projectKey, token, onUnauthorized }) {
         ...previous, items: previous.items.map((item) => keys.includes(item.key) ? { ...item, task_key: task.key } : item),
       }));
       setGroups((previous) => previous?.filter((group) => !group.finding_keys.some((key) => keys.includes(key))) ?? null);
+      setFindings(await reviewRequest(path, { token }));
     } catch (failure) {
       if (failure.status === 401) onUnauthorized();
       else setError(failure.message);
@@ -260,7 +286,8 @@ function ProjectFindings({ projectKey, token, onUnauthorized }) {
             <Fragment key={value}>{(finding.adr_key || index > 0) && ' · '}<a href={value}>Source evidence{index ? ` ${index + 1}` : ''}</a></Fragment>
           ))}
         </p>
-        {finding.task_key ? <a href={recordLink(finding.task_key)}>View task</a>
+        {finding.task_key ? <FindingTask taskKey={finding.task_key} task={findings.tasks?.[finding.task_key]}
+          issue={findings.task_issue_links?.[finding.task_key]} recordLink={recordLink} />
           : findings.can_write && <button type="button" className="button outlined" disabled={pending !== null}
             onClick={() => createTask([finding.key])}>{pending === finding.key ? 'Creating task…' : 'Create task'}</button>}
       </li>)}</ul>

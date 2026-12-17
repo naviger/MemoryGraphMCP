@@ -32,12 +32,14 @@ from app.domain.project_workspace import (
     AgentArtifact,
     AgentResult,
     ConformanceFinding,
+    FindingTaskSummary,
     ProjectTaskCreate,
     ProjectTaskDetail,
     ProjectTaskPage,
     ProjectTaskPatch,
     ProjectTaskRecord,
     StartExecution,
+    TaskBlocker,
     TaskCIEvidence,
     TaskCommitEvidence,
     TaskCompletionEvidence,
@@ -255,6 +257,24 @@ class ProjectWorkspaceRepository:
 
     def project_findings(self, project: str) -> list[ConformanceFinding]:
         return self._project_findings(self.graph._database(), project)
+
+    def finding_task_summaries(self, project: str, task_keys: list[str]) -> dict[str, FindingTaskSummary]:
+        tasks = {item.key: item for item in self.entities(project, False) if item.entity_type == "Task"}
+        assigned = [key for key in task_keys if key in tasks]
+        blockers_by_task = self.task_blockers(project, list(tasks), dependents=assigned) if assigned else {}
+        summaries = {}
+        for key in assigned:
+            task = tasks[key]
+            blockers = blockers_by_task.get(key, {"keys": [], "unavailable": False})
+            summaries[key] = FindingTaskSummary(
+                name=task.name, status=task.status or "open", owner=task.owner, priority=task.priority,
+                blockers=[
+                    TaskBlocker(key=blocker, name=tasks[blocker].name, status=tasks[blocker].status or "open")
+                    for blocker in blockers["keys"] if tasks[blocker].status != "done"
+                ],
+                unavailable_blockers=blockers["unavailable"],
+            )
+        return summaries
 
     def _project_findings(self, db, project: str) -> list[ConformanceFinding]:
         rows = db.aql.execute(
