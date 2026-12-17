@@ -828,6 +828,22 @@ exclude browser, authentication, and embedding generation time. Measure the
 authenticated API under the target workload before using these results for
 shared-host sizing.
 
+On the shared Apple Silicon Mac, the regular stack uses the preloaded
+`nomic-embed-text` model in a dedicated native Ollama process so inference runs
+on Metal. The `com.memorygraphmcp.embedding-ollama` LaunchAgent serves
+`127.0.0.1:11437` and uses a private model directory under MemoryGraphMCP's
+Application Support directory. When replacing the service, verify its model
+digest matches the previous deployment and `ollama ps` reports GPU inference.
+Keep the configured model name, dimension, and version when moving the same
+weights between runtimes.
+
+From clean `main`, switch to the preloaded host service with
+`python scripts/local_deploy.py deploy --preloaded-embedding-url http://host.docker.internal:11437`.
+The deployer preserves that setting for future deployments, disables automatic
+model pulls, and rolls back if the requested endpoint fails readiness. The
+preloaded Compose service at `http://mgmcp-ollama-embed:11434` remains available
+for rollback.
+
 ### Automated knowledge capture
 
 The capture worker creates project-linked observations from commits, pull
