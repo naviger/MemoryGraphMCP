@@ -1,3 +1,4 @@
+import { taskPrioritySortRank } from './taskPriority.js';
 import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
@@ -381,6 +382,10 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
   }
   const items = (data?.items || []).filter((item) => item.entity_type === kind && (kind !== 'Task' || states.includes(taskState(item))));
   if (kind === 'Task') items.sort((left, right) => {
+    if (sort.field === 'priority') {
+      return taskPrioritySortRank(left.priority, sort.direction) - taskPrioritySortRank(right.priority, sort.direction)
+        || taskPositions.get(left.key) - taskPositions.get(right.key);
+    }
     const value = (item) => {
       if (sort.field === 'position') return taskPositions.get(item.key);
       if (sort.field === 'status') {
@@ -464,7 +469,9 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
         </th>
         {kind === 'Task' && <>
           <th scope="col" title="Reported by the external tracker">Owner</th>
-          <th scope="col" title="Reported by the external tracker">Priority</th>
+          <th scope="col" title="From GitHub for linked tasks" aria-sort={sort.field === 'priority' ? sort.direction : undefined}>
+            <button type="button" className="task-sort-header" onClick={() => setColumn('priority')}>Priority</button>
+          </th>
           {[['started_at', 'Start'], ['ended_at', 'End']].map(([field, label]) =>
             <th scope="col" key={field} aria-sort={sort.field === field ? sort.direction : undefined}>
               <button type="button" className="task-sort-header" onClick={() => setColumn(field)}>{label}</button>
