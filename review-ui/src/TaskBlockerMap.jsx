@@ -1,9 +1,9 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Controls, Handle, MarkerType, Position, ReactFlow } from '@xyflow/react';
+import { BaseEdge, Controls, Handle, MarkerType, Position, ReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { DetailLink } from './Details.jsx';
 import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
-import { blockerImpact, indexTaskBlockers } from './taskBlockerMap.js';
+import { blockerImpact, forwardConnectorPath, indexTaskBlockers, layoutBlockerImpact } from './taskBlockerMap.js';
 
 const LABELS = {
   blocker: 'Selected blocker',
@@ -27,7 +27,13 @@ function BlockerNode({ data }) {
   </>;
 }
 
+function ForwardConnector({ id, sourceX, sourceY, targetX, targetY, markerEnd, style, data }) {
+  return <BaseEdge id={id} path={forwardConnectorPath(sourceX, sourceY, targetX, targetY, data.laneY)}
+    markerEnd={markerEnd} style={style} />;
+}
+
 const NODE_TYPES = { blocker: BlockerNode };
+const EDGE_TYPES = { forward: ForwardConnector };
 
 function BlockerDetails({ task, index, impact, projectKey, navigate }) {
   const panelRef = useRef(null);
@@ -90,13 +96,14 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
 
   const blocker = choices.some(({ key }) => key === focus) ? focus : choices[0].key;
   const impact = blockerImpact(index, blocker);
+  const layout = layoutBlockerImpact(impact);
   const inspected = impact.distance.has(inspection) ? inspection : blocker;
   const detailsImpact = inspected === blocker ? impact : blockerImpact(index, inspected);
   const groups = new Map(IMPACT_GROUPS.flatMap((group) => impact[group].map((key) => [key, group])));
   const columns = new Map();
-  for (const [key, distance] of impact.distance) {
-    if (!columns.has(distance)) columns.set(distance, []);
-    columns.get(distance).push(key);
+  for (const [key, column] of layout.columns) {
+    if (!columns.has(column)) columns.set(column, []);
+    columns.get(column).push(key);
   }
   const nodes = [...columns].flatMap(([column, keys]) => keys.map((key, row) => ({
     id: key,
@@ -107,12 +114,20 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
     data: { task: index.tasksByKey.get(key), group: groups.get(key) ?? 'blocker',
       inspecting: key === inspected, inspect: setInspection },
   })));
-  const edges = impact.edges.map(({ source, target }) => ({
-    id: JSON.stringify([source, target]), source, target, type: 'smoothstep',
-    ariaLabel: `${index.tasksByKey.get(source).name} blocks ${index.tasksByKey.get(target).name}`,
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: EDGE_COLOR },
-    style: { stroke: EDGE_COLOR, strokeWidth: 1.5 },
-  }));
+  const spansMultipleColumns = ({ source, target }) => layout.columns.get(target) - layout.columns.get(source) > 1;
+  const shortcuts = layout.forward.filter(spansMultipleColumns);
+  const top = nodes.reduce((edge, node) => Math.min(edge, node.position.y), 0);
+  const lanes = new Map(shortcuts.map((edge, i) => [edge, top - 20 - i * Math.min(14, 72 / shortcuts.length)]));
+  const edges = layout.forward.map((edge) => {
+    const { source, target } = edge;
+    return {
+      id: JSON.stringify([source, target]), source, target, type: 'forward',
+      ariaLabel: `${index.tasksByKey.get(source).name} blocks ${index.tasksByKey.get(target).name}`,
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: EDGE_COLOR },
+      style: { stroke: EDGE_COLOR, strokeWidth: 1.5 },
+      data: { laneY: lanes.get(edge) },
+    };
+  });
 
   return <div className="task-blocker-map">
     <div className="blocker-map-toolbar">
@@ -129,9 +144,12 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
       </dl>
     </div>
     <p className="muted blocker-map-legend">Arrows point from a blocker to the task waiting on it. Downstream tasks may have other prerequisites.</p>
+    {layout.circular.length > 0 && <p className="muted blocker-map-legend">
+      Circular prerequisites are shown in Task details.
+    </p>}
     <div className="blocker-map-layout">
       <div className="blocker-map-canvas" role="region" aria-label="Task blocker graph">
-        <ReactFlow key={blocker} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES}
+        <ReactFlow key={blocker} nodes={nodes} edges={edges} nodeTypes={NODE_TYPES} edgeTypes={EDGE_TYPES}
           nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}
           nodesFocusable={false} edgesFocusable={false} fitView fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
           minZoom={0.05} maxZoom={1.5} panOnScroll={false} zoomOnScroll={false}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blockerImpact, indexTaskBlockers } from '../src/taskBlockerMap.js';
+import { blockerImpact, forwardConnectorPath, indexTaskBlockers, layoutBlockerImpact } from '../src/taskBlockerMap.js';
 
 const task = (key, status = 'open') => ({ key, status });
 
@@ -47,4 +47,45 @@ test('visits each task once even when stored dependencies contain a cycle', () =
   const impact = blockerImpact(index, 'a');
   assert.deepEqual([...impact.distance], [['a', 0], ['b', 1], ['c', 2]]);
   assert.deepEqual(impact.downstream, ['c']);
+});
+
+
+test('lays out every acyclic link left to right even with a shortcut to a later task', () => {
+  const index = indexTaskBlockers([
+    task('contract'), task('implementation'), task('integration'), task('delivery'),
+  ], {
+    implementation: { keys: ['contract'] },
+    integration: { keys: ['implementation'] },
+    delivery: { keys: ['contract', 'implementation', 'integration'] },
+  });
+  const impact = blockerImpact(index, 'contract');
+  assert.equal(impact.distance.get('delivery'), 1);
+  const { columns, forward, circular } = layoutBlockerImpact(impact);
+  assert.deepEqual([...columns.entries()].sort(), [
+    ['contract', 0], ['delivery', 3], ['implementation', 1], ['integration', 2],
+  ]);
+  assert.deepEqual(forward, impact.edges);
+  assert.deepEqual(circular, []);
+  assert.ok(forward.every(({ source, target }) => columns.get(source) < columns.get(target)));
+});
+
+test('leaves cycle-closing edges in the prerequisite data and out of the drawing', () => {
+  const index = indexTaskBlockers([task('a'), task('b'), task('c'), task('d')], {
+    a: { keys: ['c'] },
+    b: { keys: ['a'] },
+    c: { keys: ['b'] },
+    d: { keys: ['a', 'c'] },
+  });
+  const { columns, forward, circular } = layoutBlockerImpact(blockerImpact(index, 'a'));
+  assert.deepEqual(circular, [{ source: 'c', target: 'a' }]);
+  assert.equal(forward.length, 4);
+  assert.ok(forward.every(({ source, target }) => columns.get(source) < columns.get(target)));
+  assert.deepEqual(index.prerequisites.get('a').remaining, ['c']);
+});
+
+
+test('routes a shortcut above intervening cards without reversing direction', () => {
+  const path = forwardConnectorPath(226, 31, 556, 31, -20);
+  assert.equal(path, 'M 226 31 C 235 31 235 -20 244 -20 L 538 -20 C 547 -20 547 31 556 31');
+  assert.equal(forwardConnectorPath(226, 31, 278, 80), 'M 226 31 L 278 80');
 });
