@@ -722,9 +722,10 @@ def test_arango_recovery_and_workspace():
     with pytest.raises(ArchitectureGraphError, match="outside this project"):
         workspace.edit_task("alpha", foreign.key, edit)
     started = workspace.task_update("alpha", first.key, TaskUpdate(status="in_progress"), "writer")
-    assert workspace.task_edit_project(first.key) is None
-    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
-        workspace.edit_task("alpha", first.key, edit)
+    assert workspace.task_edit_project(first.key) == "alpha"
+    in_progress = workspace.edit_task("alpha", first.key, TaskEdit(name=edit.name, description="In progress details"))
+    assert in_progress.started_at == started.started_at
+    assert in_progress.description == "In progress details"
     finished = workspace.task_update(
         "alpha", first.key, TaskUpdate(status="done", outcome="Verified"), "writer",
     )
@@ -733,7 +734,7 @@ def test_arango_recovery_and_workspace():
     assert finished.position == positions[first.key]
     with pytest.raises(ArchitectureGraphError, match="read-only"):
         workspace.task_update("alpha", first.key, TaskUpdate(status="open"), "writer")
-    with pytest.raises(ArchitectureGraphError, match="Only open tasks"):
+    with pytest.raises(ArchitectureGraphError, match="Only open or in-progress tasks"):
         workspace.edit_task("alpha", first.key, edit)
     assert graph.read_entity(first.key) == finished
     summary = next(node for node in workspace.entities("alpha") if node.key == first.key)

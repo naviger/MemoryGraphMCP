@@ -1,6 +1,8 @@
 """Transactional writes for project work and task executions."""
 
+import json
 import re
+from hashlib import sha256
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -30,6 +32,11 @@ from app.domain.project_workspace import (
     AgentArtifact,
     AgentResult,
     ConformanceFinding,
+    ProjectTaskCreate,
+    ProjectTaskDetail,
+    ProjectTaskPage,
+    ProjectTaskPatch,
+    ProjectTaskRecord,
     StartExecution,
     TaskCIEvidence,
     TaskCommitEvidence,
@@ -125,7 +132,71 @@ class ProjectWorkspaceRepository:
         )
         tx.collection(self.graph._edges).insert(document, overwrite_mode="ignore")
 
-    def create(self, project, draft: WorkDraft, actor: str):
+    @staticmethod
+    def _task_fingerprint(value):
+        return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    def _task_record(self, task: Task) -> ProjectTaskRecord:
+        return ProjectTaskRecord(
+            task=task.model_copy(update={"metadata": {}}),
+            version=self._task_fingerprint(task.model_dump(mode="json")),
+            acceptance_criteria=task.metadata.get("acceptance_criteria", []),
+        )
+
+    def list_project_tasks(self, project, status, owner, after, limit):
+        rows = self.graph._database().aql.execute(
+            """
+            WITH @@nodes
+            FOR task, membership IN 1..1 ANY @root @@edges
+                FILTER membership.relationship_type IN ["defines", "related_to", "references", "belongs_to_project"]
+                FILTER task.entity_type == "Task"
+                FILTER @status == null OR task.status == @status OR (@status == "open" AND task.status == null)
+                FILTER @owner == null OR task.owner == @owner
+                FILTER @after == null OR task._key > @after
+                COLLECT key = task._key
+                LET item = DOCUMENT(@collection, key)
+                LET projects = (
+                    FOR root, edge IN 1..1 ANY item._id @@edges
+                        FILTER edge.relationship_type IN ["defines", "related_to", "references", "belongs_to_project"]
+                        FILTER root.entity_type == "Project"
+                        RETURN DISTINCT root._id
+                )
+                FILTER projects == [@root]
+                SORT key
+                LIMIT @limit
+                RETURN item
+            """,
+            bind_vars={"@nodes": self.graph._entities, "@edges": self.graph._edges,
+                       "root": f"{self.graph._entities}/{project}", "collection": self.graph._entities,
+                       "status": status, "owner": owner, "after": after, "limit": limit + 1},
+        )
+        items = [self._task_record(Task.model_validate(row)) for row in rows]
+        return ProjectTaskPage(items=items[:limit], next_after=items[limit - 1].task.key if len(items) > limit else None)
+
+    def get_project_task(self, project, key):
+        task = self.task(project, key)
+        if self.task_project(key) != project:
+            raise ArchitectureGraphError("Task is outside this project")
+        db = self.graph._database()
+        nodes, edges = db.collection(self.graph._entities), db.collection(self.graph._edges)
+        associations = {}
+        for kind, entity_type in (("supports_goal", "Goal"), ("blocked_by", "Task")):
+            associations[kind] = sorted({
+                edge["target_key"] for edge in edges.find({"source_key": key, "relationship_type": kind})
+                if self.graph._direct_projects(nodes, edges, edge["target_key"]) == {project}
+                and (nodes.get(edge["target_key"]) or {}).get("entity_type") == entity_type
+            })
+        return ProjectTaskDetail(
+            **self._task_record(task).model_dump(), goal_keys=associations["supports_goal"],
+            dependency_keys=associations["blocked_by"], completion=self.task_completion_evidence(task),
+        )
+
+    def create_project_task(self, project, draft: ProjectTaskCreate, actor):
+        task = self.create(project, WorkDraft(kind="Task", name=draft.name, description=draft.description),
+                           actor, native=draft)
+        return self._task_record(task)
+
+    def create(self, project, draft: WorkDraft, actor: str, *, native: ProjectTaskCreate | None = None):
         now = datetime.now(UTC)
         base = dict(
             key=architecture_key("workspace", project, uuid4().hex),
@@ -149,9 +220,25 @@ class ProjectWorkspaceRepository:
         else:
             node = Task(**base, created_at=now) if draft.kind == "Task" else Risk(**base)
         with self.graph._transaction() as tx:
-            self.graph._require_entity_type(tx.collection(self.graph._entities), project, "Project")
+            nodes = tx.collection(self.graph._entities)
+            edges = tx.collection(self.graph._edges)
+            self.graph._require_entity_type(nodes, project, "Project")
+            if native is not None:
+                key = architecture_key("native-task", project, native.idempotency_key)
+                fingerprint = self._task_fingerprint(native.model_dump(mode="json", exclude={"idempotency_key"}))
+                if existing := nodes.get(key):
+                    if (existing.get("metadata", {}).get("create_request") != fingerprint
+                            or self.graph._direct_projects(nodes, edges, key) != {project}):
+                        raise ArchitectureGraphError("Creation key is already in use. Retry the original request or use a new key.")
+                    return Task.model_validate(existing)
+                if native.goal_key:
+                    self._require_project_task_target(nodes, edges, project, native.goal_key, "Goal")
+                node.key = key
+                node.metadata.update(create_request=fingerprint, acceptance_criteria=native.acceptance_criteria)
             self.put(tx, node)
             self.link(tx, project, node.key, "has_project_member", now)
+            if native and native.goal_key:
+                self.link(tx, node.key, native.goal_key, "supports_goal", now)
             if draft.kind == "Constraint":
                 self.link(tx, node.key, project, "constrains", now)
         return node
@@ -356,7 +443,7 @@ class ProjectWorkspaceRepository:
         database = self.graph._database()
         nodes = database.collection(self.graph._entities)
         row = nodes.get(key)
-        if (not row or row.get("entity_type") != "Task" or row.get("status", "open") != "open"
+        if (not row or row.get("entity_type") != "Task" or row.get("status", "open") not in {"open", "in_progress"}
                 or (row.get("metadata") or {}).get("active_execution")):
             return None
         owners = self.graph._direct_projects(nodes, database.collection(self.graph._edges), key)
@@ -374,8 +461,8 @@ class ProjectWorkspaceRepository:
             if self.graph._direct_projects(nodes, tx.collection(self.graph._edges), key) != {project}:
                 raise ArchitectureGraphError("Task is outside this project")
             task = Task.model_validate(row)
-            if task.status != "open" or task.metadata.get("active_execution"):
-                raise ArchitectureGraphError("Only open tasks without an active execution can be edited")
+            if task.status not in {"open", "in_progress"} or task.metadata.get("active_execution"):
+                raise ArchitectureGraphError("Only open or in-progress tasks without an active execution can be edited")
             fields = edit.model_dump()
             if all(getattr(task, name) == value for name, value in fields.items()):
                 return task
@@ -386,6 +473,57 @@ class ProjectWorkspaceRepository:
             })
             self.put(tx, updated)
         return updated
+
+    def _require_project_task_target(self, nodes, edges, project, key, kind):
+        if self.graph._direct_projects(nodes, edges, key) != {project}:
+            raise ArchitectureGraphError(f"Choose a {kind.lower()} linked directly to this project.")
+        self.graph._require_entity_type(nodes, key, kind)
+
+    def patch_project_task(self, project, key, patch: ProjectTaskPatch, actor):
+        task = self.task(project, key)
+        changes = patch.model_dump(exclude_unset=True, exclude={"version", "dependency_keys", "acceptance_criteria", "status"})
+        now = datetime.now(UTC)
+        with self.graph._transaction() as tx:
+            task = self._task_in_transaction(tx, project, task)
+            if self._task_record(task).version != patch.version:
+                raise ArchitectureGraphError("Task version changed. Read the task and retry with its current version.")
+            if task.status == "done" or task.metadata.get("active_execution"):
+                raise ArchitectureGraphError("Completed tasks and tasks with an active execution are read-only.")
+            if task.status == "cancelled" and patch.status != "open":
+                raise ArchitectureGraphError("Reopen a cancelled task before editing it.")
+            if patch.status and patch.status != task.status:
+                changes.update(task.status_changes(patch.status, now))
+            metadata = self._task_history(task, TaskHistoryEntry(timestamp=now, label="Task updated", actor=actor))
+            if patch.acceptance_criteria is not None:
+                metadata["acceptance_criteria"] = patch.acceptance_criteria
+            if patch.dependency_keys is not None:
+                self._replace_task_dependencies(tx, project, key, patch.dependency_keys, now)
+            updated = task.model_copy(update={**changes, "metadata": metadata})
+            self.put(tx, updated)
+        return self._task_record(updated)
+
+    def _replace_task_dependencies(self, tx, project, key, dependencies, now):
+        nodes = tx.collection(self.graph._entities)
+        edges = tx.collection(self.graph._edges)
+        for dependency in dependencies:
+            self._require_project_task_target(nodes, edges, project, dependency, "Task")
+        pending = set(dependencies)
+        checked = set()
+        while pending:
+            dependency = pending.pop()
+            if dependency == key:
+                raise ArchitectureGraphError("Dependencies cannot contain a cycle.")
+            if dependency in checked or self.graph._direct_projects(nodes, edges, dependency) != {project}:
+                continue
+            checked.add(dependency)
+            pending.update(
+                edge["target_key"] for edge in edges.find({"source_key": dependency, "relationship_type": "blocked_by"})
+            )
+        for edge in edges.find({"source_key": key, "relationship_type": "blocked_by"}):
+            if edge["target_key"] not in dependencies:
+                edges.delete(edge["_key"])
+        for dependency in dependencies:
+            self.link(tx, key, dependency, "blocked_by", now)
 
     def task_update(self, project, key, update: TaskUpdate, actor: str):
         task = self.task(project, key)
@@ -422,9 +560,10 @@ class ProjectWorkspaceRepository:
                 raise ArchitectureGraphError("An execution is already active for this task")
             if task.status == update.status:
                 previous = task.metadata.get("task_completion", {})
-                if completion and any(
-                    previous.get(field) != completion[field]
-                    for field in ("commits", "checks", "evidence_gap")
+                if update.status == "done" and (
+                    ("completion_outcome" in task.metadata and task.metadata["completion_outcome"] != update.outcome)
+                    or any(previous.get(field) != (completion or {}).get(field)
+                           for field in ("commits", "checks", "evidence_gap"))
                 ):
                     raise ArchitectureGraphError("Task was already completed with different evidence")
                 return task
@@ -466,8 +605,10 @@ class ProjectWorkspaceRepository:
             labels = {"open": "Open", "in_progress": "In progress", "done": "Completed", "cancelled": "Cancelled"}
             event = TaskHistoryEntry(timestamp=now, label=f"State changed to {labels[update.status]}", actor=actor)
             changes["metadata"] = self._task_history(task, event)
+            if update.status == "done":
+                changes["metadata"].update(completion_outcome=update.outcome, completion_observation=outcome_key)
             if completion:
-                changes["metadata"].update(completion_observation=outcome_key, task_completion=completion)
+                changes["metadata"]["task_completion"] = completion
             task = task.model_copy(update=changes)
             self.put(tx, task)
         return task

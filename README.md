@@ -494,13 +494,19 @@ Enrollment, GitHub source access, task writes, and change review are separate.
   the Project key, linked Repository key, full published commit SHA and path.
   The errors `github_source_unbound`, `github_source_inaccessible` and
   `github_revision_unknown` identify different setup or revision problems.
-- **Task writes.** Use the task form on Project Overview or send
-  `POST /api/review/projects/{project_key}/workspace` with
-  `{"kind":"Task","name":"…","description":"…"}` as a project writer.
-  Use `POST /api/review/projects/{project_key}/workspace/tasks/{task_key}` to
-  update state, the `/edit` subroute to edit an open task, and
-  `complete_project_task` to record an outcome with the implementation commit
-  and checks. Tracker event ingestion has a separate producer identity.
+- **Native tasks through MCP.** Use `list_project_tasks` with the project key and
+  optional state and owner filters. Supply the returned `next_after` as `after`
+  to continue. Use `get_project_task` for a task's current version, criteria,
+  goal, dependency links and completion evidence. Use `create_project_task`
+  with a project-local idempotency key. Retry with the original arguments
+  to obtain the same task. Use `update_project_task` with the version from
+  the last read and just the fields to change. Owner and priority are
+  tracker-owned. Use `complete_project_task` to capture the outcome and checks.
+- **Workspace tasks.** The signed-in workspace and MCP use the same tasks.
+  Project writers can edit open and in-progress tasks without an active
+  execution. Use the native update tool to start, return to open, cancel, or
+  reopen a cancelled task. Completed tasks are read-only. Tracker event
+  ingestion has a separate producer identity.
 - **Project membership.** Use `trace_architecture` with the Project key, depth 1,
   and `entity_types: ["Observation"]` or `["Task"]` to find records directly
   linked to that project even when their titles omit its name. Trace returns up
