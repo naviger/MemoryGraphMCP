@@ -11,7 +11,7 @@ class MemoryObservability:
                 "failure_count": 0,
                 "request_count": 0,
                 "fallback_count": 0,
-                "latencies": [],
+                "total_latency_ms": 0.0,
                 "failure_types": defaultdict(int),
             }
         )
@@ -24,7 +24,7 @@ class MemoryObservability:
     def record_success(self, operation: str, latency_seconds: float) -> None:
         metric = self._metrics[operation]
         metric["success_count"] = int(metric["success_count"]) + 1
-        metric["latencies"].append(latency_seconds * 1000)
+        metric["total_latency_ms"] += latency_seconds * 1000
 
     def record_failure(self, operation: str, failure_type: str) -> None:
         metric = self._metrics[operation]
@@ -44,13 +44,13 @@ class MemoryObservability:
     def snapshot(self) -> dict[str, dict[str, object]]:
         snapshot: dict[str, dict[str, object]] = {}
         for name, metric in self._metrics.items():
-            latencies = list(metric["latencies"])
+            successes = int(metric["success_count"])
             snapshot[name] = {
-                "success_count": int(metric["success_count"]),
+                "success_count": successes,
                 "failure_count": int(metric["failure_count"]),
                 "request_count": int(metric["request_count"]),
                 "fallback_count": int(metric["fallback_count"]),
                 "failure_types": dict(metric["failure_types"]),
-                "avg_latency_ms": round(sum(latencies) / len(latencies), 2) if latencies else 0.0,
+                "avg_latency_ms": round(metric["total_latency_ms"] / successes, 2) if successes else 0.0,
             }
         return snapshot
