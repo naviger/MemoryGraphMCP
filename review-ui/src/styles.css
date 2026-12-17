@@ -917,3 +917,44 @@ html:has(.project-timeline), body:has(.project-timeline) { overflow-y: hidden; }
 .task-state-prominent { display: inline-block; border: 1px solid var(--line); border-radius: .45rem; padding: .2rem .55rem; }
 .task-detail-section { border-top: 1px solid var(--line); padding-block: .8rem; }
 .task-detail-section h2 { margin-top: 0; font-size: 1.1rem; }
+
+.task-view-selector { display: flex; flex-wrap: wrap; gap: .4rem; margin: .7rem 0; }
+.task-view-selector button[aria-pressed="true"] { color: var(--teal); border-color: var(--teal); background: var(--pale-teal); }
+.blocker-empty { margin-block: 1rem; }
+.task-blocker-map { container: task-blocker-map / inline-size; }
+.blocker-map-toolbar { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem 1.25rem; }
+.blocker-map-toolbar label { flex: 1 1 15rem; min-width: 0; max-width: 27rem; font-weight: 600; }
+.blocker-map-toolbar select { display: block; width: 100%; margin-top: .35rem; }
+.blocker-map-counts { display: flex; flex-wrap: wrap; gap: .6rem; margin: 0; }
+.blocker-map-counts div { border: 1px solid var(--line); border-radius: .45rem; padding: .35rem .65rem; }
+.blocker-map-counts dt, .blocker-map-legend { color: var(--muted); font-size: .87rem; }
+.blocker-map-counts dd { margin: 0; font-weight: 700; }
+.blocker-map-layout { display: grid; gap: .8rem; align-items: start; }
+.blocker-map-canvas {
+  min-width: 0; height: clamp(22rem, 53vh, 34rem); border: 1px solid var(--line);
+  border-radius: .65rem; background: var(--white); overflow: hidden;
+}
+.blocker-node {
+  pointer-events: auto; width: 226px; min-height: 62px; display: grid; justify-items: start; gap: .25rem;
+  padding: .5rem .7rem; border: 1px solid var(--line); border-radius: .5rem;
+  color: var(--ink); background: var(--white); text-align: left;
+}
+.blocker-handle { opacity: 0; pointer-events: none; }
+.blocker-handle.react-flow__handle-left { left: -8px; }
+.blocker-handle.react-flow__handle-right { right: -8px; }
+.blocker-node[data-impact="blocker"], .blocker-node[data-impact="immediate"] { border-color: var(--teal); }
+.blocker-node[data-impact="stillBlocked"] { border-style: dashed; }
+.blocker-node[aria-pressed="true"] { outline: 2px solid var(--teal); }
+.blocker-node-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; }
+.blocker-node-impact { color: var(--muted); font-size: .82rem; }
+.blocker-details { --blocker-details-beside: 0; min-width: 0; border: 1px solid var(--line); border-radius: .6rem; padding: .65rem .8rem; }
+.blocker-details summary { cursor: pointer; font-weight: 700; }
+.blocker-details h4 { margin: .65rem 0 .3rem; }
+.blocker-details dl, .blocker-details ul, .blocker-details p { margin-block: .25rem .5rem; }
+.blocker-details dl > div { display: flex; gap: .5rem; }
+.blocker-details dd { margin: 0; }
+.blocker-details li { overflow-wrap: anywhere; }
+@container task-blocker-map (min-width: 56rem) {
+  .blocker-map-layout { grid-template-columns: minmax(0, 1fr) minmax(14rem, 23%); }
+  .blocker-details { --blocker-details-beside: 1; max-height: clamp(22rem, 53vh, 34rem); overflow: auto; }
+}
