@@ -4,6 +4,7 @@ import ast
 import gzip
 import io
 import math
+import re
 import tarfile
 from collections import Counter
 from pathlib import PurePosixPath
@@ -319,6 +320,40 @@ def _search(archive, question, slug, commit, limit):
     except (tarfile.TarError, OSError, EOFError, ValueError):
         return None
     return rank_source_windows(files, question, slug, commit, limit) if files is not None else None
+
+
+async def diagnose_github_source(slug, commit, token):
+    """On a failed source read, distinguish GitHub access from a missing revision."""
+    headers = {"Accept": "application/vnd.github+json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token.get_secret_value()}"
+    url = f"https://api.github.com/repos/{slug}"
+    try:
+        async with httpx.AsyncClient(timeout=5, headers=headers) as client:
+            repository = await client.get(url)
+            if repository.status_code in {401, 403, 404}:
+                response = repository
+            elif repository.status_code == 200:
+                response = await client.get(f"{url}/git/commits/{commit}")
+            else:
+                return
+    except httpx.HTTPError:
+        return
+
+    request_id = response.headers.get("x-github-request-id", "")
+    correlation = f" GitHub request ID: {request_id}." if re.fullmatch(r"[A-Fa-f0-9:]{1,64}", request_id) else ""
+    if response.status_code == 429 or response.headers.get("x-ratelimit-remaining") == "0":
+        return
+    if response.status_code in {401, 403} or (response is repository and response.status_code == 404):
+        raise LookupError(
+            "github_source_inaccessible: Check that the deployment's GitHub credential is authorized "
+            "for this repository and has Contents read permission." + correlation
+        )
+    if response.status_code == 404:
+        raise LookupError(
+            "github_revision_unknown: GitHub did not find this commit in the linked repository. "
+            "Check the full published commit SHA." + correlation
+        )
 
 
 async def search_published_commit(slug, commit, question, limit, token, path=None):

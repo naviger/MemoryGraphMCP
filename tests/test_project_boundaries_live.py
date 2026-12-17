@@ -1821,3 +1821,137 @@ def test_exact_changed_lines_are_scoped_and_replayable(live_projects):
     assert upgraded.published_commit_url == url
     assert graph.captured_change_files("beta", key, sha)[0] == []
     assert graph.captured_change_files("alpha", key, "d" * 40)[0] == []
+
+
+def test_character_generator_lifecycle_with_project_grants(application_module, live_projects, monkeypatch):
+    from app.domain.architecture import ArchitectureLink, Repository
+
+    settings, workspace, _ = live_projects
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "admin", "graph_event_project_key": "alpha",
+    })
+    graph = workspace.graph
+    graph.put_entity(Repository(key="character-source", name="Character source", role="source"))
+    graph.put_link(ArchitectureLink(source_key="alpha", target_key="character-source",
+                                    relationship_type="has_project_member", source="fixture"))
+    writer = headers_for(settings, "writer", "write")
+    reader = headers_for(settings, "reader", "read")
+    read_grant = headers_for(settings, "writer", "read")
+    producer = headers_for(settings, "admin", "write")
+    task_event = {
+        "event_type": "task.upserted", "event_id": "iteration-opened", "project_key": "alpha",
+        "task_key": "iteration-task", "name": "Refine iteration", "occurred_at": "2026-01-01T12:00:00Z",
+    }
+    observation = {
+        "source": "integration-test", "summary": "Heel strike improved",
+        "confidence": 1, "related_entity_keys": ["alpha"],
+    }
+    change = {
+        "project_key": "alpha", "diff": "+++ b/README.md\n+Document iteration verification.",
+        "linked_entities": ["iteration-goal"], "rationale": "Explain how to verify the iteration.",
+    }
+    sha = "a" * 40
+    source_query = {
+        "project_key": "alpha", "repository_key": "character-source", "commit": sha,
+        "path": "README.md", "question": "How do agents track iterations and tasks?",
+    }
+    with TestClient(application_module.create_application(settings)) as unbound:
+        denied = call_mcp(unbound, reader, "search_commit_source", source_query)
+        assert denied["isError"] and "github_source_unbound" in denied["content"][0]["text"]
+
+    async def private_source(slug, commit, paths, token):
+        assert (slug, commit, paths) == ("fixture/private", sha, ["README.md"])
+        assert token.get_secret_value() == "fixture-source-token"
+        return {"README.md": "Track iterations with a project task.\nVerify the task before closing it.\n"}
+
+    monkeypatch.setattr("app.services.commit_source_search.read_published_sources", private_source)
+    settings = settings.model_copy(update={
+        "github_change_repositories": "character-source=fixture/private",
+        "ci_github_read_token": SecretStr("fixture-source-token"),
+    })
+    with TestClient(application_module.create_application(settings)) as client:
+        def call(headers, name, **args):
+            return call_mcp(client, headers, name, args)
+
+        pinned = call(reader, "search_commit_source", **source_query)["structuredContent"]
+        assert pinned["status"] == "verified"
+        excerpt = pinned["excerpts"][0]
+        assert (excerpt["start"], excerpt["end"]) == (1, 2)
+        assert excerpt["url"] == f"https://github.com/fixture/private/blob/{sha}/README.md#L1-L2"
+        assert call(reader, "search_commit_source", **{**source_query, "project_key": "beta"})["isError"]
+
+        candidate = {"key": "disposable-enrollment", "entity_type": "Project", "name": "Disposable enrollment"}
+        for restricted in (reader, writer):
+            assert call(restricted, "put_architecture_entity", entity=candidate)["isError"]
+        enrolled = call(producer, "put_architecture_entity", entity=candidate)
+        assert not enrolled.get("isError"), enrolled
+        for headers, visible in ((producer, True), (writer, False), (reader, False)):
+            found = call(headers, "search_architecture_entities", request={
+                "query": candidate["name"], "entity_type": "Project",
+            })
+            assert bool(found["structuredContent"]["result"]) is visible
+
+        for restricted in (reader, writer):
+            denial = call(restricted, "ingest_graph_event", event=task_event)
+            assert denial["isError"] and "requires the configured tracker producer" in denial["content"][0]["text"]
+        receipt = call(producer, "ingest_graph_event", event=task_event)["structuredContent"]
+        assert receipt["outcome"] == "applied"
+        assert call(producer, "ingest_graph_event", event=task_event)["structuredContent"] == receipt
+        assert call(producer, "ingest_graph_event", event={
+            **task_event, "project_key": "beta", "event_id": "wrong-project",
+        })["isError"]
+        updated = call(producer, "ingest_graph_event", event={
+            **task_event, "event_id": "iteration-updated", "occurred_at": "2026-01-01T13:00:00Z",
+            "name": "Refine and verify iteration", "status": "in_progress",
+        })["structuredContent"]
+        assert updated["outcome"] == "applied"
+
+        # The workspace route is available to project writers independently of tracker ingestion.
+        route = "/api/review/projects/alpha/workspace"
+        draft = {"kind": "Task", "name": "Agent workspace task", "description": "Review a docs change"}
+        assert client.post(route, headers=reader, json=draft).status_code == 403
+        assert client.post(route.replace("alpha", "beta"), headers=writer, json=draft).status_code == 403
+        assert client.post(route, headers=writer, json=draft).status_code == 200
+
+        goal = call(writer, "save_project_goal", goal={
+            "key": "iteration-goal", "project_key": "alpha", "name": "Natural motion",
+            "task_keys": ["iteration-task"],
+        })
+        assert not goal.get("isError"), goal
+        saved = call(writer, "add_observation", observation=observation)["structuredContent"]
+        for restricted in (reader, read_grant):
+            denial = call(restricted, "review_change", change=change)
+            assert denial["isError"] and "write access to the selected project" in denial["content"][0]["text"]
+        assert call(writer, "review_change", change={**change, "project_key": "beta"})["isError"]
+        reflection = call(writer, "review_change", change=change)
+        assert not reflection.get("isError"), reflection
+        reviewed = reflection["structuredContent"]
+        assert "Which constraints? None identified." in reviewed["summary"]
+        assert "Natural motion" in reviewed["summary"]
+        assert {"alpha", "iteration-goal"} <= set(reviewed["related_entity_keys"])
+
+        completion = {
+            "project_key": "alpha", "task_key": "iteration-task", "outcome": "Verified iteration.",
+            "commits": [{"repository_key": "character-source", "sha": sha, "branch": "main"}],
+            "checks": [{"command": "verify iteration", "result": "passed", "tested_commit": sha}],
+        }
+        assert call(writer, "complete_project_task", **{**completion, "project_key": "beta"})["isError"]
+        assert call(writer, "complete_project_task", **completion)["structuredContent"]["status"] == "done"
+
+    with TestClient(application_module.create_application(settings)) as fresh:
+        def trace(key, *types):
+            result = call_mcp(fresh, reader, "trace_architecture", {"request": {
+                "key": key, "depth": 1, "limit": 100, "entity_types": types,
+            }})
+            assert not result.get("isError"), result
+            return [row["entity"] for row in result["structuredContent"]["result"]]
+
+        tasks = [row for row in trace("alpha", "Task") if row["key"] == "iteration-task"]
+        assert len(tasks) == 1
+        assert (tasks[0]["name"], tasks[0]["status"]) == ("Refine and verify iteration", "done")
+        assert saved["key"] in {row["key"] for row in trace("alpha", "Observation")}
+        assert reviewed["key"] in {row["key"] for row in trace("iteration-goal", "Observation")}
+        denied = call_mcp(fresh, reader, "trace_architecture", {"request": {"key": "beta"}})
+        assert denied["isError"] and "Project access is required" in denied["content"][0]["text"]
+        evidence = workspace.task_completion_evidence(workspace.task("alpha", "iteration-task"))
+        assert evidence.commits[0].sha == evidence.checks[0].tested_commit == sha

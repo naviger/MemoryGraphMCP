@@ -474,6 +474,46 @@ GitHub read credential needs Pull requests and Contents read access for any
 private repositories included in the view.
 
 
+### Connect a project to agent tools
+
+Enrollment, GitHub source access, task writes, and change review are separate.
+
+- **Project enrollment.** An application administrator creates a Project and a source
+  Repository with `put_architecture_entity`, then connects them with
+  `link_architecture_entities` using `has_project_member` from the Project to the
+  Repository. In a project-scoped deployment, readers and writers discover only their
+  granted projects through `search_architecture_entities` with `entity_type: Project`.
+  Administrators can discover and provision projects across the deployment. Grant
+  users access only to the projects they need.
+- **Pinned GitHub source.** Ask the deployment administrator to add
+  `graph-repository-key=owner/repo` to `MGMCP_GITHUB_CHANGE_REPOSITORIES` in the
+  local Compose environment and redeploy the API. For a private repository, the
+  credential configured in `MGMCP_CI_GITHUB_READ_TOKEN` needs access to that
+  specific repository with Contents read permission. A successful repository metadata
+  lookup alone does not establish Contents access. Use `search_commit_source` with
+  the Project key, linked Repository key, full published commit SHA and path.
+  The errors `github_source_unbound`, `github_source_inaccessible` and
+  `github_revision_unknown` identify different setup or revision problems.
+- **Task writes.** Use the task form on Project Overview or send
+  `POST /api/review/projects/{project_key}/workspace` with
+  `{"kind":"Task","name":"…","description":"…"}` as a project writer.
+  Use `POST /api/review/projects/{project_key}/workspace/tasks/{task_key}` to
+  update state, the `/edit` subroute to edit an open task, and
+  `complete_project_task` to record an outcome with the implementation commit
+  and checks. Tracker event ingestion has a separate producer identity.
+- **Project membership.** Use `trace_architecture` with the Project key, depth 1,
+  and `entity_types: ["Observation"]` or `["Task"]` to find records directly
+  linked to that project even when their titles omit its name. Trace returns up
+  to 100 paths and has no continuation cursor. For a full task list with states,
+  use `GET /api/review/projects/{project_key}/workspace`. An empty trace for a
+  visible project means no paths matched the filters. Missing access returns a denial.
+- **Change review.** `review_change` stores a finding and requires project write
+  access. Pass the Project key and any linked Goal keys alongside the diff.
+  With no applicable constraints, the finding reports that none were identified.
+  A successful observation write establishes only that the caller could write that
+  observation.
+
+
 ### Project tracker events
 
 To enable tracker event ingestion, set `MGMCP_GRAPH_EVENT_PRODUCER_SUBJECT` to the

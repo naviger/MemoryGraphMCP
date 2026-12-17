@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from app.services.source_excerpts import read_published_sources, read_source, targeted_excerpts, targeted_path, verified_excerpts
 from app.services.changed_lines import capture_index, ranked_ranges
-from app.services.commit_source_search import search_published_commit
+from app.services.commit_source_search import diagnose_github_source, search_published_commit
 from app.config.settings import Settings
 from app.domain.architecture import Project, Repository
 from app.domain.context_usage import ContextQuery
@@ -69,7 +69,7 @@ class ProjectChangesService:
                 project == self.settings.ci_project_key
                 and node.key == self.settings.ci_repository_key
             ):
-                slug = self.settings.ci_github_repository
+                slug = self.settings.ci_github_repository or slug
             if not slug and node.source_revision:
                 slug = node.source_revision.github_repository
             repositories.append(ChangeRepository(
@@ -300,23 +300,35 @@ class ProjectChangesService:
         _, ci = self._recorded_ci(project, repo, commit, runs)
         return ci
 
-    async def search_commit_source(self, project, repository, commit, question, limit, path=None):
+    async def _published_source_repository(self, project, repository):
         repo = await self._review_repository(project, repository)
         if repo is None:
             raise LookupError("Project not found")
         slug = await self._github_slug(repo)
         if not slug:
-            raise LookupError("No GitHub source is configured for this repository")
-        return await search_published_commit(slug, commit, question, limit, self.settings.ci_github_read_token, path)
+            raise LookupError(
+                "github_source_unbound: Ask the deployment administrator to bind the linked repository "
+                "in MGMCP_GITHUB_CHANGE_REPOSITORIES using graph-repository-key=owner/repo."
+            )
+        return slug
+
+    async def search_commit_source(self, project, repository, commit, question, limit, path=None):
+        slug = await self._published_source_repository(project, repository)
+        token = self.settings.ci_github_read_token
+        excerpts = await search_published_commit(slug, commit, question, limit, token, path)
+        if excerpts is None and (path is None or targeted_path(path)):
+            await diagnose_github_source(slug, commit, token)
+        return excerpts
 
     async def read_source_excerpts(self, project, repository, commit, targets):
-        repo = await self._review_repository(project, repository)
-        if repo is None:
-            raise LookupError("Project not found")
-        slug = await self._github_slug(repo)
-        if not slug:
-            raise LookupError("No GitHub source is configured for this repository")
-        return await targeted_excerpts(slug, commit, targets, self.settings.ci_github_read_token)
+        slug = await self._published_source_repository(project, repository)
+        token = self.settings.ci_github_read_token
+        excerpts = await targeted_excerpts(slug, commit, targets, token)
+        if all(item["status"] == "source_unavailable" for item in excerpts) and any(
+            targeted_path(item.path) for item in targets
+        ):
+            await diagnose_github_source(slug, commit, token)
+        return excerpts
 
     async def _github_slug(self, repo):
         if repo.github:
