@@ -90,14 +90,82 @@ export function layoutTaskDependencies(index) {
   return { columns, forward: edges.filter((edge) => !circularEdges.has(edge)), circular };
 }
 
-export function forwardConnectorPath(sourceX, sourceY, targetX, targetY, laneY) {
-  const start = `M ${sourceX} ${sourceY}`;
-  if (laneY === undefined) {
-    if (sourceY === targetY) return `${start} H ${targetX}`;
-    return `${start} H ${(sourceX + targetX) / 2} V ${targetY} H ${targetX}`;
+export function upstreamBlockers(index, taskKey) {
+  const seen = new Set([taskKey]);
+  const queue = [taskKey];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const key of index.prerequisites.get(queue[i])?.remaining ?? []) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+      queue.push(key);
+    }
+  }
+  return queue.slice(1);
+}
+
+export function assignConnectorLanes({ columns, forward }, cardWidth) {
+  const gutters = new Map();
+  const shortcuts = new Map();
+  function reserve(column, source) {
+    if (!gutters.has(column)) gutters.set(column, new Map());
+    const lanes = gutters.get(column);
+    if (!lanes.has(source)) lanes.set(source, lanes.size);
+  }
+  for (const { source, target } of forward) {
+    const from = columns.get(source);
+    const to = columns.get(target);
+    reserve(from, source);
+    if (to - from > 1) {
+      reserve(to - 1, source);
+      if (!shortcuts.has(source)) shortcuts.set(source, -24 - shortcuts.size * 12);
+    }
   }
 
-  // A shortcut uses the empty gutters and passes above the intervening columns.
-  const bend = Math.min(18, (targetX - sourceX) / 4);
-  return `${start} H ${sourceX + bend} V ${laneY} H ${targetX - bend} V ${targetY} H ${targetX}`;
+  const columnX = [0];
+  for (let column = 0; column < gutters.size; column += 1) {
+    const laneCount = gutters.get(column)?.size ?? 0;
+    columnX.push(columnX[column] + cardWidth + Math.max(76, 24 + laneCount * 12));
+  }
+
+  function laneX(column, source) {
+    const lanes = gutters.get(column);
+    return columnX[column] + cardWidth + 18 + lanes.get(source) * 12;
+  }
+  const routes = forward.map(({ source, target }) => {
+    const from = columns.get(source);
+    const to = columns.get(target);
+    const departureX = laneX(from, source);
+    return to - from === 1 ? { departureX } : {
+      departureX,
+      arrivalX: laneX(to - 1, source),
+      laneY: shortcuts.get(source),
+    };
+  });
+  return { columnX, routes, topY: shortcuts.size ? -24 - (shortcuts.size - 1) * 12 : 0 };
+}
+
+export function forwardConnectorPath(sourceX, sourceY, targetX, targetY, { departureX, arrivalX, laneY }) {
+  const points = [[sourceX, sourceY]];
+  if (laneY !== undefined) {
+    points.push([departureX, sourceY], [departureX, laneY], [arrivalX, laneY],
+      [arrivalX, targetY]);
+  } else if (sourceY !== targetY) {
+    points.push([departureX, sourceY], [departureX, targetY]);
+  }
+  points.push([targetX, targetY]);
+
+  let path = `M ${points[0].join(' ')}`;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const [x, y] = points[i];
+    const [previousX, previousY] = points[i - 1];
+    const [nextX, nextY] = points[i + 1];
+    const radius = Math.min(7, Math.hypot(x - previousX, y - previousY) / 2,
+      Math.hypot(nextX - x, nextY - y) / 2);
+    const enterX = x + Math.sign(previousX - x) * radius;
+    const enterY = y + Math.sign(previousY - y) * radius;
+    const exitX = x + Math.sign(nextX - x) * radius;
+    const exitY = y + Math.sign(nextY - y) * radius;
+    path += ` L ${enterX} ${enterY} Q ${x} ${y} ${exitX} ${exitY}`;
+  }
+  return `${path} L ${targetX} ${targetY}`;
 }

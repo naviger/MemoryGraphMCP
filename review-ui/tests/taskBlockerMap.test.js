@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blockerImpact, forwardConnectorPath, indexTaskBlockers, layoutTaskDependencies } from '../src/taskBlockerMap.js';
+import { assignConnectorLanes, blockerImpact, forwardConnectorPath, indexTaskBlockers,
+  layoutTaskDependencies, upstreamBlockers } from '../src/taskBlockerMap.js';
 
 const task = (key, status = 'open') => ({ key, status });
 
@@ -101,10 +102,42 @@ test('keeps all active components and preserves task order within each column', 
   assert.equal(forward.length, 2);
 });
 
-test('routes orthogonally from border to border without reversing direction', () => {
-  assert.equal(forwardConnectorPath(226, 31, 302, 117), 'M 226 31 H 264 V 117 H 302');
-  assert.equal(forwardConnectorPath(226, 117, 302, 31), 'M 226 117 H 264 V 31 H 302');
-  assert.equal(forwardConnectorPath(226, 31, 302, 31), 'M 226 31 H 302');
-  assert.equal(forwardConnectorPath(226, 31, 604, 117, -20),
-    'M 226 31 H 244 V -20 H 586 V 117 H 604');
+test('shows direct and indirect upstream blockers once, even when there is a cycle', () => {
+  const index = indexTaskBlockers([task('a'), task('b'), task('c'), task('d', 'cancelled'), task('done', 'done')], {
+    a: { keys: ['c', 'd'] },
+    b: { keys: ['a'] },
+    c: { keys: ['b', 'done'] },
+  });
+  assert.deepEqual(upstreamBlockers(index, 'c'), ['b', 'a', 'd']);
+});
+
+test('shares routing lanes for one source and reserves distinct lanes for other sources', () => {
+  const index = indexTaskBlockers(['a', 'b', 'middle', 'late', 'other', 'last'].map((key) => task(key)), {
+    middle: { keys: ['a'] },
+    late: { keys: ['middle', 'a', 'b'] },
+    other: { keys: ['middle', 'a'] },
+    last: { keys: ['late', 'a'] },
+  });
+  const layout = layoutTaskDependencies(index);
+  const { columnX, routes, topY } = assignConnectorLanes(layout, 226);
+  const paths = new Map(layout.forward.map(({ source, target }, i) => [`${source}-${target}`, routes[i]]));
+  assert.equal(paths.get('a-middle').departureX, paths.get('a-late').departureX);
+  assert.deepEqual(paths.get('a-late'), paths.get('a-other'));
+  assert.equal(paths.get('a-late').laneY, paths.get('a-last').laneY);
+  assert.notEqual(paths.get('a-late').departureX, paths.get('b-late').departureX);
+  assert.notEqual(paths.get('a-late').arrivalX, paths.get('b-late').arrivalX);
+  assert.notEqual(paths.get('a-late').laneY, paths.get('b-late').laneY);
+  assert.ok(topY <= paths.get('b-late').laneY);
+  assert.ok(paths.get('a-late').arrivalX < columnX[2]);
+});
+
+test('rounds orthogonal paths without reversing direction or moving endpoints', () => {
+  assert.equal(forwardConnectorPath(226, 31, 302, 117, { departureX: 244 }),
+    'M 226 31 L 237 31 Q 244 31 244 38 L 244 110 Q 244 117 251 117 L 302 117');
+  assert.equal(forwardConnectorPath(226, 117, 302, 113, { departureX: 244 }),
+    'M 226 117 L 242 117 Q 244 117 244 115 L 244 115 Q 244 113 246 113 L 302 113');
+  assert.equal(forwardConnectorPath(226, 31, 302, 31, { departureX: 244 }),
+    'M 226 31 L 302 31');
+  assert.equal(forwardConnectorPath(226, 31, 604, 117, { departureX: 244, arrivalX: 546, laneY: -24 }),
+    'M 226 31 L 237 31 Q 244 31 244 24 L 244 -17 Q 244 -24 251 -24 L 539 -24 Q 546 -24 546 -17 L 546 110 Q 546 117 553 117 L 604 117');
 });
