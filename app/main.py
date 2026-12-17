@@ -84,7 +84,12 @@ def create_application(settings: Settings | None = None) -> FastAPI:
     knowledge_base = StaticKnowledgeBase()
     ci_head = GitHubBranchHead()
     architecture_service = ArchitectureService(request_graph, request_memory) if request_graph else None
-    workspace = ProjectWorkspaceRepository(graph_repository) if hasattr(graph_repository, "_transaction") else None
+    configured_issue_tasks = {
+        project: frozenset(tracker.settings.github_issue_task_map.values())
+        for project, tracker in issue_trackers.items()
+    }
+    workspace = (ProjectWorkspaceRepository(graph_repository, configured_issue_tasks)
+                 if hasattr(graph_repository, "_transaction") else None)
     mcp = build_mcp_server(
         settings=settings,
         service=service,

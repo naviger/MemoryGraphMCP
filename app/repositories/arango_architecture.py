@@ -1629,8 +1629,13 @@ class ArangoArchitectureRepository:
         )
 
     def put_link(
-        self, link: ArchitectureLink, *, required_revision: CodeRevision | None = None, revision_entity: str | None = None,
+        self, link: ArchitectureLink, *, required_revision: CodeRevision | None = None,
+        revision_entity: str | None = None, project_key: str | None = None,
     ) -> ArchitectureRelationship:
+        if project_key is not None and (
+            link.relationship_type != "supports_goal" or link.source_key == link.target_key
+        ):
+            raise ArchitectureGraphError("Project goal links require two different goals and the supports_goal relationship")
         if link.source in {_STATIC_SOURCE, "reviewed-inference"} or link.source_revision is not None:
             raise ArchitectureGraphError(
                 "The static-analysis source is reserved for Python ingestion"
@@ -1647,10 +1652,16 @@ class ArangoArchitectureRepository:
         payload = self._edge_payload(link, datetime.now(UTC).isoformat())
         with self._transaction() as transaction:
             nodes = transaction.collection(self._entities)
+            edges = transaction.collection(self._edges)
             locations = []
             endpoints = {}
             for key in (link.source_key, link.target_key):
                 row = nodes.get(key)
+                if project_key is not None and (
+                    row is None or row["entity_type"] != "Goal" or row.get("project_key") not in (None, project_key)
+                    or self._direct_projects(nodes, edges, key) != {project_key}
+                ):
+                    raise ArchitectureGraphError("Both goals must belong exclusively to the selected project")
                 if row is None:
                     raise ArchitectureGraphError(f"Architecture entity '{key}' was not found")
                 node = _ENTITY.validate_python(row)
@@ -1685,7 +1696,6 @@ class ArangoArchitectureRepository:
                 for node, expected in zip((left, right), required_types[kind])
             ):
                 raise ArchitectureGraphError(f"Invalid endpoint types for {kind}")
-            edges = transaction.collection(self._edges)
             previous = edges.get(payload["_key"])
             if previous:
                 payload["created_at"] = previous["created_at"]

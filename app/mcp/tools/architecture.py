@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from functools import partial
+
 import anyio
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -153,11 +155,22 @@ def register_architecture_tools(
             raise ToolError(str(exc)) from exc
 
     @mcp.tool
-    async def link_architecture_entities(link: ArchitectureLink) -> ArchitectureRelationship:
-        """Link two graph entities with a typed relationship, confidence, and cited source."""
+    async def link_architecture_entities(
+        link: ArchitectureLink, project_key: MemoryKey | None = None,
+    ) -> ArchitectureRelationship:
+        """Link graph entities with a typed relationship, confidence, and cited source.
+
+        For a project-scoped goal link, supply project_key and a supports_goal link
+        from the child goal to the parent goal. Both goals must belong to that project.
+        """
         if auth_required:
             require_writer()
         try:
+            if project_key is not None:
+                return await anyio.to_thread.run_sync(partial(repository.put_link, link, project_key=project_key))
+            if (link.relationship_type == "supports_goal" and
+                    (access := current_project_access.get()) is not None and not access.unrestricted):
+                raise ToolError("Provide project_key to link two goals in a project where you have write access.")
             return await anyio.to_thread.run_sync(repository.put_link, link)
         except ArchitectureGraphError as exc:
             raise ToolError(str(exc)) from exc
