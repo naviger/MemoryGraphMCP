@@ -47,3 +47,51 @@ export function blockerImpact(index, blocker) {
   }
   return { immediate, stillBlocked, downstream, distance, edges };
 }
+
+export function layoutBlockerImpact(impact) {
+  const columns = new Map([...impact.distance.keys()].map((key) => [key, 0]));
+  const blocker = columns.keys().next().value;
+  if (blocker === undefined) return { columns, forward: [], circular: [] };
+
+  const outgoing = new Map([...columns.keys()].map((key) => [key, []]));
+  for (const edge of impact.edges) outgoing.get(edge.source).push(edge);
+  const active = new Set([blocker]);
+  const finished = new Set();
+  const circular = [];
+  const stack = [{ key: blocker, edges: outgoing.get(blocker).values() }];
+  // Only remove edges that close a cycle on the current dependency path.
+  while (stack.length) {
+    const frame = stack.at(-1);
+    const { value: edge, done } = frame.edges.next();
+    if (done) {
+      active.delete(frame.key);
+      finished.add(frame.key);
+      stack.pop();
+    } else if (active.has(edge.target)) {
+      circular.push(edge);
+    } else if (!finished.has(edge.target)) {
+      active.add(edge.target);
+      stack.push({ key: edge.target, edges: outgoing.get(edge.target).values() });
+    }
+  }
+
+  const circularEdges = new Set(circular);
+  for (const source of [...finished].reverse()) {
+    for (const edge of outgoing.get(source)) {
+      if (!circularEdges.has(edge)) {
+        columns.set(edge.target, Math.max(columns.get(edge.target), columns.get(source) + 1));
+      }
+    }
+  }
+  return { columns, forward: impact.edges.filter((edge) => !circularEdges.has(edge)), circular };
+}
+
+export function forwardConnectorPath(sourceX, sourceY, targetX, targetY, laneY) {
+  const start = `M ${sourceX} ${sourceY}`;
+  if (laneY === undefined) return `${start} L ${targetX} ${targetY}`;
+
+  const bend = Math.min(18, (targetX - sourceX) / 4);
+  return `${start} C ${sourceX + bend / 2} ${sourceY} ${sourceX + bend / 2} ${laneY} ${sourceX + bend} ${laneY}`
+    + ` L ${targetX - bend} ${laneY}`
+    + ` C ${targetX - bend / 2} ${laneY} ${targetX - bend / 2} ${targetY} ${targetX} ${targetY}`;
+}
