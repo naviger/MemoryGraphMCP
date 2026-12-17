@@ -4,6 +4,7 @@ import anyio
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 
+from app.auth.project_access import ProjectAccessDenied, current_project_access
 from app.domain.architecture import (
     ArchitectureEntity,
     ArchitectureIndexResult,
@@ -60,10 +61,21 @@ def register_architecture_tools(
     @mcp.tool
     async def review_change(change: ChangeReflectionInput) -> Observation:
         """Reflect on a change and store evidence, scoped entities, and tentative relationships."""
-        actor = require_writer() if auth_required else None
+        try:
+            actor = require_writer() if auth_required else None
+            access = current_project_access.get()
+            if access is not None:
+                access.require(change.project_key, write=True)
+        except (ToolError, ProjectAccessDenied) as exc:
+            raise ToolError(
+                "review_change requires a writer role and write access to the selected project. "
+                "Ask an administrator for write access to this project."
+            ) from exc
         capture = KnowledgeCaptureService(repository, service.memory)
         try:
             return await anyio.to_thread.run_sync(capture.reflect, change, actor)
+        except ProjectAccessDenied as exc:
+            raise ToolError("review_change requires readable evidence linked to the selected project.") from exc
         except ArchitectureGraphError as exc:
             raise ToolError(str(exc)) from exc
 
@@ -157,7 +169,12 @@ def register_architecture_tools(
 
     @mcp.tool
     async def trace_architecture(request: ArchitectureTrace) -> list[ArchitecturePath]:
-        """Follow typed graph relationships in either direction and return paths with provenance."""
+        """Follow typed graph relationships in either direction and return paths with provenance.
+
+        For directly linked project records, use the project key, depth=1 and entity_types
+        such as Observation or Task. This lookup does not depend on record titles. Task
+        results include status. The bounded trace is not a paginated project inventory.
+        """
         try:
             return await anyio.to_thread.run_sync(repository.trace, request)
         except ArchitectureGraphError as exc:

@@ -252,6 +252,10 @@ class ScopedGraph(_Scoped):
                     "repository_key": node.repository_key if node.repository_key in keys else None,
                 }) for node in scope.entities
             ]})
+        if name == "capture_goal_support":
+            changed, goals = args
+            auth.require_records(access, [*changed, *goals], 1)
+            return operation(*args, **kwargs)
         if name == "task_adr_revision_evidence":
             project, adr_key, revision = args
             access.require(project)

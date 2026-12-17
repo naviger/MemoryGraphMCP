@@ -370,11 +370,11 @@ async def test_tracker_events_are_scoped_replay_safe_and_ordered(
             with pytest.raises(ToolError, match="not exclusively linked"):
                 await send(task_key=task_key)
         claims["subject"] = "another-writer"
-        with pytest.raises(ToolError, match="not the configured"):
+        with pytest.raises(ToolError, match="requires the configured tracker producer"):
             await send()
         claims["subject"] = "tracker"
         claims["raw"]["roles"] = ["reader"]
-        with pytest.raises(ToolError, match="writer or admin"):
+        with pytest.raises(ToolError, match="requires the configured tracker producer"):
             await send()
         claims["raw"]["roles"] = ["writer"]
         assert not repository.database.collection("architecture_events").documents_by_key

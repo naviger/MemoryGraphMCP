@@ -1,6 +1,9 @@
 import io
 import tarfile
+from types import SimpleNamespace
 
+import httpx
+from pydantic import SecretStr
 import pytest
 
 from app.services import commit_source_search
@@ -137,3 +140,40 @@ async def test_path_search_reads_only_requested_pinned_file_and_keeps_transactio
     assert await commit_source_search.search_published_commit(
         "org/repo", sha, "journal receipt", 1, None, "../retention.py",
     ) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("repo_status", "commit_status", "code"), [
+    (404, None, "github_source_inaccessible"),
+    (200, 403, "github_source_inaccessible"),
+    (200, 404, "github_revision_unknown"),
+    (200, 200, None),
+    (429, None, None),
+])
+async def test_failed_source_reads_distinguish_github_access_and_revision(
+    monkeypatch, repo_status, commit_status, code,
+):
+    sha = "b" * 40
+    root = "/repos/fixture/private"
+    requests = []
+
+    def github(request):
+        assert request.headers["authorization"] == "Bearer fixture-token"
+        requests.append(request.url.path)
+        if request.url.path == root:
+            return httpx.Response(repo_status, headers={"x-github-request-id": "AB:123"})
+        assert request.url.path == f"{root}/git/commits/{sha}"
+        return httpx.Response(commit_status, headers={"x-github-request-id": "CD:456"})
+
+    monkeypatch.setattr(commit_source_search, "httpx", SimpleNamespace(
+        AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(github), **kwargs),
+        HTTPError=httpx.HTTPError,
+    ))
+    if code:
+        with pytest.raises(LookupError, match=f"{code}:") as error:
+            await commit_source_search.diagnose_github_source("fixture/private", sha, SecretStr("fixture-token"))
+        assert ("CD:456" if repo_status == 200 else "AB:123") in str(error.value)
+        assert "fixture-token" not in str(error.value)
+    else:
+        await commit_source_search.diagnose_github_source("fixture/private", sha, SecretStr("fixture-token"))
+    assert requests == ([root, f"{root}/git/commits/{sha}"] if repo_status == 200 else [root])
