@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { assignConnectorLanes, blockerImpact, forwardConnectorPath, indexTaskBlockers,
+import { assignConnectorLanes, blockerImpact, dependencyHighlight, forwardConnectorPath, indexTaskBlockers,
   layoutTaskDependencies, upstreamBlockers } from '../src/taskBlockerMap.js';
 
 const task = (key, status = 'open') => ({ key, status });
@@ -140,4 +140,41 @@ test('rounds orthogonal paths without reversing direction or moving endpoints', 
     'M 226 31 L 302 31');
   assert.equal(forwardConnectorPath(226, 31, 604, 117, { departureX: 244, arrivalX: 546, laneY: -24 }),
     'M 226 31 L 237 31 Q 244 31 244 24 L 244 -17 Q 244 -24 251 -24 L 539 -24 Q 546 -24 546 -17 L 546 110 Q 546 117 553 117 L 604 117');
+});
+
+test('highlights all arrows in each dependency chain without including unrelated branches', () => {
+  const index = indexTaskBlockers([
+    'root', 'blocker', 'selected', 'child', 'grandchild', 'other-blocker', 'other-dependent',
+  ].map((key) => task(key)), {
+    blocker: { keys: ['root'] },
+    selected: { keys: ['blocker'] },
+    child: { keys: ['selected', 'other-blocker'] },
+    grandchild: { keys: ['child', 'selected', 'root'] },
+    'other-dependent': { keys: ['blocker'] },
+  });
+  const highlight = dependencyHighlight(index, 'selected');
+  assert.deepEqual([...index.prerequisites.keys()].map(highlight.taskDirection), [
+    'upstream', 'upstream', undefined, 'downstream', 'downstream', undefined, undefined,
+  ]);
+  assert.deepEqual(layoutTaskDependencies(index).forward.map(({ source, target }) =>
+    [source, target, highlight.arrowDirection(source, target)]), [
+    ['root', 'blocker', 'upstream'],
+    ['root', 'grandchild', undefined],
+    ['blocker', 'selected', 'upstream'],
+    ['blocker', 'other-dependent', undefined],
+    ['selected', 'child', 'downstream'],
+    ['selected', 'grandchild', 'downstream'],
+    ['other-blocker', 'child', undefined],
+    ['child', 'grandchild', 'downstream'],
+  ]);
+});
+
+test('marks tasks and connectors in both directions when circular prerequisites exist', () => {
+  const index = indexTaskBlockers([task('a'), task('b'), task('c')], {
+    a: { keys: ['c'] }, b: { keys: ['a'] }, c: { keys: ['b'] },
+  });
+  const highlight = dependencyHighlight(index, 'a');
+  assert.equal(highlight.taskDirection('a'), undefined);
+  assert.equal(highlight.taskDirection('b'), 'both');
+  assert.equal(highlight.arrowDirection('b', 'c'), 'both');
 });

@@ -103,6 +103,30 @@ export function upstreamBlockers(index, taskKey) {
   return queue.slice(1);
 }
 
+export function dependencyHighlight(index, taskKey) {
+  const upstream = upstreamBlockers(index, taskKey);
+  const impact = blockerImpact(index, taskKey);
+  const ancestors = new Set(upstream);
+  const descendants = new Set([...impact.distance.keys()].filter((key) => key !== taskKey));
+
+  function direction(isUpstream, isDownstream) {
+    if (isUpstream && isDownstream) return 'both';
+    if (isUpstream) return 'upstream';
+    if (isDownstream) return 'downstream';
+    return undefined;
+  }
+
+  return {
+    upstream,
+    impact,
+    taskDirection: (key) => direction(ancestors.has(key), descendants.has(key)),
+    arrowDirection: (source, target) => direction(
+      ancestors.has(source) && (target === taskKey || ancestors.has(target)),
+      descendants.has(target) && (source === taskKey || descendants.has(source)),
+    ),
+  };
+}
+
 export function assignConnectorLanes({ columns, forward }, cardWidth) {
   const gutters = new Map();
   const shortcuts = new Map();

@@ -3,11 +3,18 @@ import { BaseEdge, Controls, Handle, Position, ReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { DetailLink } from './Details.jsx';
 import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
-import { assignConnectorLanes, blockerImpact, forwardConnectorPath, indexTaskBlockers,
-  layoutTaskDependencies, upstreamBlockers } from './taskBlockerMap.js';
+import { assignConnectorLanes, dependencyHighlight, forwardConnectorPath, indexTaskBlockers,
+  layoutTaskDependencies } from './taskBlockerMap.js';
 
 const EDGE_COLOR = '#587783';
 const SELECTED_EDGE_COLOR = '#00776e';
+const UPSTREAM_EDGE_COLOR = '#a96e00';
+const DOWNSTREAM_EDGE_COLOR = '#267fa8';
+const CHAIN_LABEL = {
+  upstream: 'Upstream blocker',
+  downstream: 'Downstream task',
+  both: 'Upstream blocker and downstream task',
+};
 const CARD_WIDTH = 226;
 const CARD_HEIGHT = 62;
 const ROW_STEP = 86;
@@ -17,6 +24,7 @@ function BlockerNode({ data }) {
     {data.incoming.map((id, i) => <Handle key={id} id={id} type="target" position={Position.Left}
       style={{ top: handleOffset(i, data.incoming.length) }} className="blocker-handle" />)}
     <button type="button" className="blocker-node nodrag nopan" aria-pressed={data.inspecting}
+      data-chain={data.chain} aria-description={CHAIN_LABEL[data.chain]}
       data-endpoint={data.endpoint || undefined} onClick={() => data.inspect(data.task.key)}
       title={data.task.name}>
       <span className="blocker-node-name">{data.task.name}</span>
@@ -33,8 +41,12 @@ function handleOffset(index, count) {
 function ForwardConnector({ id, sourceX, sourceY, targetX, targetY, selected, data }) {
   const marker = `task-map-arrow-${useId()}`;
   const path = forwardConnectorPath(sourceX, sourceY, targetX, targetY, data.route);
-  const emphasized = selected || data.incident;
-  const color = emphasized ? SELECTED_EDGE_COLOR : EDGE_COLOR;
+  const { chain } = data;
+  const emphasized = selected || Boolean(chain);
+  let color = EDGE_COLOR;
+  if (selected) color = SELECTED_EDGE_COLOR;
+  else if (chain === 'upstream') color = UPSTREAM_EDGE_COLOR;
+  else if (chain) color = DOWNSTREAM_EDGE_COLOR;
   const width = emphasized ? 3.5 : 1.5;
   return <>
     <defs>
@@ -46,6 +58,8 @@ function ForwardConnector({ id, sourceX, sourceY, targetX, targetY, selected, da
     </defs>
     <BaseEdge id={id} path={path} markerEnd={`url(#${marker})`} interactionWidth={0}
       style={{ stroke: color, strokeWidth: width }} />
+    {chain === 'both' && <path d={path} fill="none" stroke={UPSTREAM_EDGE_COLOR}
+      strokeWidth={width} strokeDasharray="6 5" pointerEvents="none" />}
     <path d={path} className="blocker-edge-hit nopan" tabIndex={0} role="button"
       aria-label={data.label} aria-pressed={selected}
       onClick={() => data.select(id)}
@@ -73,7 +87,7 @@ function TaskSummary({ task, index }) {
   </dl>;
 }
 
-function BlockerDetails({ taskKey, edge, index, projectKey, navigate }) {
+function BlockerDetails({ taskKey, edge, highlight, index, projectKey, navigate }) {
   const panelRef = useRef(null);
   const { tasksByKey, prerequisites } = index;
   useLayoutEffect(() => {
@@ -111,8 +125,7 @@ function BlockerDetails({ taskKey, edge, index, projectKey, navigate }) {
   if (taskKey) {
     const task = tasksByKey.get(taskKey);
     const { remaining, unavailable } = prerequisites.get(taskKey);
-    const upstream = upstreamBlockers(index, taskKey);
-    const { immediate, stillBlocked, downstream } = blockerImpact(index, taskKey);
+    const { upstream, impact: { immediate, stillBlocked, downstream } } = highlight;
     const affected = [
       ...immediate.map((key) => [key, 'Only remaining blocker']),
       ...stillBlocked.map((key) => [key, 'Has other prerequisites']),
@@ -121,13 +134,13 @@ function BlockerDetails({ taskKey, edge, index, projectKey, navigate }) {
     taskDetails = <>
       <h4>{taskLink(taskKey)}</h4>
       <TaskSummary task={task} index={index} />
-      <h4>Upstream blockers</h4>
+      <h4 className="blocker-chain-heading" data-chain="upstream">Upstream blockers</h4>
       {upstream.length > 0 && <ul>{upstream.map((key) => <li key={key}>
         {taskLink(key)}{!remaining.includes(key) && <small>Indirect dependency</small>}
       </li>)}</ul>}
       {unavailable && <p>Some direct prerequisites are unavailable.</p>}
       {!upstream.length && !unavailable && <p>None</p>}
-      <h4>Downstream tasks</h4>
+      <h4 className="blocker-chain-heading" data-chain="downstream">Downstream tasks</h4>
       {affected.length ? <ul>{affected.map(([key, note]) => <li key={key}>
         {taskLink(key)}<small>{note}</small>
       </li>)}</ul> : <p>None</p>}
@@ -153,17 +166,18 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
   if (!layout.columns.size) return <p className="blocker-empty">No open or in-progress tasks in this project.</p>;
 
   const taskKey = index.prerequisites.has(selection?.task) ? selection.task : null;
+  const highlight = taskKey ? dependencyHighlight(index, taskKey) : null;
   const incoming = new Map([...layout.columns.keys()].map((key) => [key, []]));
   const edges = layout.forward.map(({ source, target }, i) => {
     const id = JSON.stringify([source, target]);
     incoming.get(target).push(id);
     const selected = selection?.edge === id;
-    const incident = taskKey === source || taskKey === target;
+    const chain = highlight?.arrowDirection(source, target);
     return {
       id, source, target, type: 'forward', targetHandle: id,
-      selected, zIndex: selected || incident ? 1 : 0,
+      selected, zIndex: selected || chain ? 1 : 0,
       data: {
-        route: routes[i], incident,
+        route: routes[i], chain,
         label: `${index.tasksByKey.get(source).name} blocks ${index.tasksByKey.get(target).name}`,
         select: (key) => setSelection((current) => current?.edge === key ? null : { edge: key }),
       },
@@ -181,7 +195,7 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
       data: {
         task, incoming: incoming.get(key), hasOutgoing: index.dependents.has(key),
         state: taskState(index, task), endpoint: selected?.source === key || selected?.target === key,
-        inspecting: key === taskKey,
+        inspecting: key === taskKey, chain: highlight?.taskDirection(key),
         inspect: (key) => setSelection((current) => current?.task === key ? null : { task: key }),
       },
     };
@@ -202,7 +216,7 @@ export default function TaskBlockerMap({ tasks, blockers, projectKey, navigate }
           <Controls showInteractive={false} />
         </ReactFlow>
       </div>
-      <BlockerDetails taskKey={taskKey} edge={selected} index={index}
+      <BlockerDetails taskKey={taskKey} edge={selected} highlight={highlight} index={index}
         projectKey={projectKey} navigate={navigate} />
     </div>
   </div>;
