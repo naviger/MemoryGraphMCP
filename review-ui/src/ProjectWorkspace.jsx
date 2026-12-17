@@ -1,5 +1,5 @@
 import { TASK_FILTER_STATES, visibleTaskState } from './taskStates.js';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { reviewRequest } from './api.js';
 import { DetailLink } from './Details.jsx';
 import { MarkdownEditor } from './MarkdownEditor.jsx';
@@ -320,9 +320,37 @@ function TaskIssueActions({ task, tracker, save }) {
   </details>;
 }
 
+function TaskMapAction({ tasks, blockers, projectKey, navigate, disabled }) {
+  const [open, setOpen] = useState(false);
+  const heading = useId();
+  const dialog = useRef(null);
+  const trigger = useRef(null);
+
+  return <>
+    <button className="button outlined" type="button" aria-haspopup="dialog" ref={trigger} disabled={disabled}
+      onClick={() => {
+        dialog.current.showModal();
+        setOpen(true);
+      }}>Task Map</button>
+    <dialog className="task-map-modal" ref={dialog} aria-labelledby={heading} onClose={() => {
+      setOpen(false);
+      trigger.current?.focus({ preventScroll: true });
+    }}>
+      <header>
+        <h2 id={heading}>Task Map</h2>
+        <button className="button outlined" type="button" autoFocus onClick={() => dialog.current.close()}>Close</button>
+      </header>
+      {open && <TaskBlockerMap tasks={tasks} blockers={blockers} projectKey={projectKey}
+        navigate={(event, href) => {
+          navigate(event, href);
+          if (event.defaultPrevented) dialog.current?.close();
+        }} />}
+    </dialog>
+  </>;
+}
+
 export default function ProjectWorkspace({ projectKey, token, navigate, onUnauthorized }) {
   const [kind, setKind] = useState('Task');
-  const [taskView, setTaskView] = useState('table');
   const [states, setStates] = useState(['open', 'in_progress', 'blocked']);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
@@ -344,7 +372,6 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
   const tasks = (data?.items || []).filter((item) => item.entity_type === 'Task');
   tasks.sort((left, right) =>
     (left.position ?? Infinity) - (right.position ?? Infinity) || left.key.localeCompare(right.key));
-  const showBlockerMap = kind === 'Task' && taskView === 'map';
   const tasksByKey = new Map(tasks.map((task) => [task.key, task]));
   const taskPositions = new Map(tasks.map((item, index) => [item.key, index + 1]));
   function taskState(item) {
@@ -410,13 +437,11 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     <div className="workspace-actions">
       {kind === 'Task' && <button className="button outlined" type="button" onClick={refresh}>Refresh tasks</button>}
       {data?.can_write && <button className="button primary" type="button" onClick={() => setEditor({ type: 'create' })}>Add {kind.toLowerCase()}</button>}
+      {kind === 'Task' && <TaskMapAction tasks={tasks} blockers={data?.task_blockers}
+        projectKey={projectKey} navigate={navigate} disabled={!data} />}
     </div>
     </div>
-    {kind === 'Task' && <div className="task-view-selector" role="group" aria-label="Task view">
-      <button type="button" className="button outlined" aria-pressed={!showBlockerMap} onClick={() => setTaskView('table')}>Task table</button>
-      <button type="button" className="button outlined" aria-pressed={showBlockerMap} onClick={() => setTaskView('map')}>Blocker map</button>
-    </div>}
-    {kind === 'Task' && !showBlockerMap && <fieldset className="task-state-filters">
+    {kind === 'Task' && <fieldset className="task-state-filters">
       <legend>Filter tasks by state</legend>
       {Object.entries(STATES).map(([key, label]) => <label key={key}>
         <input type="checkbox" checked={states.includes(key)} onChange={() => setStates((current) =>
@@ -428,9 +453,7 @@ export default function ProjectWorkspace({ projectKey, token, navigate, onUnauth
     {actionError && <p className="status error" role="alert">{actionError}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Loading workspace…</p>}
-    {data && showBlockerMap && <TaskBlockerMap tasks={tasks} blockers={data.task_blockers}
-      projectKey={projectKey} navigate={navigate} />}
-    {data && !showBlockerMap && <div className="table-scroll"><table className="change-table workspace-table">
+    {data && <div className="table-scroll"><table className="change-table workspace-table">
       <thead><tr>
         {kind === 'Task' && <th scope="col" className="task-order-column" aria-sort={sort.field === 'position' ? sort.direction : undefined}>
           <button type="button" className="task-sort-header" onClick={() => setColumn('position')}>Order</button>
