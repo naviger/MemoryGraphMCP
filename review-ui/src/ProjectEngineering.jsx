@@ -32,11 +32,12 @@ function CurrentTesting({ repositories, projectKey, navigate }) {
       <h4>{repo.github ? <a href={`https://github.com/${repo.github}`}>{repo.name}</a> : repo.name}</h4>
       <p>Default branch revision <Commit value={repo.head_commit} /></p>
       <p><strong>{!repo.head_commit ? 'Branch revision unavailable'
-        : repo.ci ? ciStatus[repo.ci.status] : 'No exact-commit CI result imported'}</strong>
+        : !repo.ci ? 'No exact-commit CI result imported'
+          : repo.ci.counts_reported ? ciStatus[repo.ci.status] : `Workflow ${repo.ci.status}`}</strong>
         {repo.ci && <> · <VerifiedTime value={repo.ci.finished_at} /></>}
       </p>
       {repo.ci?.counts_reported && <p>{repo.ci.passed} passed · {repo.ci.failed} failed · {repo.ci.skipped} skipped</p>}
-      {repo.ci && !repo.ci.counts_reported && <p>CI reported a workflow result.</p>}
+      {repo.ci && !repo.ci.counts_reported && <p>Verified test results are unavailable for this workflow.</p>}
       <div className="engineering-links">
         {/^https?:\/\//i.test(repo.ci?.url ?? '') && <a href={repo.ci.url}>GitHub CI run</a>}
         {repo.head_commit && <InternalLink navigate={navigate} href={engineeringHref(projectKey, 'source-control', {
@@ -98,7 +99,8 @@ function Environment({ environment, projectKey, navigate }) {
               <td><InternalLink navigate={navigate} href={`/entities/${encodeURIComponent(evidence.deployment.key)}`}>
                 <Commit value={evidence.deployment.revision.commit} />
               </InternalLink></td>
-              <td><strong>{revisionStatus(environment, evidence)}</strong><div>{deliveryCI[evidence.ci_status]}</div></td>
+              <td><strong>{revisionStatus(environment, evidence)}</strong><div>{evidence.ci_status === 'verified' && evidence.ci_run?.revision_basis === 'workflow_head'
+                ? 'Passing workflow · Test results unavailable' : deliveryCI[evidence.ci_status]}</div></td>
               <td><VerifiedTime value={evidence.deployment.verified_at} /></td>
             </> : <td colSpan={3}>No verified deployment receipt</td>}
           </tr>

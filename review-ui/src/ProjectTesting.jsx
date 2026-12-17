@@ -4,6 +4,10 @@ import { DetailLink } from './Details.jsx';
 
 const timestamp = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const runStatus = { passed: 'Passed', failed: 'Failed', cancelled: 'Cancelled' };
+function testRunStatus(run) {
+  if (run.build_status === 'failed') return 'Build failed';
+  return run.counts_reported === false ? `Workflow ${run.status}` : runStatus[run.status];
+}
 const buildStatus = { passed: 'Passed', failed: 'Failed', skipped: 'Skipped' };
 const healthLabels = { green: 'Healthy', yellow: 'Warnings', red: 'Failing', unknown: 'Unknown' };
 const freshnessLabels = {
@@ -373,7 +377,7 @@ function RunHistory({ endpoint, token, active, onUnauthorized, onSelect, selecte
             </button></th>
             <td>{run.run_id.split(':')[1]}</td>
             <td><code title={run.commit}>{run.commit.slice(0, 12)}</code></td>
-            <td>{run.build_status === 'failed' ? 'Build failed' : runStatus[run.status]}</td>
+            <td>{testRunStatus(run)}</td>
             <td>{buildStatus[run.build_status] ?? '—'}</td>
             <td>{run.counts_reported === false ? "—" : run.passed}</td><td>{run.counts_reported === false ? "—" : run.failed}</td><td>{run.counts_reported === false ? "—" : run.skipped}</td>
             <td>{run.warning_count ?? '—'}</td>
@@ -538,7 +542,7 @@ function RunDetails({ result, latest, projectKey, token, navigate, onUnauthorize
 
   const title = latest ? 'Latest CI test run' : 'Selected CI test run';
   const facts = [
-    ['Status', run.build_status === 'failed' ? 'Build failed' : runStatus[run.status]],
+    ['Status', testRunStatus(run)],
     ['Build', buildStatus[run.build_status] ?? 'Unrecorded'],
     ['Commit', <code title={run.commit}>{run.commit.slice(0, 12)}</code>],
     ['Finished', <time dateTime={run.finished_at}>{timestamp.format(new Date(run.finished_at))}</time>],
@@ -554,6 +558,7 @@ function RunDetails({ result, latest, projectKey, token, navigate, onUnauthorize
     <section className="detail test-run-details" aria-label={title}>
       <h3>{title}</h3>
       {result.run_url && <a href={result.run_url} target="_blank" rel="noreferrer">Open GitHub Actions attempt</a>}
+      {run.counts_reported === false && <p>Verified test results are unavailable for this workflow.</p>}
       <dl className="facts">{facts.map(([label, value]) => (
         <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
       ))}</dl>

@@ -627,7 +627,9 @@ def build_review_router(
 
         passing = None
         if run and not run_id:
-            passing = run if run.status == "passed" else await details.latest_passing_test_run(key)
+            passing = run if (
+                run.status == "passed" and run.revision_basis == "artifact" and run.counts_reported and run.passed
+            ) else await details.latest_passing_test_run(key)
         signed_in = bool(getattr(request.state, "auth_claims", {}).get("subject"))
         writer = bool(writer_subject(getattr(request.state, "auth_claims", {})))
         can_draft = bool(

@@ -1,3 +1,4 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -95,14 +96,18 @@ def test_ci_publication_requires_dedicated_token_and_pins_project_and_repo():
     assert response.json()["source"] == "github-actions"
 
 
-async def test_local_pull_backfills_missing_attempt_and_skips_known_runs_and_forks(monkeypatch):
+@pytest.mark.parametrize(("checksum", "include_workflow"), [
+    ("valid", False), ("missing", True), ("mismatched", True), ("malformed", True),
+    ("no-artifact", True), ("missing", False), ("mismatched", False),
+])
+async def test_local_pull_checks_artifact_before_importing_results(monkeypatch, checksum, include_workflow):
     from hashlib import sha256
     from io import BytesIO
     from zipfile import ZipFile
 
     import httpx
 
-    from app.domain.test_runs import TestRunInput
+    from app.domain.test_runs import TestRunInput, ci_run_health, project_ci_health
     from app.services import github_test_runs
 
     report = TestRunInput(
@@ -114,6 +119,8 @@ async def test_local_pull_backfills_missing_attempt_and_skips_known_runs_and_for
         failed=0,
         skipped=1,
         failures=[],
+        build_status="passed",
+        warning_count=0,
     )
     buffer = BytesIO()
     with ZipFile(buffer, "w") as archive:
@@ -125,6 +132,7 @@ async def test_local_pull_backfills_missing_attempt_and_skips_known_runs_and_for
         "head_sha": report.commit,
         "head_branch": "main",
         "event": "push",
+        "conclusion": "success",
         "head_repository": {"full_name": "example/project"},
     }
     run["updated_at"] = "2026-11-22T12:00:00Z"
@@ -141,20 +149,15 @@ async def test_local_pull_backfills_missing_attempt_and_skips_known_runs_and_for
         if path.endswith("/workflows/tests.yml/runs"):
             return httpx.Response(200, json={"workflow_runs": [known, fork, run]})
         if path.endswith("/runs/10/artifacts"):
-            return httpx.Response(
-                200,
-                json={
-                    "artifacts": [
-                        {
-                            "id": 2,
-                            "name": "memorygraph-test-run-1",
-                            "expired": False,
-                            "size_in_bytes": len(data),
-                            "digest": f"sha256:{sha256(data).hexdigest()}",
-                        }
-                    ]
-                },
-            )
+            item = {"id": 2, "name": "memorygraph-test-run-1", "expired": False, "size_in_bytes": len(data)}
+            digest = {
+                "valid": f"sha256:{sha256(data).hexdigest()}",
+                "mismatched": f"sha256:{'0' * 64}",
+                "malformed": "sha256:invalid",
+            }.get(checksum)
+            if digest:
+                item["digest"] = digest
+            return httpx.Response(200, json={"artifacts": [] if checksum == "no-artifact" else [item]})
         assert path.endswith("/artifacts/2/zip")
         return httpx.Response(200, content=data)
 
@@ -185,17 +188,32 @@ async def test_local_pull_backfills_missing_attempt_and_skips_known_runs_and_for
         ci_repository_key="repository",
         ci_github_repository="example/project",
         ci_github_read_token="read-only",
+        ci_import_workflow_results=include_workflow,
     )
     head = github_test_runs.GitHubBranchHead()
     await github_test_runs.pull_test_runs(settings, graph, head)
     await github_test_runs.pull_test_runs(settings, graph, head)
-    assert visited.count("/repos/example/project/actions/runs/10/artifacts") == 1
+    preserves_evidence = checksum == "valid" or include_workflow
+    assert visited.count("/repos/example/project/actions/runs/10/artifacts") == (1 if preserves_evidence else 2)
+    downloads = visited.count("/repos/example/project/actions/artifacts/2/zip")
+    assert downloads == (1 if preserves_evidence else 2) * int(checksum in {"valid", "mismatched"})
     assert "/repos/example/project/actions/runs/12/artifacts" not in visited
     assert head.current() == "b" * 40
     assert "/repos/example/project/actions/runs/11/artifacts" not in visited
-    assert graph.stored.run_id == report.run_id
-    assert graph.stored.passed == 4
-    assert graph.stored.repository_key == "repository"
+    if preserves_evidence:
+        assert (graph.stored.run_id, graph.stored.commit, graph.stored.repository_key, graph.stored.status) == (
+            report.run_id, report.commit, "repository", "passed",
+        )
+        if checksum == "valid":
+            assert graph.stored.counts_reported and graph.stored.passed == 4
+            assert ci_run_health(graph.stored) == "green"
+        else:
+            assert not graph.stored.counts_reported and graph.stored.passed == 0
+            assert graph.stored.revision_basis == "workflow_head"
+            assert ci_run_health(graph.stored) == "unknown"
+            assert project_ci_health(graph.stored, report.commit).freshness == "unverified"
+    else:
+        assert graph.stored is None
 
 
 def test_recurring_failures_count_distinct_attempts_by_test_and_file():
@@ -252,6 +270,9 @@ def test_ci_health_distinguishes_failures_warnings_and_missing_evidence():
     assert ci_run_health(run.model_copy(update={"status": "failed"})) == "red"
     complete = run.model_copy(update={"build_status": "passed", "warning_count": 0})
     assert ci_run_health(complete) == "green"
+    assert ci_run_health(complete.model_copy(update={"counts_reported": False})) == "unknown"
+    assert ci_run_health(complete.model_copy(update={"revision_basis": "workflow_head"})) == "unknown"
+    assert ci_run_health(complete.model_copy(update={"revision_basis": "pr_head", "status": "failed"})) == "red"
     assert ci_run_health(complete.model_copy(update={"warning_count": 2})) == "yellow"
     assert project_ci_health(complete, complete.commit).freshness == "current"
     stale = project_ci_health(complete, "b" * 40)

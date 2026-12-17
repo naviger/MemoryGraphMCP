@@ -157,6 +157,12 @@ async def _read_artifact(client: httpx.AsyncClient, run: dict) -> bytes | None:
     if artifact is None:
         return None
 
+    digest = artifact.get("digest")
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        _LOG.warning("github_test_artifact_unverified", run_id=run["id"], attempt=run["run_attempt"],
+                     reason="missing_or_invalid_digest")
+        return None
+
     archive = bytearray()
     async with client.stream("GET", f"actions/artifacts/{artifact['id']}/zip") as download:
         download.raise_for_status()
@@ -164,9 +170,10 @@ async def _read_artifact(client: httpx.AsyncClient, run: dict) -> bytes | None:
             archive.extend(chunk)
             if len(archive) > _MAX_BYTES:
                 raise ValueError("Artifact exceeds download size limit")
-    digest = artifact.get("digest")
-    if digest and digest != f"sha256:{sha256(archive).hexdigest()}":
-        raise ValueError("Artifact digest does not match GitHub metadata")
+    if digest != f"sha256:{sha256(archive).hexdigest()}":
+        _LOG.warning("github_test_artifact_unverified", run_id=run["id"], attempt=run["run_attempt"],
+                     reason="digest_mismatch")
+        return None
     with ZipFile(BytesIO(archive)) as package:
         member = package.getinfo("test-run.json")
         if member.file_size > _MAX_BYTES:

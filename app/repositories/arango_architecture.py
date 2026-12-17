@@ -1579,7 +1579,10 @@ class ArangoArchitectureRepository:
             FOR event IN @@events
                 FILTER event.event_type == "test.run.finished" AND event.project_key == @key
                 FILTER @run_id == null OR event.payload.run_id == @run_id
-                FILTER !@passed_only OR event.payload.status == "passed"
+                FILTER !@passed_only OR (
+                    event.payload.status == "passed" AND NOT_NULL(event.payload.revision_basis, "artifact") == "artifact"
+                    AND event.payload.counts_reported != false AND event.payload.passed > 0
+                )
                 SORT event.occurred_at_us DESC, event._key DESC
                 LIMIT 1
                 RETURN event.payload
