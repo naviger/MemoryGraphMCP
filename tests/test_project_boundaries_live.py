@@ -1736,10 +1736,21 @@ def test_ai_grouping_suggests_without_creating_tasks(application_module, live_pr
         assert client.post(f"{path}/{keys[0]}/task", headers=writer).json()["key"] == task_key
 
 
-def test_finding_keeps_assigned_task_if_reference_link_is_missing(application_module, live_projects):
+def test_finding_keeps_assigned_task_if_reference_link_is_missing(application_module, live_projects, monkeypatch):
     from app.domain.architecture import ArchitectureLink, Observation, Task, architecture_key
 
-    settings, workspace, _ = live_projects
+    from app.domain.architecture_events import TaskUpserted
+
+    settings, workspace, tasks = live_projects
+    settings = settings.model_copy(update={
+        "graph_event_producer_subject": "tracker", "graph_event_project_key": "alpha",
+        "github_issue_tracker_repository": "naviger/example",
+    })
+
+    async def skip_polling(_sync):
+        pass
+
+    monkeypatch.setattr("app.services.github_issues.GitHubIssueSync.run", skip_polling)
     graph = workspace.graph
     finding_keys = ["alpha-input", "alpha-output", "alpha-unassigned"]
     for key in finding_keys:
@@ -1763,15 +1774,40 @@ def test_finding_keeps_assigned_task_if_reference_link_is_missing(application_mo
         })
         assert original.status_code == 200, original.text
         task_key = original.json()["key"]
+        graph.save_github_issue_task_link("alpha", "naviger/example", task_key, "fixture", {}, 11)
+        graph.ingest_event("github-issues:naviger/example", "alpha", TaskUpserted(
+            event_type="task.upserted", task_key=task_key, event_id="handoff-owner",
+            project_key="alpha", occurred_at=datetime.now(timezone.utc), name="Tracker title",
+            owner="reviewer", priority="P1",
+        ), attribution_only=True)
+        completed = workspace.create(
+            "alpha", WorkDraft(kind="Task", name="Completed prerequisite", description="Fixture"), "fixture",
+        )
+        graph.put_entity(completed.model_copy(update={"status": "done"}))
+        for blocker in (tasks["alpha"], completed, tasks["beta"]):
+            with graph._transaction() as transaction:
+                workspace.link(transaction, task_key, blocker.key, "blocked_by", datetime.now(timezone.utc))
         assigned, _, unassigned = finding_keys
         edge_key = architecture_key(task_key, "references", assigned, "project-workspace")
         edges = graph._database().collection(graph._edges)
         edges.delete(edge_key)
 
-        listing = client.get(path, headers=writer)
+        reader = headers_for(settings, "reader", "read")
+        listing = client.get(path, headers=reader)
         assert listing.status_code == 200, listing.text
-        assignments = {item["key"]: item["task_key"] for item in listing.json()["items"]}
-        assert assignments[unassigned] is None
+        data = listing.json()
+        assert data["can_write"] is False
+        assignments = {item["key"]: item["task_key"] for item in data["items"]}
+        assert assignments == {assigned: task_key, finding_keys[1]: task_key, unassigned: None}
+        assert data["tasks"] == {task_key: {
+            "name": "Review the input and output", "status": "open", "owner": "reviewer", "priority": "P1",
+            "blockers": [{"key": tasks["alpha"].key, "name": tasks["alpha"].name, "status": "open"}],
+            "unavailable_blockers": True,
+        }}
+        assert data["task_issue_links"] == {
+            task_key: {"number": 11, "url": "https://github.com/naviger/example/issues/11"},
+        }
+        assert client.get(path.replace("/alpha/", "/beta/"), headers=reader).status_code == 403
         overlapping = client.post(f"{path}/group-task", headers=writer, json={
             "title": "Overlapping group", "finding_keys": [assigned, unassigned],
         })

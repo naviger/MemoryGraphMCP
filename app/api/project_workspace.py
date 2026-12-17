@@ -158,8 +158,16 @@ def build_workspace_router(prefix, workspace, executor, capture_workers, automat
         actor = authorize(project, request)
         access = current_project_access.get()
         response.headers["Cache-Control"] = "no-store"
-        return {"items": await invoke(workspace.project_findings, project),
-                "can_write": bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write"))}
+        items = await invoke(workspace.project_findings, project)
+        task_keys = list(dict.fromkeys(item.task_key for item in items if item.task_key))
+        tasks = await invoke(workspace.finding_task_summaries, project, task_keys) if task_keys else {}
+        tracker = issue_trackers.get(project)
+        issue_links = await invoke(tracker.workspace_links) if tracker and tasks else {}
+        return {
+            "items": items, "tasks": tasks,
+            "task_issue_links": {key: issue_links[key] for key in tasks if key in issue_links},
+            "can_write": bool(actor and (not access or access.unrestricted or access.grants.get(project) == "write")),
+        }
 
     @router.post("/{project}/findings/suggestions")
     async def suggest_finding_groups(project: MemoryKey, request: Request) -> FindingGrouping:

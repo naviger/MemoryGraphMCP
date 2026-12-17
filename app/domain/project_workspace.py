@@ -168,6 +168,15 @@ class TaskBlocker(BaseModel):
     status: TaskStatus
 
 
+class FindingTaskSummary(BaseModel):
+    name: EntityName
+    status: TaskStatus
+    owner: EntityName | None
+    priority: EntityName | None
+    blockers: list[TaskBlocker]
+    unavailable_blockers: bool
+
+
 class TaskWorkspaceDetail(BaseModel):
     blockers: list[TaskBlocker]
     unavailable_blockers: bool
