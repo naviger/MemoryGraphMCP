@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 DEFAULT_COMPOSE = (
@@ -82,10 +83,15 @@ def build_images(revision):
     return images
 
 
-def verified(revision):
+def verified(revision, expected_embedding_url=None):
     try:
         with urlopen("http://127.0.0.1:3100/readyz", timeout=3) as response:
             ready = json.load(response)["status"] == "ready"
+        if expected_embedding_url is not None:
+            with urlopen("http://127.0.0.1:3100/healthz", timeout=3) as response:
+                embedding = json.load(response)
+            ready = (ready and embedding["embedding.status"] == "ready"
+                     and embedding["embedding.provider_url"] == expected_embedding_url)
         with urlopen("http://127.0.0.1:3200/", timeout=3) as response:
             ui_ready = response.status == 200
         revisions = running_revisions()
@@ -94,7 +100,21 @@ def verified(revision):
         return False
 
 
-def deploy(config_path, public_ci=None, github_issues=None, engineering_environments=None, github_issue_projects=None):
+def embedding_endpoint(value):
+    try:
+        url = urlsplit(value)
+        port = url.port
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Invalid embedding endpoint URL") from exc
+    if (url.scheme not in {"http", "https"} or not url.hostname or not port
+            or url.username is not None or url.password is not None
+            or url.path not in {"", "/"} or url.query or url.fragment):
+        raise argparse.ArgumentTypeError("Use an HTTP(S) origin with an explicit port and no credentials")
+    return url._replace(path="").geturl()
+
+
+def deploy(config_path, public_ci=None, github_issues=None, engineering_environments=None,
+           github_issue_projects=None, preloaded_embedding_url=None):
     with config_path.with_suffix(".deploy.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         local, remote = git_revisions()
@@ -105,6 +125,13 @@ def deploy(config_path, public_ci=None, github_issues=None, engineering_environm
         previous = config_path.read_bytes()
         config = json.loads(previous)
         environment = config["services"]["memorygraphmcp"]["environment"]
+        endpoint = embedding_endpoint(preloaded_embedding_url) if preloaded_embedding_url else None
+        if endpoint:
+            environment.update(
+                MGMCP_EMBEDDING_BASE_URL=endpoint,
+                MGMCP_EMBED_OLLAMA_BASE_URL=endpoint,
+                MGMCP_EMBED_AUTO_PULL="false",
+            )
         if github_issues:
             environment["MGMCP_GITHUB_ISSUE_TRACKER_REPOSITORY"] = github_issues
         if github_issue_projects:
@@ -143,9 +170,9 @@ def deploy(config_path, public_ci=None, github_issues=None, engineering_environm
         try:
             subprocess.run(compose, check=True)
             deadline = time.monotonic() + 45
-            while not verified(local):
+            while not verified(local, endpoint):
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("API, UI or image revision verification failed.")
+                    raise RuntimeError("API, UI, embedding endpoint or image revision verification failed.")
                 time.sleep(1)
             if not report(*git_revisions()):
                 raise RuntimeError("Git and running revisions diverged during deployment.")
@@ -163,6 +190,8 @@ def main():
                         help="Record a verified rollout in the supplied graph project")
     parser.add_argument("--public-ci", nargs=3, metavar=("OWNER/REPO", "PROJECT_KEY", "REPOSITORY_KEY"),
                         help="Configure public Actions polling for the specified project and repository")
+    parser.add_argument("--preloaded-embedding-url", type=embedding_endpoint, metavar="URL",
+                        help="Use an Ollama server with the configured embedding model already installed")
     parser.add_argument("--github-issues", metavar="OWNER/REPO",
                         help="Enable GitHub Issues sync for the configured tracker project")
     parser.add_argument("--github-issues-project", nargs=2, action="append", metavar=("PROJECT_KEY", "OWNER/REPO"),
@@ -173,7 +202,7 @@ def main():
     if args.command == "status":
         return 0 if report(*git_revisions()) else 1
     deploy(args.compose_file.expanduser().resolve(strict=True), args.public_ci, args.github_issues,
-           args.engineering_environments, args.github_issues_project)
+           args.engineering_environments, args.github_issues_project, args.preloaded_embedding_url)
     if args.receipt_scope:
         project, repository = args.receipt_scope
         revision, remote = git_revisions()
